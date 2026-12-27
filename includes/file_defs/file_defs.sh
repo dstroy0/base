@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
 # file_defs.sh, sourced by a script: FILE_DEFS, every C source of the formats' readers and writers a program links, by
 # its path. A program that builds with any of them builds with them all. Every script that sources this links a reader
-# that comes here.
+# that comes here. A program with formats of its own sets FILE_DEFS_OWN to their sources before it sources this. It sets
+# FILE_DEFS_OWN_FOLDERS to the include folders that its own sources take, each after an -I.
 #
 #     source includes/file_defs/file_defs.sh
 #     cc ... "${FILE_DEFS[@]}"
@@ -11,14 +12,13 @@ source "$FILE_DEFS_SOURCE/../platform/platform.sh"
 FILE_DEFS=("$FILE_DEFS_SOURCE"/qry/writer/*.c
     "${PLATFORM_QRY_RUN[@]}" "$FILE_DEFS_SOURCE"/../text/parsers/line_read.c
     "$FILE_DEFS_SOURCE"/qry/qry_read.c "$FILE_DEFS_SOURCE"/../text/parsers/who.c
-    "$FILE_DEFS_SOURCE"/../../includes/file_defs/table_text/table_text.c
-    "$FILE_DEFS_SOURCE"/krep/krep_records/*.c "$FILE_DEFS_SOURCE"/kfile_lines/kfile_lines.c
+    "$FILE_DEFS_SOURCE"/table_text/table_text.c
+    "$FILE_DEFS_SOURCE"/krep/krep_records/*.c
     "$FILE_DEFS_SOURCE"/../text/file_paging/file_paging_edit.c
     "$FILE_DEFS_SOURCE"/../text/file_paging/file_paging_index.c
     "$FILE_DEFS_SOURCE"/../text/file_paging/file_paging_lines.c
-    "$FILE_DEFS_SOURCE"/kqr/kqr_record/*.c
-    "$FILE_DEFS_SOURCE"/ksc/ksc.c "$FILE_DEFS_SOURCE"/kdm/kdm.c "$FILE_DEFS_SOURCE"/krf/krf.c
-    "$FILE_DEFS_SOURCE"/ksg/ksg_seal.c "$FILE_DEFS_SOURCE"/ksg/ksg_writing.c)
+    "$FILE_DEFS_SOURCE"/ksg/ksg_seal.c "$FILE_DEFS_SOURCE"/ksg/ksg_writing.c
+    ${FILE_DEFS_OWN[@]+"${FILE_DEFS_OWN[@]}"})
 
 # FILE_DEFS_FORMATS, the sources of the formats alone, with no flag among them. It is for a script that compiles one
 # source at a time. That script compiles these and FILE_DEFS_LINEA, each with FILE_DEFS_MMGR_FLAGS
@@ -35,9 +35,10 @@ FILE_DEFS_CXX="$(dirname "$(command -v cc)")/c++"
 # holds them with the sources of the formats.
 # The compiler takes an include folder and a setting for each source that it gets, wherever they are among them. A
 # program that links the formats and includes MMgr itself builds with them too
-FILE_DEFS_MMGR_TOP="$FILE_DEFS_SOURCE/../../deps/mmgr"
-FILE_DEFS_MMGR_FLAGS=(-I "$FILE_DEFS_MMGR_TOP/include" -I "$FILE_DEFS_MMGR_TOP/src"
-    -I "$FILE_DEFS_SOURCE/../../deps/embedded_types/include" -I "$FILE_DEFS_SOURCE/../../deps/embedded_types/test/support"
+FILE_DEFS_MMGR_TOP="$PLATFORM_DEPS/mmgr"
+FILE_DEFS_MMGR_FLAGS=(-I "$FILE_DEFS_MMGR_TOP/include" -I "$FILE_DEFS_MMGR_TOP/src" -I "$FILE_DEFS_SOURCE/.."
+    ${FILE_DEFS_OWN_FOLDERS[@]+"${FILE_DEFS_OWN_FOLDERS[@]}"}
+    -I "$PLATFORM_DEPS/embedded_types/include" -I "$PLATFORM_DEPS/embedded_types/test/support"
     -DMMGR_ENABLE_DMA=0 -DMMGR_ENABLE_EXTRAM=0 -DMMGR_ALIGN_BYTES=32)
 FILE_DEFS_MMGR=("${FILE_DEFS_MMGR_FLAGS[@]}")
 
@@ -102,10 +103,10 @@ FILE_DEFS_MMGR+=("$FILE_DEFS_MMGR_TOP/src/impensa_ancorae_acus/impensa_ancorae_a
 # the host hooks of the turnstiles that the lock of the prison waits on: embed_word_wait, embed_word_wake and
 # embed_clock_ns. The program that links them defines them (embed_turnstile.h). A program of the formats alone takes
 # the host hooks of embedded_types
-FILE_DEFS_MMGR+=("$FILE_DEFS_SOURCE/../../deps/embedded_types/test/support/host_wait.c")
+FILE_DEFS_MMGR+=("$PLATFORM_DEPS/embedded_types/test/support/host_wait.c")
 # the host threads of embedded_types: host_threads_run starts the threads of a program, and each takes its work through
 # the atomics of embed_atomic.h
-FILE_DEFS_MMGR+=("$FILE_DEFS_SOURCE/../../deps/embedded_types/test/support/host_threads.c")
+FILE_DEFS_MMGR+=("$PLATFORM_DEPS/embedded_types/test/support/host_threads.c")
 # on Windows the host's address wait is the synchronization library's, linked after every source
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*) FILE_DEFS_MMGR+=(-lsynchronization) ;;

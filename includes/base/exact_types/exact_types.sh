@@ -241,13 +241,6 @@ exact_types_split_device_added()
     return 0
 }
 
-# exact_types_device_line: exact_types_device_platform with the job interface of tessera (tessera_job.cu). The interface
-# of tessera crosses the bytes of a job in and out of the pool of the device. 0, or 1 where a source did not compile
-exact_types_device_line()
-{
-    exact_types_device_platform "$EXACT_TYPES_REPO/includes/compute/tessera/tessera_job.cu"
-}
-
 # exact_types_device_platform [SOURCE.cu ...]: the line of MMgr, the cellblock, the device hooks of the platform
 # (platform_device.cu) and each .cu of the call, in both passes. The defaults of the device's settings come on the host
 # alone. The host pass compiles the line and the cellblock as C11, and each .cu as C++. The device pass compiles all of

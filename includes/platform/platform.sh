@@ -7,6 +7,10 @@
 #
 #     source includes/platform/platform.sh
 PLATFORM_TOP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The folder of MMgr and embedded_types. Where base is a dep of a program, they are the program's own, beside base.
+# Else they are the deps of base
+PLATFORM_DEPS="$(cd "$PLATFORM_TOP/../../.." && pwd)"
+[ "$(basename "$PLATFORM_DEPS")" = deps ] || PLATFORM_DEPS="$PLATFORM_TOP/../../deps"
 # `toolchain_folder <tool> <program>` prints the folder of a program of a toolchain. A build that finds its toolchains
 # off the PATH defines the call. Elsewhere this one takes the program from the PATH
 if ! declare -F toolchain_folder > /dev/null; then
@@ -61,7 +65,7 @@ PLATFORM_SYSTEM+=("$PLATFORM_TOP/posix/posix_kernel_shared.c" "$PLATFORM_TOP/pos
 # another system takes those from its C library, and so the list is empty there: the shim would define them twice
 case "$(uname -s)" in
 Linux) PLATFORM_LINUX_PROGRAM=("$PLATFORM_TOP/posix/linux/linux_runtime.c"
-    "$PLATFORM_TOP/../../deps/mmgr/src/config/mmgr_string_shim.c") ;;
+    "$PLATFORM_DEPS/mmgr/src/config/mmgr_string_shim.c") ;;
 *) PLATFORM_LINUX_PROGRAM=() ;;
 esac
 # The words that compile a program of Linux with no C library, as each build of a program compiles one. No math call sets
@@ -134,17 +138,3 @@ PLATFORM_MOUNT=("$PLATFORM_TOP/windows/windows_mount.c" "$PLATFORM_TOP/posix/lin
 
 # the probe of the lstar interface: its fault rule, over the programs of the platform
 PLATFORM_PROBE=("$PLATFORM_TOP/windows/windows_probe.c" "$PLATFORM_TOP/posix/posix_probe.c" "${PLATFORM_PROGRAMS[@]}")
-
-# tessera_run: a job's records and its parent's life, over the programs of the platform. A build that links the tessera
-# client takes the programs with the client, and the files of tessera_run's own alone
-PLATFORM_TESSERA_RUN_OWN=("$PLATFORM_TOP/../compute/tessera/windows_tessera_run.c" "$PLATFORM_TOP/../compute/tessera/posix_tessera_run.c")
-PLATFORM_TESSERA_RUN=("${PLATFORM_TESSERA_RUN_OWN[@]}" "${PLATFORM_PROGRAMS[@]}")
-
-# the link of a tessera client to the system's daemon: its named pipe or its local socket
-PLATFORM_TESSERA_LINK=("$PLATFORM_TOP/../compute/tessera/windows_tessera_link.c" "$PLATFORM_TOP/../compute/tessera/posix_tessera_link.c")
-
-# the measure of the tessera daemon: the processes that it watches, and the system's counters of device memory
-PLATFORM_TESSERA_MEASURE=("$PLATFORM_TOP/../compute/tessera/windows_tessera_measure.c" "$PLATFORM_TOP/../compute/tessera/posix_tessera_measure.c")
-
-# the system's side of the tessera daemon: its endpoint, its peers' links, the users of its peers, and the service
-PLATFORM_TESSERA_SERVE=("$PLATFORM_TOP/../compute/tessera/windows_tessera_serve.c" "$PLATFORM_TOP/../compute/tessera/posix_tessera_serve.c")

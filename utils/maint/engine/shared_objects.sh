@@ -9,7 +9,9 @@
 #     WORDS=(cc -std=c11 -O2 ...)
 #     shared_objects_built WORDS <source> ... || exit 1
 #     cc ... "${SHARED_OBJECTS[@]}"
-SHARED_OBJECTS_TOP="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+# The repository of the program. Its build folder takes the objects, and the cache follows its headers. A program that
+# has base as a dep sets it before it sources this
+SHARED_OBJECTS_TOP="${SHARED_OBJECTS_TOP:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 SHARED_OBJECTS_ROOT="$SHARED_OBJECTS_TOP/build/shared_objects"
 # The system, the extension of an object and the compiles that run at the same time. Then the top of the tree as a
 # compiler writes it in a .d file: D:/... on Windows, and the path itself elsewhere. This file finds each of them one
