@@ -89,6 +89,13 @@ mmgr_built() {
         [[ "$cached" != "$system_form" ]]; then
         rm -rf "$into"
     fi
+    # CMake refuses a cache that another source folder configured, so that cache goes first too
+    local source_folder="$BASE_TOP/includes/program/build_parts/mmgr" source_cached
+    source_cached="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$into/CMakeCache.txt" 2>/dev/null)"
+    if [[ -n "$source_cached" ]] && [[ "$source_cached" != "$source_folder" ]] &&
+        [[ "$source_cached" != "$(cygpath -m "$source_folder" 2>/dev/null || true)" ]]; then
+        rm -rf "$into"
+    fi
     { cmake -S "$BASE_TOP/includes/program/build_parts/mmgr" -B "$into" -G Ninja -DCMAKE_C_COMPILER="$CC" -DCMAKE_C_COMPILER_TARGET="$target" \
         -DCMAKE_BUILD_TYPE=Release -DMMGR_FOLDER="$MMGR" -DEMBEDDED_TYPES_FOLDER="$EMBEDDED_TYPES" -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
         -DCMAKE_C_FLAGS="$MMGR_HIGH_WATER $MMGR_OWNERS_WORD ${VECTOR_WORDS[*]:-} ${ATOMIC_WORDS[*]:-} ${LTO_WORDS[*]:-} ${SANITIZE_WORDS[*]:-}" \
