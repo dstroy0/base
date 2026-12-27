@@ -4,9 +4,9 @@
 // text cut into words at it. Also the count of the characters and UTF-16 units of a text (text.c)
 #ifndef TEXT_H
 #define TEXT_H
-#include "../../deps/mmgr/src/verba_scribo/verba_linea.h"
 #include "../base/bounds/bounds.h"
 #include "embed_dispatch_layout.h"
+#include "verba_scribo/verba_linea.h"
 
 typedef struct TextSizeAtCfg TextSizeAtCfg;
 typedef struct TextSizeCfg TextSizeCfg;

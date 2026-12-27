@@ -6,8 +6,8 @@
 #ifndef CALLBACK_CFG_H
 #define CALLBACK_CFG_H
 
-#include "../../../deps/mmgr/src/verba_scribo/verba_linea.h"
 #include "embed_dispatch_layout.h"
+#include "verba_scribo/verba_linea.h"
 
 typedef struct
 {
