@@ -370,12 +370,12 @@ int platform_file_relocated(const char *from, const char *to);
 
 // ---- a file written through its handle ----
 
-// The host's own sizes, the fastest that its sweeps of timings found, are in platform_host.h beside this file. That
-// file exists where a sweep wrote one (includes/develop/runs/sweep.c), and it sets the sizes that it names. The rest
-// take the values below
+// The host's own sizes, the fastest that its sweeps of timings found, are in platform/platform_host.h on the
+// include path of the program. That file exists where a sweep of the program wrote one, and it sets the sizes that it
+// names. The rest take the values below
 #if defined(__has_include)
-#if __has_include("platform_host.h")
-#include "platform_host.h"
+#if __has_include("platform/platform_host.h")
+#include "platform/platform_host.h"
 #endif
 #endif
 
