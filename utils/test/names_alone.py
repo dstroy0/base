@@ -55,7 +55,21 @@ def declared():
     return names
 
 
-def check(target, headers):
+def device_names():
+    """The functions that a CUDA or a C++ source of the parts defines, which this check does not compile."""
+    names = set()
+    for part in PARTS:
+        for at, _, files in os.walk(part):
+            if os.sep + "deps" in at[len(part):] or os.sep + "build" in at[len(part):]:
+                continue
+            for name in files:
+                if name.endswith((".cu", ".cpp")):
+                    with open(os.path.join(at, name), encoding="utf-8", errors="replace") as handle:
+                        names |= set(re.findall(r"^(?!\s|//|static\b)[^\n;(]*?\b([a-z]\w+)\([^;{]*\)\s*\{", handle.read(), re.M))
+    return names
+
+
+def check(target, headers, given):
     out = os.path.join(TOP, "build", "names_alone", target)
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
@@ -81,7 +95,7 @@ def check(target, headers):
         for kind, name in names or ():
             if kind == "U":
                 called.setdefault(plain(name), []).append(os.path.relpath(source, TOP).replace("\\", "/"))
-    left = {name: users for name, users in called.items() if name not in defined and name in headers and not GIVEN.fullmatch(name)}
+    left = {name: users for name, users in called.items() if name not in defined and name in headers and name not in given and not GIVEN.fullmatch(name)}
     for name, users in sorted(left.items()):
         print("  %s, called by %s" % (name, " ".join(users[:3])))
     for source, why in refused[:6]:
@@ -92,4 +106,4 @@ def check(target, headers):
 
 if __name__ == "__main__":
     known = declared()
-    sys.exit(1 if sum([check(target, known) for target in sys.argv[1:] or [this_machine()]]) else 0)
+    sys.exit(1 if sum([check(target, known, device_names()) for target in sys.argv[1:] or [this_machine()]]) else 0)

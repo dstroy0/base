@@ -1,10 +1,13 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
 // library_bundle.c: the program that builds into a program what the code of includes reads. It writes one C file. That
-// is first the list of the toolchains, the bytes of toolchains.json as bundled_toolchains_json. Then come the menus and
-// the words of the program, the bytes of its commands.json as bundled_commands_json. Then come the notes of the
-// release, the bytes of release_notes.md as bundled_release_notes. Then comes a table for each `--files`: the bytes of
-// each file of its folder with its end (bundled_file.h).
+// is first the list of the toolchains, the bytes of toolchains.json as bundled_toolchains_json. A program with none
+// gives the empty word for it, and the file then has no list.
+//
+// Then come the menus and the words of the program, the
+// bytes of its commands.json as bundled_commands_json. Then come the notes of the release, the bytes of
+// release_notes.md as bundled_release_notes. Then comes a table for each `--files`: the bytes of each file of its
+// folder with its end (bundled_file.h).
 //
 // Last come the message catalogs, one for each locale's file in the first messages' folder, with the table
 // bundled_messages of their tags. A later messages' folder, as the folder of a program of its own, joins its members to
@@ -342,10 +345,10 @@ int program_main(int count, char **words)
         "the\n// release, the tables of files and the messages. program/bundle/library_bundle.c writes it as the "
         "program is "
         "built\n"
-        "#include \"../../../includes/develop/toolchains/toolchains.h\"\n"
-        "#include \"../../../includes/program/command_line/commands.h\"\n"
-        "#include \"../../../includes/program/bundle/bundled_file.h\"\n"
-        "#include \"../../../includes/text/messages/messages.h\"\n\n";
+        "#include \"program/bundle/bundled_file.h\"\n"
+        "#include \"program/command_line/commands.h\"\n"
+        "#include \"text/messages/messages.h\"\n";
+    static const char s_toolchains[] = "#include \"develop/toolchains/toolchains.h\"\n";
     (void)pool_made(POOL_BYTES);
     // the tables of files come after the notes, each with its word and three more
     unsigned int messages = 4u;
@@ -362,11 +365,15 @@ int program_main(int count, char **words)
     }
     const unsigned int folders_count = (unsigned int)count - messages - 1u;
     const char *const written = words[count - 1];
+    // a program with no toolchains gives the empty word, and its file has no list of them
+    const int chained = words[1][0] != '\0';
     int done =
         EMBED_CALL(path_bytes_internal.file_append, PathBytesCtx, .path = written, .bytes = s_head,
                    .size = EMBED_SIZEOF(s_head) - 1ULL, .fresh = 1) &&
-        EMBED_CALL(bundle_file, BundleCfg, .path_read = words[1], .name = "bundled_toolchains_json",
-                   .written = written) &&
+        (!chained || (EMBED_CALL(path_bytes_internal.file_append, PathBytesCtx, .path = written, .bytes = s_toolchains,
+                                 .size = EMBED_SIZEOF(s_toolchains) - 1ULL, .fresh = 0) &&
+                      EMBED_CALL(bundle_file, BundleCfg, .path_read = words[1], .name = "bundled_toolchains_json",
+                                 .written = written))) &&
         EMBED_CALL(bundle_file, BundleCfg, .path_read = words[2], .name = "bundled_commands_json",
                    .written = written) &&
         EMBED_CALL(bundle_file, BundleCfg, .path_read = words[3], .name = "bundled_release_notes", .written = written);
