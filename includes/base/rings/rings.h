@@ -18,6 +18,11 @@ unsigned long long rings_bytes(const RingsPartCfg *args);
 // every ring record that holds its places by pointer, set over its part as the pool begins, before any thread takes a
 // ticket
 void rings_positioned(void);
+// The same three calls for the parts of the program, numbered from RINGS_COUNT on. Each is weak, and a program that has
+// parts of its own defines the three. The defaults give no part (rings_defaults.c)
+unsigned char *rings_own_part(const RingsPartCfg *args);
+unsigned long long rings_own_bytes(const RingsPartCfg *args);
+void rings_own_positioned(void);
 
 struct RingsPartCfg
 {

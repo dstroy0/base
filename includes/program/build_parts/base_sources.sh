@@ -11,7 +11,7 @@ base_sources_found() {
     while IFS= read -r source; do
         BASE_SOURCES+=("$source")
     done < <(find "$includes/base/arith" "$includes/base/sort" "$includes/base/system_calls" "$includes/base/job_ring" \
-                  "$includes/base/pool" "$includes/base/container" "$includes/graphics/font" "$includes/graphics/raster" \
+                  "$includes/base/pool" "$includes/base/container" "$includes/base/rings" "$includes/graphics/font" "$includes/graphics/raster" \
                   "$includes/program/command_line" "$includes/program/machine" "$includes/text" "$includes/network/tls" \
                   "$includes/network/comms" "$includes/file_defs/qry/writer" "$includes/codecs/zstd" "$includes/codecs/inflate" \
                   "$includes/codecs/deflate" -name '*.c' -not -path '*/regexp/platform/*' | sort)
@@ -37,5 +37,7 @@ base_sources_found() {
                    "$includes/formats/gif/gif.c" "$includes/formats/avi/avi.c" "$includes/formats/mov/mov.c"
                    "$includes/formats/psd"/{psd,psd_read}.c "$includes/formats/mp3/mp3.c"
                    "$includes/formats/ogg"/{ogg,vorbis_setup,vorbis_block}.c "$includes/formats/pdf"/pdf_*.c)
+    # the context coder of the crystal format and its tower on the host
+    BASE_SOURCES+=("$includes/codecs/kcr"/kcr_*.c "$includes/codecs/kcr/compression_context.c" "$includes/codecs/tower/tower_host.c")
     BASE_SOURCES+=("$includes/base/exact_types/integers"/exact_integer_{add,limbs,multiply,divide,gcd,decimal,hash,line}.c)
 }

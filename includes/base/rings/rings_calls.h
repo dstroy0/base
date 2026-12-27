@@ -11,19 +11,11 @@
 #define RINGS_ALIGN 64ULL
 #define RINGS_ALIGNED(bytes_) ((((unsigned long long)(bytes_)) + RINGS_ALIGN - 1ULL) & ~(RINGS_ALIGN - 1ULL))
 
-// the parts:
-//
-// - the notices' list, the comms channels' last messages, and the debug console's lines.
-// - the run's kept errors, the Run pane's lines and its reports' places, and the runner's lines.
-// - the servers' jobs places, the interface's client and joined places, and the debug adapter's queue places.
-// - the reach interface's places, and the check's two rings' places.
-// - the pair answers' places, the hover answers' places, and the view's events, orders, maps and map places.
-// - the places of the text that the terminal prints.
+// The parts of base. They are the notices' list, the comms channels' last messages, the run's kept errors, the
+// interface's client and joined places, and the reach interface's places. A program numbers its own parts from
+// RINGS_COUNT on, and gives them through the calls rings_own_part, rings_own_bytes and rings_own_positioned (rings.h)
 #define RINGS_PARTS(part_)                                                                                             \
-    part_(NOTICES) part_(COMMS) part_(DEBUG_CONSOLE) part_(REPORT_ERRORS) part_(JOB_RUNS) part_(JOB_RUNS_REPORTS)      \
-        part_(RUNNER_LINES) part_(SERVERS_JOBS) part_(INTERFACE_CLIENTS) part_(INTERFACE_JOINED) part_(DAP)            \
-            part_(REACH) part_(SERVERS_CHECK) part_(VIEW_PAIRS) part_(HOVER_ANSWERS) part_(VIEW)                       \
-                part_(TERMINAL_PRINTED)
+    part_(NOTICES) part_(COMMS) part_(REPORT_ERRORS) part_(INTERFACE_CLIENTS) part_(INTERFACE_JOINED) part_(REACH)
 #define RINGS_PART_NAMED(name_) RINGS_##name_,
 enum
 {
