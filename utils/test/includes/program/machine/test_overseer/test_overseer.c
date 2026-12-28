@@ -9,7 +9,7 @@
 // test_overseer.c: each event gives its state, a blinking state shows for half of each blink, the records list by name,
 // and the tick ends a process past its limits
 #include "program/machine/overseer.h"
-#include "utils/test/src/ui/cli/unit/support/cli_unity.h"
+#include "utils/test/support/suite.h"
 
 // how often the fake end ran
 static unsigned int s_ended;

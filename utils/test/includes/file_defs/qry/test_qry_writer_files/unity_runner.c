@@ -2,6 +2,7 @@
 
 /*=======Automagically Detected Files To Include=====*/
 #include "unity.h"
+#include "utils/test/support/suite.h"
 #include "file_defs/qry/writer/qry_writer_internal.h"
 
 /*=======External Functions This Runner Calls=====*/
@@ -104,12 +105,12 @@ static void run_test(UnityTestFunction func, const char* name, UNITY_LINE_TYPE l
 #endif
   UnityBegin("utils/test/includes/file_defs/qry/test_qry_writer_files/test_qry_writer_files.c");
   run_test(test_a_run_with_no_top_places_no_file, "test_a_run_with_no_top_places_no_file", 91);
-  run_test(test_a_whole_write_is_placed_as_its_file, "test_a_whole_write_is_placed_as_its_file", 99);
-  run_test(test_the_latest_whole_write_of_a_name_is_its_file, "test_the_latest_whole_write_of_a_name_is_its_file", 107);
-  run_test(test_the_additions_after_the_latest_whole_write_follow_it, "test_the_additions_after_the_latest_whole_write_follow_it", 116);
-  run_test(test_additions_alone_follow_the_file_on_the_disk, "test_additions_alone_follow_the_file_on_the_disk", 126);
-  run_test(test_a_let_go_with_no_addition_after_it_leaves_the_disk_file, "test_a_let_go_with_no_addition_after_it_leaves_the_disk_file", 135);
-  run_test(test_a_handed_write_is_the_bytes_of_its_stream, "test_a_handed_write_is_the_bytes_of_its_stream", 145);
+  run_test(test_a_whole_write_is_placed_as_its_file, "test_a_whole_write_is_placed_as_its_file", 100);
+  run_test(test_the_latest_whole_write_of_a_name_is_its_file, "test_the_latest_whole_write_of_a_name_is_its_file", 108);
+  run_test(test_the_additions_after_the_latest_whole_write_follow_it, "test_the_additions_after_the_latest_whole_write_follow_it", 117);
+  run_test(test_additions_alone_follow_the_file_on_the_disk, "test_additions_alone_follow_the_file_on_the_disk", 127);
+  run_test(test_a_let_go_with_no_addition_after_it_leaves_the_disk_file, "test_a_let_go_with_no_addition_after_it_leaves_the_disk_file", 136);
+  run_test(test_a_handed_write_is_the_bytes_of_its_stream, "test_a_handed_write_is_the_bytes_of_its_stream", 146);
 
   return UNITY_END();
 }

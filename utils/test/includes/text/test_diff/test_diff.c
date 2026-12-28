@@ -11,7 +11,7 @@
 // change putting every new line in; lines that hash alike and differ are told apart; and texts too far apart are
 // refused
 #include "text/document/document.h"
-#include "utils/test/src/ui/cli/unit/support/cli_unity.h"
+#include "utils/test/support/suite.h"
 
 // the units and lines each side's text is positioned into, and the changes found, at their max
 #define DIFF_UNITS (1u << 16u)

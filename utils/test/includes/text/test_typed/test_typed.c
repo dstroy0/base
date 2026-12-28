@@ -8,7 +8,7 @@
 //
 // test_typed.c: the bytes typed into a box stop at a control character, wherever in the text it stands
 #include "text/typed.h"
-#include "utils/test/src/ui/cli/unit/support/cli_unity.h"
+#include "utils/test/support/suite.h"
 
 void setUp(void)
 {

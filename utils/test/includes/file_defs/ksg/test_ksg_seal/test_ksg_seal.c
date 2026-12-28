@@ -8,7 +8,7 @@
 //
 // test_file_writing.c: files written whole and sealed: a .gsm written in pieces has its bytes and a seal beside it
 // holding the root of those bytes, a file of an unsealed type has no seal, and writing again replaces both
-#include "utils/test/src/ui/cli/unit/support/cli_unity.h"
+#include "utils/test/support/suite.h"
 
 static char s_root[PATH_MAX_LEN];
 

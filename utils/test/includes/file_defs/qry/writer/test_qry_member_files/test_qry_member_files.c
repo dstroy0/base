@@ -5,7 +5,7 @@
 // deps/base/includes/file_defs/qry/writer/qry_member_files.c
 //
 // A .gsm written in pieces with no run has its bytes. The seal beside it has the root of those bytes
-#include "utils/test/src/ui/cli/unit/support/cli_unity.h"
+#include "utils/test/support/suite.h"
 
 static char s_read[1u << 16u];
 

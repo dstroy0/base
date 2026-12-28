@@ -6,7 +6,7 @@
 //
 // The runs whose writer writes are the cases of test_qry. These cases hold each call where no run is
 #include "file_defs/qry/writer/qry_member.h"
-#include "utils/test/src/ui/cli/unit/support/cli_unity.h"
+#include "utils/test/support/suite.h"
 
 static unsigned char s_gathered[64];
 

@@ -10,7 +10,7 @@
 #include "base/callback_cfg/callback_cfg.h"
 #include "base/pool/pool.h"
 #include "text/keyed.h"
-#include "utils/test/src/ui/cli/unit/support/cli_unity.h"
+#include "utils/test/support/suite.h"
 
 static Keyed s_keyed;
 

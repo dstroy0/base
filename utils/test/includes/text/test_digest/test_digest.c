@@ -8,7 +8,7 @@
 //
 // test_digest.c: SHA-1, MD5, SHA-256, HMAC-SHA-256 and PBKDF2 against their standards' test vectors
 #include "text/digest.h"
-#include "utils/test/src/ui/cli/unit/support/cli_unity.h"
+#include "utils/test/support/suite.h"
 
 static char s_hex[256];
 

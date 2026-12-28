@@ -2,8 +2,8 @@
 
 /*=======Automagically Detected Files To Include=====*/
 #include "unity.h"
-#include "file_defs/kcr/tower_format.h"
 #include "codecs/tower/tower_lifting.h"
+#include "file_defs/kcr/tower_format.h"
 
 /*=======External Functions This Runner Calls=====*/
 extern void setUp(void);
@@ -122,7 +122,7 @@ static void run_test(UnityTestFunction func, const char* name, UNITY_LINE_TYPE l
   run_test(test_tower_host_lift_by_caps_the_floors_and_the_lattice_reads_back, "test_tower_host_lift_by_caps_the_floors_and_the_lattice_reads_back", 140);
   run_test(test_tower_host_lift_by_the_5_3_as_steps_gives_the_5_3, "test_tower_host_lift_by_the_5_3_as_steps_gives_the_5_3", 166);
   run_test(test_tower_host_lift_by_each_ruleset_lowers_what_it_lifted, "test_tower_host_lift_by_each_ruleset_lowers_what_it_lifted", 190);
-  run_test(test_tower_host_scratch_ints_gives_two_lines_times_the_block_of_each_axis, "test_tower_host_scratch_ints_gives_two_lines_times_the_block_of_each_axis", 220);
+  run_test(test_tower_host_scratch_ints_gives_two_lines_times_the_block_of_each_axis, "test_tower_host_scratch_ints_gives_two_lines_times_the_block_of_each_axis", 223);
 
   return UNITY_END();
 }

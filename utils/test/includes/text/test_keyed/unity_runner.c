@@ -5,6 +5,7 @@
 #include "base/callback_cfg/callback_cfg.h"
 #include "base/pool/pool.h"
 #include "text/keyed.h"
+#include "utils/test/support/suite.h"
 
 /*=======External Functions This Runner Calls=====*/
 extern void setUp(void);

@@ -4,7 +4,7 @@
 // commits each sign when it is whole, and a Hangul input composes syllables
 #include "graphics/font/font_input.h"
 #include "platform/owners.h"
-#include "utils/test/src/ui/cli/unit/support/cli_unity.h"
+#include "utils/test/support/suite.h"
 
 static FontProgram s_program;
 static FontInputState s_state;

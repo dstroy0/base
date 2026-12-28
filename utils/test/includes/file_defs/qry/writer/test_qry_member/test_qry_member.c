@@ -4,7 +4,7 @@
 // Each function of the source gets a case that shows what it does. The source:
 // deps/base/includes/file_defs/qry/writer/qry_member.c
 #include "file_defs/qry/writer/qry_member.h"
-#include "utils/test/src/ui/cli/unit/support/cli_unity.h"
+#include "utils/test/support/suite.h"
 
 static char s_read[64];
 

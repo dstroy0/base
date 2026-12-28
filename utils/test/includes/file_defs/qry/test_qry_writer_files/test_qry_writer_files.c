@@ -6,7 +6,7 @@
 //
 // Each case puts the records of a run in a region of its own, then places the files of the run. The top of the tree is
 // the working directory. The writer notes each name that it wrote, and each case writes a name of its own
-#include "utils/test/src/ui/cli/unit/support/cli_unity.h"
+#include "utils/test/support/suite.h"
 
 #include "file_defs/qry/writer/qry_writer_internal.h"
 
