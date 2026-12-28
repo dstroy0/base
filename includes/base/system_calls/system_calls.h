@@ -725,8 +725,10 @@ void command_line_relative(const PathRootCtx *args);
 // bare name, and has none
 int command_line_path_parent(const PathOutTypeCtx *args);
 
-// the own folder of orior (home.c)
+// the own folder of the program (home.c)
 int machine_home_folder(const FolderCtx *args);
+// the folder that the programs share which find the windows of each other
+int machine_shared_folder(const FolderCtx *args);
 // the folder of its plugins
 int machine_home_plugins(const FolderCtx *args);
 // the menus of the reader
@@ -1475,13 +1477,15 @@ typedef struct
 {
     void (*temp_folder)(const FolderCtx *args);
     int (*home_folder)(const FolderCtx *args);
+    int (*shared_folder)(const FolderCtx *args);
     int (*home_plugins)(const FolderCtx *args);
     int (*home_languages)(const FolderCtx *args);
 } FolderNs;
-EMBED_TABLE_LAYOUT(FolderNs, temp_folder, home_folder, home_plugins, home_languages);
+EMBED_TABLE_LAYOUT(FolderNs, temp_folder, home_folder, shared_folder, home_plugins, home_languages);
 EMBED_TABLE_STORAGE FolderNs folder_internal EMBED_UNUSED = {
     .temp_folder = platform_temp_folder,
     .home_folder = machine_home_folder,
+    .shared_folder = machine_shared_folder,
     .home_plugins = machine_home_plugins,
     .home_languages = machine_home_languages,
 };

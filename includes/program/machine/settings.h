@@ -21,6 +21,7 @@
 #define SETTINGS_H
 #include "../../base/pool/pool.h"
 #include "../../text/json_tree/json_tree.h"
+#include "../program_names.h"
 #include "embed_dispatch_layout.h"
 
 typedef struct SettingsRootCfg SettingsRootCfg;
@@ -31,7 +32,7 @@ typedef struct SettingsOutCfg SettingsOutCfg;
 
 // the tree's settings file, from its top folder; the max files one chain of `takes` reads; and the max settings one
 // `${setting:name}` reads through
-#define SETTINGS_TREE ".orior/settings.json"
+#define SETTINGS_TREE "." PROGRAM_NAME "/settings.json"
 
 #define SETTINGS_DEEPEST 16u
 

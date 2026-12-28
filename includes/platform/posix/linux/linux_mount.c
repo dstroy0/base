@@ -9,6 +9,7 @@
 // The kernel sends each request on the descriptor, and each reply is one write (Documentation/filesystems/fuse.rst,
 // include/uapi/linux/fuse.h). A read that the program cannot answer yet waits in a list. An eventfd wakes the loop
 // to ask again
+#include "../../../program/program_names.h"
 #include "../../platform_mount.h"
 
 #if defined(__linux__)
@@ -594,8 +595,12 @@ static int mount_device_taken(MountCtx *ctx, const char *folder, int *held, Plat
     mount_decimal(given, (unsigned int)ends[0]);
     const PlatformSetting settings[1] = {{"_FUSE_COMMFD", given}};
     const char *const words[] = {
-        "fusermount3", "-o",   "ro,nosuid,nodev,auto_unmount,max_read=131072,fsname=orior,subtype=orior",
-        "--",          folder, EMBED_NULL};
+        "fusermount3",
+        "-o",
+        "ro,nosuid,nodev,auto_unmount,max_read=131072,fsname=" PROGRAM_NAME ",subtype=" PROGRAM_NAME,
+        "--",
+        folder,
+        EMBED_NULL};
     PlatformStart start;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &start, .bytes = EMBED_SIZEOF(start), .val = 0);
     start.words = words;

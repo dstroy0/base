@@ -3,6 +3,7 @@
 // windows_files.c: the command line's file sizes, moves and writes, and the wall clock on Windows
 #include "../../base/pool/pool.h"
 #include "../../base/system_calls/system_calls.h"
+#include "../../program/program_names.h"
 #include "../../text/messages/messages.h"
 #include "../../text/text.h"
 #include "ascii_persona_bitorum/ascii_persona_bitorum.h"
@@ -221,7 +222,7 @@ int command_line_temporary_file_init(const FileTemporaryFileCtx *args)
         return 0;
     }
     VerbaLinea named = {path, EMBED_SIZEOF(path), cellul.len(&(CatenaFinitaCfg){.src = path, .cap = POOL_BYTES})};
-    mmgr_line_put(&named, "\\orior-");
+    mmgr_line_put(&named, "\\" PROGRAM_NAME "-");
     mmgr_line_decimal(&named, platform_process_id(), 1u);
     mmgr_line_ch(&named, '-');
     for (unsigned int at = 0u; at < TEMPORARY_NAME_BYTES; at += 1u)

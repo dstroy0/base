@@ -8,6 +8,7 @@
 #include "../../base/rings/rings.h"
 #include "../../base/system_calls/command_line_base_calls.h"
 #include "../../program/command_line/commands.h"
+#include "../program_names.h"
 
 #include "../../network/comms/comms.h"
 #include "../../network/comms/interface.h"
@@ -171,7 +172,7 @@ int reach_store_in(const ReachCfg *args)
 int reach_store(const ReachCfg *args)
 {
     char home[PATH_MAX_LEN];
-    if (!EMBED_CALL(folder_internal.home_folder, FolderCtx, .folder_out = home))
+    if (!EMBED_CALL(folder_internal.shared_folder, FolderCtx, .folder_out = home))
     {
         mmgr_line_put(args->err_msg, command_line_message("reach.impero-no-home-folder"));
         return 0;
@@ -185,7 +186,7 @@ void reach_forget(void)
     char home[PATH_MAX_LEN];
     char folder[PATH_MAX_LEN];
     char path[PATH_MAX_LEN];
-    if (EMBED_CALL(folder_internal.home_folder, FolderCtx, .folder_out = home))
+    if (EMBED_CALL(folder_internal.shared_folder, FolderCtx, .folder_out = home))
     {
         EMBED_CALL(reach_folder, ReachCtx, .home = home, .folder = folder);
         EMBED_CALL(reach_file, ReachCtx, .folder_read = folder, .before = "", .process = process_own(), .path = path);
@@ -417,7 +418,7 @@ int reach_request_in(const ReachMenuCfg *args)
 int reach_request(const ReachMenuCfg *args)
 {
     char home[PATH_MAX_LEN];
-    if (!EMBED_CALL(folder_internal.home_folder, FolderCtx, .folder_out = home))
+    if (!EMBED_CALL(folder_internal.shared_folder, FolderCtx, .folder_out = home))
     {
         return -1;
     }
@@ -630,7 +631,7 @@ int reach_open(const ReachCfg *args)
     // the commands belongs to this process alone, and the interface never takes its key. The key that the command line
     // has gives it the command's channel
     return EMBED_CALL(comms_ipc_address.open, IpcAddressCfg, .address = address, .err_msg = args->err_msg) &&
-           EMBED_CALL(comms_name.comms_register, CommsNameCfg, .name = "orior", .has_process = 0, .process = 0u,
+           EMBED_CALL(comms_name.comms_register, CommsNameCfg, .name = PROGRAM_NAME, .has_process = 0, .process = 0u,
                       .listen = s_listen, .listens = 1u, .send_grant = s_send, .send_grants = 1u,
                       .key_out = s_interface.key, .err_msg = args->err_msg) &&
            EMBED_CALL(comms_channel.listen, CommsChannelCfg, .key = s_interface.key, .channel = "command", .queued = 0,

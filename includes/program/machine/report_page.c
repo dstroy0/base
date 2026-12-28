@@ -4,6 +4,7 @@
 // template's form arranges the text in it
 #include "../../base/system_calls/command_line_base.h"
 #include "../../text/text.h"
+#include "../program_names.h"
 #include "ascii_persona_bitorum/ascii_persona_bitorum.h"
 #include "embed_types.h"
 #include "report_internal.h"
@@ -128,7 +129,7 @@ void report_body(const MachineReportCtx *args)
         mmgr_line_put_n(args->out, from, (unsigned long long)(to - from));
         mmgr_line_put(args->out, "\n```");
     }
-    mmgr_line_put(args->out, "\n\n<!-- orior-report ");
+    mmgr_line_put(args->out, "\n\n<!-- " PROGRAM_NAME "-report ");
     mmgr_line_put(args->out, args->print);
     mmgr_line_put(args->out, " -->\n");
 }

@@ -4,6 +4,7 @@
 // service and its account, as "orior database" and a connection's account. It stays on this machine alone
 #include "../../base/pool/pool.h"
 #include "../../base/system_calls/system_calls.h"
+#include "../../program/program_names.h"
 #include "../../text/json_tree/json_tree_calls.h"
 #include "../../text/messages/messages.h"
 #include "cellularum_laboro/cellularum_laboro.h"
@@ -29,7 +30,7 @@ EMBED_INLINE void keychain_target(const WindowsKeychainCtx *args)
 {
     char text[PATH_MAX_LEN];
     VerbaLinea line = {text, EMBED_SIZEOF(text), 0ULL};
-    mmgr_line_put(&line, "orior ");
+    mmgr_line_put(&line, PROGRAM_NAME " ");
     mmgr_line_put(&line, args->service);
     mmgr_line_ch(&line, ' ');
     mmgr_line_put(&line, args->account);

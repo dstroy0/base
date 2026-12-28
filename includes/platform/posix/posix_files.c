@@ -3,6 +3,7 @@
 // posix_files.c: the command line's file sizes, moves and writes, and the wall clock on Linux and macOS
 #include "../../base/pool/pool.h"
 #include "../../base/system_calls/system_calls.h"
+#include "../../program/program_names.h"
 #include "../../text/messages/messages.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "platform_posix.h"
@@ -149,7 +150,7 @@ int command_line_temporary_file_init(const FileTemporaryFileCtx *args)
         return 0;
     }
     VerbaLinea named = {path, EMBED_SIZEOF(path), cellul.len(&(CatenaFinitaCfg){.src = path, .cap = POOL_BYTES})};
-    mmgr_line_put(&named, "/orior-");
+    mmgr_line_put(&named, "/" PROGRAM_NAME "-");
     mmgr_line_decimal(&named, process_own(), 1u);
     mmgr_line_ch(&named, '-');
     for (unsigned int at = 0u; at < TEMPORARY_NAME_BYTES; at += 1u)

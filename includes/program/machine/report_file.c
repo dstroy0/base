@@ -5,6 +5,7 @@
 #include "../../base/job_ring/job_ring.h"
 #include "../../text/messages/messages.h"
 #include "../../text/text.h"
+#include "../program_names.h"
 #include "net.h"
 #include "report_internal.h"
 
@@ -155,7 +156,7 @@ EMBED_INLINE int file_by_gh(const ReportFileCtx *args)
     }
     char search[64];
     VerbaLinea searched = {search, EMBED_SIZEOF(search), 0ULL};
-    mmgr_line_put(&searched, "\"orior-report ");
+    mmgr_line_put(&searched, "\"" PROGRAM_NAME "-report ");
     mmgr_line_put(&searched, print);
     mmgr_line_put(&searched, "\" in:body");
     mmgr_line_finish(&searched);

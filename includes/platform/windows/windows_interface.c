@@ -6,6 +6,7 @@
 // instance starts, and the next process finds one ready
 #include "../../base/system_calls/system_calls.h"
 #include "../../network/interface/interface_calls.h"
+#include "../../program/program_names.h"
 #include "../../text/messages/messages.h"
 #include "memoria_operor/memoria_operor.h"
 
@@ -133,7 +134,7 @@ int ipc_listening(const IpcListenerAddressCtx *args)
         return 0;
     }
     VerbaLinea named = {args->address, PATH_MAX_LEN, 0ULL};
-    mmgr_line_put(&named, "\\\\.\\pipe\\orior-comms-");
+    mmgr_line_put(&named, "\\\\.\\pipe\\" PROGRAM_NAME "-comms-");
     mmgr_line_decimal(&named, process_own(), 1u);
     mmgr_line_ch(&named, '-');
     for (unsigned int at = 0u; at < EMBED_SIZEOF(secret); at += 1u)

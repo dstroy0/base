@@ -346,7 +346,7 @@
     "report-file.error-report": "an error report",
     "report-file.reported-error-own": "impero reported this error on its own.\n\n{message}",
     "report-file.not-page": "{url} is not a page of {repository}",
-    "report.ask-file-errors": "imp can report the errors it meets as issues on dstroy0/orior: through your GitHub CLI where you are signed in, or else as a page that opens for you to submit. Help > Automatic Error Reports turns this on or off later.\nReport errors? [Y/n] ",
+    "report.ask-file-errors": "imp can report the errors it meets as issues on {repository}: through your GitHub CLI where you are signed in, or else as a page that opens for you to submit. Help > Automatic Error Reports turns this on or off later.\nReport errors? [Y/n] ",
     "report.cannot-find-settings": "impero cannot find its settings folder to store settings",
     "retention-part.no-nvidia-smi-part": "no nvidia-smi: the part is not read",
     "retention-part.nvidia-smi-did-not": "nvidia-smi did not answer",

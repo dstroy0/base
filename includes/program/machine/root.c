@@ -7,6 +7,7 @@
 #include "../../base/system_calls/command_line_base.h"
 #include "../../text/messages/messages.h"
 #include "../../text/text.h"
+#include "../program_names.h"
 
 // the file whose presence marks the top of the engine's tree. The command line finds it by a walk up, where the caller
 // names no tree
@@ -138,8 +139,8 @@ int tree_on_find(const TreeCtx *args)
     char named[PATH_MAX_LEN];
     char err_buf[ERR_MSG_MAX_LEN];
     VerbaLinea err_msg = {err_buf, EMBED_SIZEOF(err_buf), 0ULL};
-    if (EMBED_CALL(query_name_value_internal.environment_read, QueryNameValueCtx, .name = "ORIOR_ROOT",
-                   .value_out = named, .capacity = EMBED_SIZEOF(named)) &&
+    if (EMBED_CALL(query_name_value_internal.environment_read, QueryNameValueCtx,
+                   .name = PROGRAM_SHARED_SETTING "_ROOT", .value_out = named, .capacity = EMBED_SIZEOF(named)) &&
         EMBED_CALL(path_err_msg_full_internal.tree_at, PathErrMsgFullCtx, .path = named, .full = args->tree,
                    .err_msg = &err_msg))
     {

@@ -1,11 +1,13 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
-// home.c: orior's own folder, for what it stores between runs and what a reader adds to it. That is the settings, the
-// reader's plugins under `plugins/`. Also `menus.json`, the reader's menus and toolbar. It is `orior` in the system's
-// folder for settings, %APPDATA% on Windows and $XDG_CONFIG_HOME or ~/.config elsewhere, or the folder ORIOR_HOME names
+// home.c: the program's own folder, for what it stores between runs and what a reader adds to it. That is the settings,
+// the reader's plugins under `plugins/`. Also `menus.json`, the reader's menus and toolbar. It has the name of the
+// program (program_names.h) in the system's folder for settings. That is %APPDATA% on Windows, and $XDG_CONFIG_HOME or
+// ~/.config elsewhere. The setting <PROGRAM_SETTING>_HOME can name another folder
 #include "../../base/system_calls/command_line_base.h"
 #include "../../text/messages/messages.h"
 #include "../../text/text.h"
+#include "../program_names.h"
 
 // what a new menus.json contains: a note on what each part is for, and nothing arranged
 #define MENUS                                                                                                          \
@@ -13,13 +15,22 @@
     "name, "                                                                                                           \
     "\\\"label\\\": text, \\\"icon\\\": name }, or \\\"-\\\" for a line; { \\\"label\\\": text, \\\"items\\\": [...] " \
     "} "                                                                                                               \
-    "contains more. A menu named as one of orior's is in its place, the others are before Help, and hide takes "       \
-    "orior's away by name.\",\n  \"menus\": [],\n  \"hide\": [],\n  \"toolbar\": []\n}\n"
+    "contains more. A menu named as one of " PROGRAM_NAME                                                              \
+    "'s is in its place, the others are before Help, and hide takes " PROGRAM_NAME                                     \
+    "'s away by name.\",\n  \"menus\": [],\n  \"hide\": [],\n  \"toolbar\": []\n}\n"
 
-int machine_home_folder(const FolderCtx *args)
+typedef struct
 {
-    if (EMBED_CALL(query_name_value_internal.environment_read, QueryNameValueCtx, .name = "ORIOR_HOME",
-                   .value_out = args->folder_out, .capacity = PATH_MAX_LEN))
+    const char *setting;
+    const char *name;
+    char *folder;
+} HomeNamedCtx;
+// the folder that `setting` of the environment names, or `name` in the system's folder for settings, into `folder`: 1,
+// or 0 where the system names no such folder
+EMBED_INLINE int home_named(const HomeNamedCtx *args)
+{
+    if (EMBED_CALL(query_name_value_internal.environment_read, QueryNameValueCtx, .name = args->setting,
+                   .value_out = args->folder, .capacity = PATH_MAX_LEN))
     {
         return 1;
     }
@@ -31,14 +42,27 @@ int machine_home_folder(const FolderCtx *args)
         if (EMBED_CALL(query_name_value_internal.environment_read, QueryNameValueCtx, .name = folder->variable,
                        .value_out = base, .capacity = EMBED_SIZEOF(base)))
         {
-            VerbaLinea line = {args->folder_out, PATH_MAX_LEN, 0ULL};
+            VerbaLinea line = {args->folder, PATH_MAX_LEN, 0ULL};
             mmgr_line_put(&line, base);
             mmgr_line_put(&line, folder->path);
-            mmgr_line_put(&line, "/orior");
+            mmgr_line_ch(&line, '/');
+            mmgr_line_put(&line, args->name);
             return mmgr_line_finish(&line) != 0ULL;
         }
     }
     return 0;
+}
+
+int machine_home_folder(const FolderCtx *args)
+{
+    return EMBED_CALL(home_named, HomeNamedCtx, .setting = PROGRAM_SETTING "_HOME", .name = PROGRAM_NAME,
+                      .folder = args->folder_out);
+}
+
+int machine_shared_folder(const FolderCtx *args)
+{
+    return EMBED_CALL(home_named, HomeNamedCtx, .setting = PROGRAM_SHARED_SETTING "_HOME", .name = PROGRAM_SHARED_NAME,
+                      .folder = args->folder_out);
 }
 
 typedef struct
@@ -46,7 +70,7 @@ typedef struct
     const char *name;
     char *path;
 } HomeCtx;
-// `name` in orior's own folder into `path`: 1, or 0 where the system names no folder for it
+// `name` in the program's own folder into `path`: 1, or 0 where the system names no folder for it
 EMBED_INLINE int home_by_name(const HomeCtx *args)
 {
     char folder[PATH_MAX_LEN];

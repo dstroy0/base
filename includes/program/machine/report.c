@@ -159,8 +159,8 @@ static int report_auto_run(void)
 {
     char none[NAME_MAX_LEN];
     int on = 0;
-    return !EMBED_CALL(query_name_value_internal.environment_read, QueryNameValueCtx, .name = "ORIOR_NO_REPORTS",
-                       .value_out = none, .capacity = EMBED_SIZEOF(none)) &&
+    return !EMBED_CALL(query_name_value_internal.environment_read, QueryNameValueCtx,
+                       .name = PROGRAM_SETTING "_NO_REPORTS", .value_out = none, .capacity = EMBED_SIZEOF(none)) &&
            EMBED_CALL(machine_answer, ReportCtx, .on = &on) && on;
 }
 
@@ -216,14 +216,21 @@ void report_prompt_once(void)
 {
     char none[NAME_MAX_LEN];
     if (report_prompt() ||
-        EMBED_CALL(query_name_value_internal.environment_read, QueryNameValueCtx, .name = "ORIOR_NO_REPORTS",
+        EMBED_CALL(query_name_value_internal.environment_read, QueryNameValueCtx, .name = PROGRAM_SETTING "_NO_REPORTS",
                    .value_out = none, .capacity = EMBED_SIZEOF(none)) ||
         !query_terminal_is() || !errors_terminal())
     {
         return;
     }
     // the question that the code asks the reporter once, at installation or on the first run
-    const char *const prompt = command_line_message("report.ask-file-errors");
+    char prompt[ERR_MSG_MAX_LEN];
+    VerbaLinea prompt_line = {prompt, EMBED_SIZEOF(prompt), 0ULL};
+    command_line_message_put(&(MessageCfg){.id = "report.ask-file-errors",
+                                           .out = &prompt_line,
+                                           .names = (const char *const[]){"repository"},
+                                           .values = (const char *const[]){REPORT_REPOSITORY},
+                                           .count = 1u});
+    (void)mmgr_line_finish(&prompt_line);
     EMBED_CALL(query_errors_internal.terminal_write, QueryErrorsCtx, .errors = 1, .text = prompt,
                .length = cellul.len(&(CatenaFinitaCfg){.src = prompt, .cap = ERR_MSG_MAX_LEN}));
     char answer[NAME_MAX_LEN];

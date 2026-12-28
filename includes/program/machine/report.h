@@ -18,6 +18,7 @@
 #ifndef REPORT_H
 #define REPORT_H
 #include "../../base/system_calls/command_line_base.h"
+#include "../program_names.h"
 #include "embed_dispatch_layout.h"
 
 typedef struct ReportCategoryCfg ReportCategoryCfg;
@@ -29,7 +30,7 @@ typedef struct ReportErrMsgCfg ReportErrMsgCfg;
 typedef struct ReportOnCfg ReportOnCfg;
 
 // the repository that the reports go to as issues
-#define REPORT_REPOSITORY "dstroy0/orior"
+#define REPORT_REPOSITORY PROGRAM_REPOSITORY
 
 // the longest a filled-in issue page's address grows, which browsers and GitHub both read whole, with capacity past it
 #define REPORT_ADDRESS 7000u
