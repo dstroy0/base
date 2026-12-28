@@ -37,7 +37,7 @@ object_compiled() {
 # mark `<object>.failed`, and the answer is then 1
 FOLDER_WORDS=()
 compile_objects() {
-    local objects="$1" source listed changed words_now
+    local objects="$1" source changed words_now
     shift
     local stamp="$objects/compiled.stamp" begun="$objects/compiled.begun.$$"
     words_now="$(printf '%s\n' "${WORDS[@]}" ${FOLDER_WORDS[@]+"${FOLDER_WORDS[@]}"})"
@@ -55,9 +55,8 @@ compile_objects() {
             \( -name '*.h' -o -name '*.c' \) -newer "$stamp" -print 2>/dev/null | sed 's|.*/||')"
         if [ -n "$changed" ]; then
             printf '%s\n' "$changed" > "$objects/changed"
-            while IFS= read -r listed; do
-                rm -f "${listed%.d}"
-            done < <(grep -r -l -F --include='*.d' -f "$objects/changed" "$objects" 2>/dev/null)
+            # one call takes many objects, since a header of the platform is in the list of almost each object
+            grep -r -l -F --include='*.d' -f "$objects/changed" "$objects" 2>/dev/null | sed 's/\.d$//' | tr '\n' '\0' | xargs -0 rm -f
         fi
     fi
     rm -f "$objects"/*.failed
