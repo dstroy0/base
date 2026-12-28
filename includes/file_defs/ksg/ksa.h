@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // ksa.h: the approvals of the seal of a file, beside it as `<file>.ksa`. That is a list, each approval the signature of
 // one approver, by one of the schemes that the table of schemes names. The signature is over KSA_CONTEXT and then the

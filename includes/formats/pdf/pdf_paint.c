@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_paint.c: the paint of the paths of a page, as section 8.7 of ISO 32000 gives it. A path takes a color, a shading
 // or a pattern of tiles. Each tile runs as a content of its own, through a clip to the path

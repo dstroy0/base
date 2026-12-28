@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // command_line_internal.h: what the sources of the command line share. That is its output and its errors, a line each,
 // and the terminal's width. Also a text cut to a width and broken into lines, and a word quoted as the runner's shell

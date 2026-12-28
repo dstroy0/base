@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // ksg_tool.h: what the sources of the ksg program share. A path with a suffix after it, the stored trailer of a seal,
 // and the report. Also the approvals that the program makes, adds and verifies (ksg.c, ksg_approvals.c)

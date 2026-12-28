@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // The IRAF PLIO line list of a tile of integers, as FITS tile compression names it PLIO_1 (FITS Standard 4.0,
 // Sect. 10.4.3): runs of zeros and of one value as 16-bit words with an opcode in their top bits. The list matches

@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // catalog.h: every job that the app can start, read from the tree at each request. The file catalog.c stores the jobs,
 // catalog_lists.c takes their lists and texts, and catalog_read.c and catalog_jobs.c read them from the tree. The file

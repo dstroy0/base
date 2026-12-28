@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // tower_level.h: the levels of an image pyramid as floors of the tower. A rule makes a level from the level above it on
 // y and x. Each rule is exact integer arithmetic, rounded half up. A reader thus makes the level again bit for bit on

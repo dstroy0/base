@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // rows.c: the rows and the texts. It holds the read, the measure, the put and the add of a number. It holds the hash, a
 // row passed to the run with its who, and the row of a record and of a text. For the texts it begins the written texts,

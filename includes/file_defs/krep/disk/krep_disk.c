@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // krep_disk.c: the k-files of a program with no query run, kept on the disk where their paths lie (krep_store.h). arto
 // links this body. A write puts the file whole, with no seal until the program turns the seal on (krep_disk.h). The

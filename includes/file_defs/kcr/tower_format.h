@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // tower_format.h: the format of the tower. It gives the lift and the lower on the host, the placement of the
 // subbands and the rulesets of the wave transform. A crystal holds the coefficients in this placement. The coder,

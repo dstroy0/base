@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_mesh.c: the shadings by a mesh, as section 8.7.4.5 of ISO 32000 gives them. A mesh is triangles that each say
 // what edge they share, triangles of a lattice, or patches with curved sides. A patch goes into a lattice of its own.

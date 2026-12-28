@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // qry_member_latest.c: the latest record of a name in the run, and of many names in one walk. Also the blobs of
 // a name gathered, and the blobs of many names in two walks. Also a file of the tree taken into the run as one record

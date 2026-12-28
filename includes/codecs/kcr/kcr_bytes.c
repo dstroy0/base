@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // kcr_bytes.c: the code of a run of bytes, such as the side bytes of a construction set. A matcher of binary trees
 // finds the matches of each place in the whole run. A priced parse then cuts the bytes into literals and matches. The

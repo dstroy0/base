@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // krep_store.h: where a program keeps its k-files. krep writes each file whole and reads it back through these calls.
 // Each program links one body of them. arto links disk/krep_disk.c, which keeps the files on the disk with no seal.

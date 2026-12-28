@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // krep_sections.h: the sections that a crystal's k-files hold. They hold the parent, the coded stream, a signum,
 // the seal's roots, the history and the bodies. The calls of krep write and read them, and the engine fills them

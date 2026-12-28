@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_values.c: the values of a PDF file read from its text, as section 7.2 and 7.3 of ISO 32000 give them. A value is
 // a range of the text. Each question about it reads that range, and nothing of it goes into a cell

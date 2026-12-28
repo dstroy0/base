@@ -1,4 +1,4 @@
-# orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+# base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 # platform.sh, sourced by a build script: the files of the platform, which hold every call into the system. The
 # folder windows holds the calls of Windows. The folder posix holds the calls that the POSIX systems share. Under it, a

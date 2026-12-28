@@ -1,4 +1,4 @@
-# orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+# base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 # exact_types.sh, sourced by a build script. It holds the C sources of exact_types, of the platform of the program,
 # and of the modules of MMgr that they reach. It holds the include folders and the settings that each of them

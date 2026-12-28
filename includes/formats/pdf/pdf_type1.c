@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_type1.c: a font of Type 1 read, and its glyphs outlined, as Adobe Type 1 Font Format gives it. The font is a
 // program of PostScript, whose second part is under the cipher of eexec. The call reads the names that every such font

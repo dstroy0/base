@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // ksg_approvals.c: the approvals of the ksg program, as ksa.h lays them out. The keys of an approver come from the
 // randomness of the system, as k-files. The secret is safe from each reader but its owner. The program approves a seal

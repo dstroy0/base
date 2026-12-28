@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // hcompress.c: the H-compress stream written and read as cfitsio writes and reads it. The array has cfitsio's
 // index order: a[rows][columns] with the columns fastest, which its source calls nx and ny

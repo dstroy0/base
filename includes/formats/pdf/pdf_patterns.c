@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_patterns.c: the shadings of a page, as section 8.7.4 of ISO 32000 gives them. A shading by a function of the
 // place, one along an axis and one between two circles read here. The colors of each go into a table once, and a pixel

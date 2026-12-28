@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_scan.c: the paths of a page filled and stroked into its raster. A path goes to edges, which one run counts and a
 // second run puts into a cell of that count. Each row of pixels has sixteen lines. On each line the edges give the

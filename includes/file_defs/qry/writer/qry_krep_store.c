@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // qry_krep_store.c: the k-files of a program that runs queries (krep_store.h). In a run, each file goes into the run,
 // and a read takes it as the run stores it. With no run, the file goes to the disk with its seal beside it, and a read

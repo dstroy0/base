@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_colors.c: the color spaces and the functions of a PDF file, as sections 7.10 and 8.6 of ISO 32000 give them. A
 // space of an ICC profile takes the device space of its count of components. A tint of one or more inks goes through

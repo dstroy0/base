@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // linux_watch.c: the changes of the tree as Linux reports them through inotify. The watch puts a watch on each folder
 // of the tree that the program names. It knows each folder by its closest parent and its own name alone. A thread of

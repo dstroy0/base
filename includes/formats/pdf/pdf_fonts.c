@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_fonts.c: the fonts of a page, as section 9 of ISO 32000 gives them. A font reads once for its document. A font of
 // one byte finds the glyph of each code by the name that its encoding gives, or by the font's own encoding. A font of

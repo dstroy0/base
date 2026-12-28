@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf.h: a page of a PDF file drawn into a raster. The call reads the objects of ISO 32000, with cross-reference tables
 // and streams, object streams, and the filters Flate, LZW, ASCII85, ASCIIHex, RunLength and DCT. The page draws its

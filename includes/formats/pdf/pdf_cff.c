@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_cff.c: a compact font read, and its glyphs outlined, as Adobe's notes 5176 and 5177 give the format and the
 // glyph programs of type 2. The font stays as its bytes, and each index gives the range of an entry when a caller asks.

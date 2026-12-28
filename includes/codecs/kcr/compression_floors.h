@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // compression_floors.h: the device's half of the coder's large floors. The coder (includes/codecs/kcr) takes the
 // job and the slots as arguments. Thus a program with a device names them here, and the coder links without them

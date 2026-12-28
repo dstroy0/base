@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // tower_level.c: the rules of tower_level.h on the host. Each rule weighs the samples of the level above on each axis
 // apart, and a pixel's weight is the product of its two axes' weights. Thus one tap function for each axis serves

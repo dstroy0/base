@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_filters.c: the streams of a PDF file decoded, as section 7.4 of ISO 32000 gives the filters. Each filter reads
 // the bytes that the one before it gives. A stream with damage gives the bytes before the damage. The filter of an

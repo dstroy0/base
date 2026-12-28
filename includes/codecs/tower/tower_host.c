@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // tower_host.c: the plan of the tower's floors, its subbands, and its lift and lower on the host. The 5/3 step is
 // tower_lifting.h's, the one that the device's kernels run, in the order of tower_lift and tower_lower. Thus a host

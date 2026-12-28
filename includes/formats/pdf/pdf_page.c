@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_page.c: the content of a page run into the raster, as sections 8 and 9 of ISO 32000 give the operators. The state
 // of the graphics goes on a stack at each q. A form and a glyph that is a content run as contents of their own, with

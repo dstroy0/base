@@ -1,4 +1,4 @@
-// orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_fax.c: the filter CCITTFaxDecode, whose data ITU-T T.4 and T.6 give. A row is runs of white and of black in turn.
 // Codes give the lengths of the runs, or the places where the row differs from the row before it. The filter keeps each
