@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // test_tower_host.c: the cases of one source, named below.
 // Each function of the source gets a case that shows what it does. The source:
-// src/cu/engine/analysis/tower/tower_host.c
+// includes/codecs/tower/tower_host.c
 #include "codecs/tower/tower_lifting.h"
 #include "file_defs/kcr/tower_format.h"
 #include "unity.h"

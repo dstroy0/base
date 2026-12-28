@@ -1,6 +1,6 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// bench_kcr.c: the engine's context coder (src/cu/engine/analysis/compression) on files, built by bench_kcr.sh
+// bench_kcr.c: the context coder (includes/codecs/kcr) on files, built by bench_kcr.sh
 // into build/bench/kcr. It links no C library: its files, cells and copies are the platform's and MMgr's.
 //
 // `kcr enc <in.pgm> <out.kcr> <coders>` codes one frame alone, and `kcr dec <in.kcr> <out.pgm>` decodes it.
