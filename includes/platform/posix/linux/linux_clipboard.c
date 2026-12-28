@@ -86,8 +86,7 @@ typedef struct
     unsigned int target;
     const unsigned char *request;
     const unsigned char *event;
-    unsigned int place;
-    const char *bytes_text;
+    unsigned int form;
     int *cut;
 } PosixClipboardCtx;
 // whether `character` is in a file URI as it is
@@ -177,17 +176,19 @@ static unsigned int clipboard_uris_read(const PosixClipboardCtx *args)
 }
 
 // the atoms of the core protocol that this file names by number, and the types of what the server sends. Then the
-// events that it reports, and the mask that asks for property changes. Last, the class of a window that takes input
-// alone, and the value-mask bit that sets the event mask of a window
+// events that it reports, and the masks that ask for property changes and for the end of a window. Last, the class of a
+// window that takes input alone, and the value-mask bit that sets the event mask of a window
 #define PLATFORM_X11_ATOM_ATOM 4u
 #define PLATFORM_X11_ATOM_STRING 31u
 #define X11_ERROR 0u
 #define X11_REPLY 1u
 #define PLATFORM_X11_PROPERTY_NOTIFY 28u
 #define X11_SELECTION_CLEAR 29u
+#define X11_DESTROY_NOTIFY 17u
 #define X11_SELECTION_REQUEST 30u
 #define X11_SELECTION_NOTIFY 31u
 #define X11_PROPERTY_CHANGES 0x400000u
+#define X11_STRUCTURE_CHANGES 0x20000u
 #define X11_INPUT_ONLY 2u
 #define X11_EVENT_MASK 0x800u
 
@@ -199,6 +200,7 @@ static unsigned int clipboard_uris_read(const PosixClipboardCtx *args)
 #define X11_DELETE_PROPERTY 19u
 #define X11_GET_PROPERTY 20u
 #define X11_SET_OWNER 22u
+#define X11_GET_OWNER 23u
 #define X11_CONVERT 24u
 #define X11_SEND_EVENT 25u
 
@@ -770,9 +772,11 @@ EMBED_INLINE int x11_property_alloc(const PosixClipboardCtx *args)
 {
     unsigned int *type = args->type_pointer;
     unsigned long long *size = args->size_pointer;
-    static unsigned char s_piece[X11_PIECE];
+    // the piece lies in a cell of this call, as two threads can paste at once
+    unsigned char *const piece = g_platform_guard->temporary_buf_alloc(X11_PIECE, g_platform_owner);
+    int read = piece != EMBED_NULL;
     *size = 0ULL;
-    for (unsigned long long offset = 0ULL;;)
+    for (unsigned long long offset = 0ULL; read;)
     {
         unsigned char request[24];
         request[0] = (unsigned char)X11_GET_PROPERTY;
@@ -786,19 +790,20 @@ EMBED_INLINE int x11_property_alloc(const PosixClipboardCtx *args)
         EMBED_CALL(x11_put32, PosixClipboardCtx, .at = request + 20, .value = X11_PIECE / 4u);
         unsigned char reply[32];
         unsigned long long got = 0ULL;
-        if (!EMBED_CALL(x11_send, PosixClipboardCtx, .x11 = args->x11, .bytes = request,
-                        .size = EMBED_SIZEOF(request)) ||
-            !EMBED_CALL(x11_reply, PosixClipboardCtx, .x11 = args->x11, .packet = reply, .extra = s_piece,
-                        .capacity = EMBED_SIZEOF(s_piece), .size_pointer = &got))
+        read = EMBED_CALL(x11_send, PosixClipboardCtx, .x11 = args->x11, .bytes = request,
+                          .size = EMBED_SIZEOF(request)) &&
+               EMBED_CALL(x11_reply, PosixClipboardCtx, .x11 = args->x11, .packet = reply, .extra = piece,
+                          .capacity = X11_PIECE, .size_pointer = &got);
+        if (!read)
         {
-            return 0;
+            break;
         }
         *type = EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = reply + 8);
         const unsigned long long after = EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = reply + 12);
         const unsigned long long bytes =
             (unsigned long long)EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = reply + 16) *
             ((reply[1] != 0u) ? reply[1] / 8u : 1u);
-        mmgr_line_put_n(args->out, (const char *)s_piece, (bytes < got) ? bytes : got);
+        mmgr_line_put_n(args->out, (const char *)piece, (bytes < got) ? bytes : got);
         *size += (bytes < got) ? bytes : got;
         if (after == 0ULL)
         {
@@ -806,8 +811,9 @@ EMBED_INLINE int x11_property_alloc(const PosixClipboardCtx *args)
         }
         offset += got / 4ULL;
     }
-    return EMBED_CALL(x11_property_delete, PosixClipboardCtx, .x11 = args->x11, .window = args->x11->window,
-                      .property = args->x11->atom[X11_PROPERTY]);
+    g_platform_guard->buf_release(piece, g_platform_owner);
+    return read && EMBED_CALL(x11_property_delete, PosixClipboardCtx, .x11 = args->x11, .window = args->x11->window,
+                              .property = args->x11->atom[X11_PROPERTY]);
 }
 
 // the content of the clipboard as `target`, read into `out`. The call reads a content that comes in pieces piece by
@@ -859,58 +865,131 @@ static int x11_convert(const PosixClipboardCtx *args)
     return 1;
 }
 
-// What the clipboard serves while this window owns it. First the connection that owns the clipboard, and whether its
-// thread runs, starts or failed to start. Then whether the window took the clipboard back after the last clear that
-// the server told it of. Then the text, the list of file URIs and the copied files of GNOME, each a cell of its own
-// or EMBED_NULL, and their bytes. Then a content sent in pieces: to whom, as what, of what type, how far, and whether
-// it continues. Last, the thread
+// One copy of this program. It has the bytes of its pages, the count of its holders, and the place and size of each
+// form in `content`. The content fills the rest of the pages. `held` changes under the lock of the owner alone, and
+// the rest never changes. Thus the thread that serves the copy reads it with no lock
 typedef struct
 {
-    PlatformX11 x11;
-    int owning;
-    int starting;
-    int reowned;
-    const CarcerMovableEntry *content[3];
-    unsigned long long size[3];
+    unsigned long long pages;
+    unsigned int held;
+    int has[CLIPBOARD_FORMS];
+    unsigned long long at[CLIPBOARD_FORMS];
+    unsigned long long size[CLIPBOARD_FORMS];
+    char content[];
+} X11Copied;
+
+// A copy that goes to a program in pieces, as INCR sends it. It has the copy, the form and the bytes sent, then the
+// window, the property and the type that take them. No copy marks a free place
+typedef struct
+{
+    X11Copied *copied;
+    unsigned int form;
+    unsigned long long sent;
     unsigned int requestor;
     unsigned int property;
     unsigned int type;
-    unsigned int piece_of;
-    unsigned long long sent;
-    int sending;
+} X11Sending;
+// the programs that take a copy in pieces at once. One past them takes the place of the first
+#define X11_SENDINGS 4u
+
+// The first part goes between the threads, under `lock`. It is the copy that a paste of this program reads, and 1 in
+// `changed` until the server hears of a change of it. Then come 1 in `serving` while the thread runs, 1 in `starting`
+// until it reached the server, and the pipe that wakes it.
+//
+// The rest is the own of the thread that serves, and it alone writes to the connection. It holds the connection and the
+// copy that the server knows of. Then come the questions for the owner that wait for a reply, and how many of them are
+// older than the last change. Last are the copies that go in pieces, and the place that goes next
+typedef struct
+{
+    embed_atomic_u32 lock;
+    X11Copied *own;
+    int changed;
+    int serving;
+    int starting;
+    int piped;
+    int wake_pipe[2];
     Thread thread;
+    PlatformX11 x11;
+    X11Copied *offered;
+    unsigned int asked;
+    unsigned int asked_before;
+    X11Sending sending[X11_SENDINGS];
+    unsigned int sending_next;
 } X11Owner;
 
 static X11Owner s_owner;
-
-// every content's cell given back
-static void owner_contents_release(void)
-{
-    for (unsigned int place = 0u; place < 3u; place += 1u)
-    {
-        if (s_owner.content[place] != EMBED_NULL)
-        {
-            (void)g_platform_guard->movable_buf_release(s_owner.content[place], g_platform_owner);
-        }
-        s_owner.content[place] = EMBED_NULL;
-        s_owner.size[place] = 0ULL;
-    }
-    clipboard_units_text_clear();
-}
-
-// the contents by place: the text, the URIs and the copied files
-#define X11_OWNER_TEXT 0u
-#define X11_OWNER_URIS 1u
-#define X11_OWNER_COPIED 2u
-
-// whether the clipboard holds a content at `place`: its own cell, or for the text the pages units_put made
-static int owner_content_held(unsigned int place)
-{
-    return (place < 3u) && ((s_owner.content[place] != EMBED_NULL) ||
-                            ((place == X11_OWNER_TEXT) && (clipboard_units_text(EMBED_NULL) != EMBED_NULL)));
-}
-
 static Wake s_started = WAKE_INIT;
+
+// The lock covers a few words, never a call of the system but the yield. Thus a wait for it is short
+static void owner_locked(void)
+{
+    while (EMBED_CALL(embed_atomic_u32_table.exchange, EmbedAtomicU32ExchangeCfg, .word = &s_owner.lock, .value = 1u) !=
+           0u)
+    {
+        platform_thread_yield();
+    }
+}
+
+static void owner_unlocked(void)
+{
+    EMBED_CALL(embed_atomic_u32_table.store, EmbedAtomicU32StoreCfg, .word = &s_owner.lock, .value = 0u);
+}
+
+// ---- the copies ----
+
+// a copy that one holder less keeps, its pages given back where it has no other. The caller does not have the lock
+static void copied_let_go(X11Copied *copied)
+{
+    if (copied == EMBED_NULL)
+    {
+        return;
+    }
+    owner_locked();
+    copied->held -= 1u;
+    const int last = copied->held == 0u;
+    owner_unlocked();
+    if (last)
+    {
+        platform_pages_released(copied, copied->pages);
+    }
+}
+
+// a copy of the forms that `args` gives, which its caller holds. EMBED_NULL where the system gives no pages
+static X11Copied *copied_made(const ClipboardWindowCtx *args)
+{
+    unsigned long long bytes = EMBED_OFFSETOF(X11Copied, content);
+    for (unsigned int form = 0u; form < CLIPBOARD_FORMS; form += 1u)
+    {
+        bytes += (args->bytes[form] != EMBED_NULL) ? args->size[form] : 0ULL;
+    }
+    X11Copied *const copied = (X11Copied *)platform_pages_mapped(bytes);
+    if (copied == EMBED_NULL)
+    {
+        return EMBED_NULL;
+    }
+    // the pages of the system start at 0
+    copied->pages = bytes;
+    copied->held = 1u;
+    unsigned long long at = 0ULL;
+    for (unsigned int form = 0u; form < CLIPBOARD_FORMS; form += 1u)
+    {
+        if (args->bytes[form] == EMBED_NULL)
+        {
+            continue;
+        }
+        copied->has[form] = 1;
+        copied->at[form] = at;
+        copied->size[form] = args->size[form];
+        if (args->size[form] > 0ULL)
+        {
+            memor.cpy(&(MemoriaCfg){.dst = copied->content + at, .src = args->bytes[form], .bytes = args->size[form]});
+        }
+        at += args->size[form];
+    }
+    return copied;
+}
+
+// ---- the thread that serves the copy ----
 
 // The most bytes of a content that one request takes. A request counts its words in 16 bits, and the words of its
 // head are among them. Thus the bound of the server is below 256 KiB, and a longer piece breaks the connection
@@ -920,30 +999,27 @@ static unsigned long long owner_piece_max(void)
     return (max < X11_SENT_MAX) ? max : X11_SENT_MAX;
 }
 
-// the place of the content `target` asks for, or 3 where the clipboard holds none as it; under the lock
-EMBED_INLINE unsigned int owner_content_get(const PosixClipboardCtx *args)
+// the form of the copy that `target` asks for, or CLIPBOARD_FORMS where the copy has none as it
+EMBED_INLINE unsigned int owner_form_get(const PosixClipboardCtx *args)
 {
     const unsigned int *const atom = s_owner.x11.atom;
     const int text = (args->target == atom[X11_UTF8]) || (args->target == atom[X11_TEXT]) ||
                      (args->target == PLATFORM_X11_ATOM_STRING);
-    unsigned int place;
+    unsigned int form = CLIPBOARD_FORMS;
     if (text)
     {
-        place = X11_OWNER_TEXT;
+        form = CLIPBOARD_FORM_TEXT;
     }
     else if (args->target == atom[X11_URIS])
     {
-        place = X11_OWNER_URIS;
+        form = CLIPBOARD_FORM_URIS;
     }
     else if (args->target == atom[X11_COPIED])
     {
-        place = X11_OWNER_COPIED;
+        form = CLIPBOARD_FORM_COPIED;
     }
-    else
-    {
-        place = 3u;
-    }
-    return owner_content_held(place) ? place : 3u;
+    const int has = (form < CLIPBOARD_FORMS) && (s_owner.offered != EMBED_NULL) && s_owner.offered->has[form];
+    return has ? form : CLIPBOARD_FORMS;
 }
 
 // the call tells the program that asked what it got: the property that holds it, or none where the call refused it
@@ -968,29 +1044,75 @@ EMBED_INLINE void owner_notify(const PosixClipboardCtx *args)
     (void)EMBED_CALL(x11_send, PosixClipboardCtx, .x11 = &s_owner.x11, .bytes = event, .size = EMBED_SIZEOF(event));
 }
 
+// a copy that goes in pieces let go, and its place free
+static void owner_sending_ended(X11Sending *sending)
+{
+    X11Copied *const copied = sending->copied;
+    *sending = (X11Sending){EMBED_NULL, 0u, 0ULL, 0u, 0u, 0u};
+    copied_let_go(copied);
+}
+
+// a content of the copy that one request does not take begun in pieces. The property gets its size as INCR, and the
+// deletion of that property asks for the first piece
+EMBED_INLINE void owner_sending_begun(const PosixClipboardCtx *args)
+{
+    X11Sending *place = EMBED_NULL;
+    for (unsigned int at = 0u; (place == EMBED_NULL) && (at < X11_SENDINGS); at += 1u)
+    {
+        place = (s_owner.sending[at].copied == EMBED_NULL) ? &s_owner.sending[at] : EMBED_NULL;
+    }
+    if (place == EMBED_NULL)
+    {
+        // a program that stopped in the middle of a paste asks for no more pieces, and its place goes to this one
+        place = &s_owner.sending[s_owner.sending_next];
+        s_owner.sending_next = (s_owner.sending_next + 1u) % X11_SENDINGS;
+        owner_sending_ended(place);
+    }
+    // the window hears the property changes of the requestor, and its end
+    unsigned char receive[16];
+    receive[0] = (unsigned char)X11_CHANGE_WINDOW;
+    receive[1] = 0u;
+    EMBED_CALL(x11_put16, PosixClipboardCtx, .at = receive + 2, .value = 4u);
+    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = receive + 4, .value = args->window);
+    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = receive + 8, .value = X11_EVENT_MASK);
+    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = receive + 12, .value = X11_PROPERTY_CHANGES | X11_STRUCTURE_CHANGES);
+    // the call puts the size of a content as the lower bound of INCR, cut to what 32 bits count
+    const unsigned long long whole = s_owner.offered->size[args->form];
+    unsigned char size[4];
+    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = size,
+               .value = (whole < 0xffffffffULL) ? (unsigned int)whole : 0xffffffffu);
+    (void)EMBED_CALL(x11_send, PosixClipboardCtx, .x11 = &s_owner.x11, .bytes = receive, .size = EMBED_SIZEOF(receive));
+    (void)EMBED_CALL(x11_property_append, PosixClipboardCtx, .x11 = &s_owner.x11, .window = args->window,
+                     .property = args->property, .property_type = s_owner.x11.atom[X11_INCR], .format = 32u,
+                     .bytes = size, .size = EMBED_SIZEOF(size));
+    owner_locked();
+    s_owner.offered->held += 1u;
+    owner_unlocked();
+    *place = (X11Sending){s_owner.offered, args->form, 0ULL, args->window, args->property, args->property_type};
+}
+
 // the call answers the request of a program for the clipboard: the targets that it holds, or its content as the
 // target asks. The call puts the answer whole on the property of the requestor. Past the capacity of one request, it
-// writes the answer in pieces as INCR sends them. The call runs under the lock
+// writes the answer in pieces as INCR sends them
 EMBED_INLINE void owner_request(const PosixClipboardCtx *args)
 {
     const PlatformX11 *const x11 = &s_owner.x11;
     const unsigned int requestor = EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = args->request + 12);
     const unsigned int target = EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = args->request + 20);
     // an old program names no property, and gets its content in the property that its target names
-    const unsigned int property = (EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = args->request + 24) != 0u)
-                                      ? EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = args->request + 24)
-                                      : target;
+    const unsigned int named = EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = args->request + 24);
+    const unsigned int property = (named != 0u) ? named : target;
     if (target == x11->atom[X11_TARGETS])
     {
         unsigned char targets[6 * 4];
         unsigned int count = 0u;
-        const unsigned int named[6] = {x11->atom[X11_TARGETS], x11->atom[X11_UTF8], PLATFORM_X11_ATOM_STRING,
-                                       x11->atom[X11_TEXT],    x11->atom[X11_URIS], x11->atom[X11_COPIED]};
+        const unsigned int offers[6] = {x11->atom[X11_TARGETS], x11->atom[X11_UTF8], PLATFORM_X11_ATOM_STRING,
+                                        x11->atom[X11_TEXT],    x11->atom[X11_URIS], x11->atom[X11_COPIED]};
         for (unsigned int at = 0u; at < 6u; at += 1u)
         {
-            if ((at == 0u) || (EMBED_CALL(owner_content_get, PosixClipboardCtx, .target = named[at]) < 3u))
+            if ((at == 0u) || (EMBED_CALL(owner_form_get, PosixClipboardCtx, .target = offers[at]) < CLIPBOARD_FORMS))
             {
-                EMBED_CALL(x11_put32, PosixClipboardCtx, .at = targets + (count * 4u), .value = named[at]);
+                EMBED_CALL(x11_put32, PosixClipboardCtx, .at = targets + (count * 4u), .value = offers[at]);
                 count += 1u;
             }
         }
@@ -1000,241 +1122,334 @@ EMBED_INLINE void owner_request(const PosixClipboardCtx *args)
         EMBED_CALL(owner_notify, PosixClipboardCtx, .request = args->request, .property = property);
         return;
     }
-    const unsigned int place = EMBED_CALL(owner_content_get, PosixClipboardCtx, .target = target);
-    if ((place >= 3u) || s_owner.sending)
+    const unsigned int form = EMBED_CALL(owner_form_get, PosixClipboardCtx, .target = target);
+    if (form >= CLIPBOARD_FORMS)
     {
         EMBED_CALL(owner_notify, PosixClipboardCtx, .request = args->request, .property = 0u);
         return;
     }
+    const X11Copied *const copied = s_owner.offered;
     const unsigned int type = (target == x11->atom[X11_TEXT]) ? x11->atom[X11_UTF8] : target;
-    const unsigned long long whole = owner_piece_max();
-    if ((s_owner.size[place] <= whole) && (s_owner.content[place] == EMBED_NULL))
+    if (copied->size[form] <= owner_piece_max())
     {
-        // the text that units_put made lies in the system's pages, and goes from there whole
         (void)EMBED_CALL(x11_property_append, PosixClipboardCtx, .x11 = x11, .window = requestor, .property = property,
-                         .property_type = type, .format = 8u, .bytes = clipboard_units_text(EMBED_NULL),
-                         .size = s_owner.size[place]);
-        EMBED_CALL(owner_notify, PosixClipboardCtx, .request = args->request, .property = property);
-        return;
+                         .property_type = type, .format = 8u, .bytes = copied->content + copied->at[form],
+                         .size = copied->size[form]);
     }
-    if (s_owner.size[place] <= whole)
+    else
     {
-        // the content read out of its cell into a cell of this call and sent whole
-        char *const sent = g_platform_guard->temporary_buf_alloc(s_owner.size[place] + 1ULL, g_platform_owner);
-        if (sent != EMBED_NULL)
-        {
-            (void)g_platform_guard->movable_buf_read(&(CarcerMovableCfg){
-                .cell = s_owner.content[place], .offset = 0ULL, .dst = sent, .bytes = s_owner.size[place]});
-            (void)EMBED_CALL(x11_property_append, PosixClipboardCtx, .x11 = x11, .window = requestor,
-                             .property = property, .property_type = type, .format = 8u, .bytes = sent,
-                             .size = s_owner.size[place]);
-        }
-        g_platform_guard->buf_release(sent, g_platform_owner);
-        EMBED_CALL(owner_notify, PosixClipboardCtx, .request = args->request, .property = property);
-        return;
+        EMBED_CALL(owner_sending_begun, PosixClipboardCtx, .window = requestor, .property = property,
+                   .property_type = type, .form = form);
     }
-    // the window hears the property changes of the requestor, and each deletion asks for the next piece
-    unsigned char receive[16];
-    receive[0] = (unsigned char)X11_CHANGE_WINDOW;
-    receive[1] = 0u;
-    EMBED_CALL(x11_put16, PosixClipboardCtx, .at = receive + 2, .value = 4u);
-    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = receive + 4, .value = requestor);
-    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = receive + 8, .value = X11_EVENT_MASK);
-    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = receive + 12, .value = X11_PROPERTY_CHANGES);
-    unsigned char size[4];
-    // the call puts the size of a content as the lower bound of INCR, cut to what 32 bits count
-    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = size,
-               .value = (s_owner.size[place] < 0xffffffffULL) ? (unsigned int)s_owner.size[place] : 0xffffffffu);
-    (void)EMBED_CALL(x11_send, PosixClipboardCtx, .x11 = x11, .bytes = receive, .size = EMBED_SIZEOF(receive));
-    (void)EMBED_CALL(x11_property_append, PosixClipboardCtx, .x11 = x11, .window = requestor, .property = property,
-                     .property_type = x11->atom[X11_INCR], .format = 32u, .bytes = size, .size = EMBED_SIZEOF(size));
     EMBED_CALL(owner_notify, PosixClipboardCtx, .request = args->request, .property = property);
-    s_owner.requestor = requestor;
-    s_owner.property = property;
-    s_owner.type = type;
-    s_owner.piece_of = place;
-    s_owner.sent = 0ULL;
-    s_owner.sending = 1;
 }
 
-// the next piece of a content sent in pieces put, as the requestor deleted the last: the end a piece of none; under the
-// lock
+// the next piece of a copy that goes in pieces, as the requestor deleted the last. A piece of none ends the copy
 EMBED_INLINE void owner_piece_send(const PosixClipboardCtx *args)
 {
-    const int deleted = (args->event[16] == 1u) &&
-                        (EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = args->event + 4) == s_owner.requestor) &&
-                        (EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = args->event + 8) == s_owner.property);
-    if (!s_owner.sending || !deleted)
+    const unsigned int window = EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = args->event + 4);
+    const unsigned int property = EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = args->event + 8);
+    X11Sending *sending = EMBED_NULL;
+    for (unsigned int at = 0u; (args->event[16] == 1u) && (sending == EMBED_NULL) && (at < X11_SENDINGS); at += 1u)
+    {
+        X11Sending *const one = &s_owner.sending[at];
+        const int asked = (one->copied != EMBED_NULL) && (one->requestor == window) && (one->property == property);
+        sending = asked ? one : EMBED_NULL;
+    }
+    if (sending == EMBED_NULL)
     {
         return;
     }
-    // the next piece read out of the content's cell into a cell of this call and sent. The text that units_put made
-    // goes from the system's pages where it lies
-    const CarcerMovableEntry *const content = s_owner.content[s_owner.piece_of];
-    const int paged = (content == EMBED_NULL) && owner_content_held(s_owner.piece_of);
-    const unsigned long long left =
-        ((content != EMBED_NULL) || paged) ? s_owner.size[s_owner.piece_of] - s_owner.sent : 0ULL;
+    const X11Copied *const copied = sending->copied;
+    const unsigned long long left = copied->size[sending->form] - sending->sent;
     const unsigned long long piece = (left < owner_piece_max()) ? left : owner_piece_max();
-    if (paged)
+    (void)EMBED_CALL(x11_property_append, PosixClipboardCtx, .x11 = &s_owner.x11, .window = sending->requestor,
+                     .property = sending->property, .property_type = sending->type, .format = 8u,
+                     .bytes = copied->content + copied->at[sending->form] + sending->sent, .size = piece);
+    sending->sent += piece;
+    if (piece == 0ULL)
     {
-        (void)EMBED_CALL(x11_property_append, PosixClipboardCtx, .x11 = &s_owner.x11, .window = s_owner.requestor,
-                         .property = s_owner.property, .property_type = s_owner.type, .format = 8u,
-                         .bytes = clipboard_units_text(EMBED_NULL) + s_owner.sent, .size = piece);
-        s_owner.sent += piece;
-        s_owner.sending = piece > 0ULL;
+        owner_sending_ended(sending);
+    }
+}
+
+// the copies that go in pieces to a window that ended, let go
+EMBED_INLINE void owner_requestor_ended(const PosixClipboardCtx *args)
+{
+    for (unsigned int at = 0u; at < X11_SENDINGS; at += 1u)
+    {
+        X11Sending *const one = &s_owner.sending[at];
+        if ((one->copied != EMBED_NULL) && (one->requestor == args->window))
+        {
+            owner_sending_ended(one);
+        }
+    }
+}
+
+// The server asked who owns the clipboard, as it cleared this window. The clear can be older than the last copy of this
+// program, and the clear does not tell. A window that takes the clipboard again from itself gets no clear
+static void owner_asked(void)
+{
+    unsigned char request[8];
+    request[0] = (unsigned char)X11_GET_OWNER;
+    request[1] = 0u;
+    EMBED_CALL(x11_put16, PosixClipboardCtx, .at = request + 2, .value = 2u);
+    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = request + 4, .value = s_owner.x11.atom[X11_CLIPBOARD]);
+    s_owner.asked +=
+        EMBED_CALL(x11_send, PosixClipboardCtx, .x11 = &s_owner.x11, .bytes = request, .size = EMBED_SIZEOF(request))
+            ? 1u
+            : 0u;
+}
+
+// the owner that the server names, `owner`. A reply to a question older than the last change says nothing. Where
+// another window owns the clipboard, the copy of this program ends
+EMBED_INLINE void owner_told(const PosixClipboardCtx *args)
+{
+    s_owner.asked -= (s_owner.asked > 0u) ? 1u : 0u;
+    if (s_owner.asked_before > 0u)
+    {
+        s_owner.asked_before -= 1u;
         return;
     }
-    char *const sent = g_platform_guard->temporary_buf_alloc(piece + 1ULL, g_platform_owner);
-    if ((sent != EMBED_NULL) && (piece > 0ULL))
+    if (args->owner == s_owner.x11.window)
     {
-        (void)g_platform_guard->movable_buf_read(
-            &(CarcerMovableCfg){.cell = content, .offset = s_owner.sent, .dst = sent, .bytes = piece});
+        return;
     }
-    (void)EMBED_CALL(x11_property_append, PosixClipboardCtx, .x11 = &s_owner.x11, .window = s_owner.requestor,
-                     .property = s_owner.property, .property_type = s_owner.type, .format = 8u,
-                     .bytes = (sent != EMBED_NULL) ? sent : "", .size = (sent != EMBED_NULL) ? piece : 0ULL);
-    g_platform_guard->buf_release(sent, g_platform_owner);
-    s_owner.sent += piece;
-    s_owner.sending = piece > 0ULL;
+    X11Copied *const offered = s_owner.offered;
+    s_owner.offered = EMBED_NULL;
+    X11Copied *before = EMBED_NULL;
+    owner_locked();
+    // a copy that the server does not know of yet takes the clipboard back in the next pass
+    if (!s_owner.changed)
+    {
+        before = s_owner.own;
+        s_owner.own = EMBED_NULL;
+    }
+    owner_unlocked();
+    copied_let_go(before);
+    copied_let_go(offered);
 }
 
-// the clipboard owned and served until another program takes it or the clipboard empties
-static void owner_run(void *context)
+// a change of the copy told to the server: the clipboard taken for it, or let go for none. The return is 1, or 0
+// where the connection no longer exists
+static int owner_turn(void)
 {
-    (void)context;
-    static unsigned char s_reply[X11_PIECE];
-    PlatformX11 *const x11 = &s_owner.x11;
-    s_owner.owning = EMBED_CALL(x11_connect, PosixClipboardCtx, .x11_out = x11) &&
-                     EMBED_CALL(x11_owner_set, PosixClipboardCtx, .x11 = x11, .owner = x11->window);
-    s_owner.starting = 0;
-    EMBED_CALL(wake_internal.wake_all, WakeCtx, .wake = &s_started);
-    for (int serving = s_owner.owning; serving;)
+    owner_locked();
+    const int changed = s_owner.changed;
+    s_owner.changed = 0;
+    X11Copied *const own = s_owner.own;
+    if (changed && (own != EMBED_NULL))
     {
-        unsigned char packet[32];
-        unsigned long long size = 0ULL;
-        serving = EMBED_CALL(x11_packet, PosixClipboardCtx, .x11 = x11, .packet = packet, .extra = s_reply,
-                             .capacity = EMBED_SIZEOF(s_reply), .size_pointer = &size, .wait = -1);
-        const unsigned int type = packet[0] & 0x7fu;
-        if (serving && (type == X11_SELECTION_CLEAR))
-        {
-            // a clear that came before this window took the clipboard back is past
-            serving = s_owner.reowned;
-            s_owner.reowned = 0;
-        }
-        else if (serving && (type == X11_SELECTION_REQUEST))
-        {
-            EMBED_CALL(owner_request, PosixClipboardCtx, .request = packet);
-        }
-        else if (serving && (type == PLATFORM_X11_PROPERTY_NOTIFY))
-        {
-            EMBED_CALL(owner_piece_send, PosixClipboardCtx, .event = packet);
-        }
+        own->held += 1u;
     }
-    s_owner.owning = 0;
-    owner_contents_release();
-    s_owner.sending = 0;
-    EMBED_CALL(x11_close, PosixClipboardCtx, .x11_out = x11);
+    owner_unlocked();
+    if (!changed)
+    {
+        return 1;
+    }
+    X11Copied *const before = s_owner.offered;
+    s_owner.offered = own;
+    s_owner.asked_before = s_owner.asked;
+    copied_let_go(before);
+    return EMBED_CALL(x11_owner_set, PosixClipboardCtx, .x11 = &s_owner.x11,
+                      .owner = (own != EMBED_NULL) ? s_owner.x11.window : 0u);
 }
 
-// `size` bytes of `bytes` written into a movable cell of their own as the content at `place`. The return is 1, or 0
-// where the pool has no cell. The call runs under the lock
-EMBED_INLINE int owner_content_append(const PosixClipboardCtx *args)
+// One thing that the server sent taken: 1, or 0 where the connection no longer exists
+static int owner_packet_taken(void)
 {
-    const char *bytes = args->bytes_text;
-    const CarcerMovableEntry *const cell = g_platform_guard->movable_buf_alloc(args->size + 1ULL, g_platform_owner);
-    if (cell == EMBED_NULL)
+    unsigned char packet[32];
+    unsigned long long size = 0ULL;
+    if (!EMBED_CALL(x11_packet, PosixClipboardCtx, .x11 = &s_owner.x11, .packet = packet, .extra = EMBED_NULL,
+                    .capacity = 0ULL, .size_pointer = &size, .wait = X11_WAIT))
     {
         return 0;
     }
-    const char zero = '\0';
-    (void)g_platform_guard->movable_buf_write(
-        &(CarcerMovableCfg){.cell = cell, .offset = 0ULL, .src = bytes, .bytes = args->size});
-    (void)g_platform_guard->movable_buf_write(
-        &(CarcerMovableCfg){.cell = cell, .offset = args->size, .src = &zero, .bytes = 1ULL});
-    s_owner.content[args->place] = cell;
-    s_owner.size[args->place] = args->size;
+    const unsigned int type = packet[0] & 0x7fu;
+    if (type == X11_SELECTION_CLEAR)
+    {
+        owner_asked();
+    }
+    else if (type == X11_REPLY)
+    {
+        EMBED_CALL(owner_told, PosixClipboardCtx,
+                   .owner = EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = packet + 8));
+    }
+    else if (type == X11_SELECTION_REQUEST)
+    {
+        EMBED_CALL(owner_request, PosixClipboardCtx, .request = packet);
+    }
+    else if (type == PLATFORM_X11_PROPERTY_NOTIFY)
+    {
+        EMBED_CALL(owner_piece_send, PosixClipboardCtx, .event = packet);
+    }
+    else if (type == X11_DESTROY_NOTIFY)
+    {
+        EMBED_CALL(owner_requestor_ended, PosixClipboardCtx,
+                   .window = EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = packet + 8));
+    }
     return 1;
 }
 
-// the clipboard owned with the contents put after the last release, and its thread started where it does not run.
-// The return is 1, or 0 where the call could not reach the display. The call runs under the lock
-static int owner_own(void)
+// The copies of this program served until the connection ends. The thread stays where another program takes the
+// clipboard, and the next copy wakes it
+static void owner_run(void *context)
 {
-    if (s_owner.owning)
-    {
-        s_owner.reowned = 1;
-        return EMBED_CALL(x11_owner_set, PosixClipboardCtx, .x11 = &s_owner.x11, .owner = s_owner.x11.window);
-    }
-    s_owner.starting = 1;
-    s_owner.thread = (Thread){owner_run, EMBED_NULL, PLATFORM_PRIORITY_WORK};
-    if (!EMBED_CALL(thread_internal.thread_start, ThreadCtx, .thread = &s_owner.thread))
+    (void)context;
+    int serving = EMBED_CALL(x11_connect, PosixClipboardCtx, .x11_out = &s_owner.x11) && owner_turn();
+    if (serving)
     {
         s_owner.starting = 0;
+        EMBED_CALL(wake_internal.wake_all, WakeCtx, .wake = &s_started);
+    }
+    while (serving)
+    {
+        KernelWait waits[2] = {{s_owner.x11.socket, KERNEL_POLLIN, 0}, {s_owner.wake_pipe[0], KERNEL_POLLIN, 0}};
+        const int ready = kernel_poll(waits, 2u, -1);
+        if (ready <= 0)
+        {
+            continue;
+        }
+        if (waits[1].revents != 0)
+        {
+            char drained[64];
+            (void)kernel_read(s_owner.wake_pipe[0], drained, EMBED_SIZEOF(drained));
+        }
+        serving = owner_turn() && ((waits[0].revents == 0) || owner_packet_taken());
+    }
+    EMBED_CALL(x11_close, PosixClipboardCtx, .x11_out = &s_owner.x11);
+    for (unsigned int at = 0u; at < X11_SENDINGS; at += 1u)
+    {
+        owner_sending_ended(&s_owner.sending[at]);
+    }
+    X11Copied *const offered = s_owner.offered;
+    s_owner.offered = EMBED_NULL;
+    s_owner.asked = 0u;
+    s_owner.asked_before = 0u;
+    owner_locked();
+    X11Copied *const own = s_owner.own;
+    s_owner.own = EMBED_NULL;
+    s_owner.changed = 0;
+    s_owner.serving = 0;
+    owner_unlocked();
+    copied_let_go(offered);
+    copied_let_go(own);
+    s_owner.starting = 0;
+    EMBED_CALL(wake_internal.wake_all, WakeCtx, .wake = &s_started);
+}
+
+// ---- the calls on the clipboard of X11 ----
+
+// `copied` in the place of the copy that a paste reads, or none for a clear. The call tells the thread that serves, or
+// starts it where it does not run. The return is 1, or 0 where the call could not reach the display
+static int owner_changed(X11Copied *copied)
+{
+    owner_locked();
+    X11Copied *const before = s_owner.own;
+    s_owner.own = copied;
+    s_owner.changed = 1;
+    const int start = !s_owner.serving;
+    s_owner.serving = 1;
+    s_owner.starting = start ? 1 : s_owner.starting;
+    owner_unlocked();
+    copied_let_go(before);
+    if (!start)
+    {
+        const char one = 1;
+        (void)kernel_write(s_owner.wake_pipe[1], &one, 1u);
+        return 1;
+    }
+    // the pipe stays open from the first copy on
+    s_owner.piped = s_owner.piped || (kernel_pipe2(s_owner.wake_pipe, KERNEL_O_CLOEXEC) == 0);
+    unsigned int wake_seen = EMBED_CALL(wake_internal.wake_read, WakeCtx, .wake = &s_started);
+    s_owner.thread = (Thread){.run = owner_run, .priority = PLATFORM_PRIORITY_WORK};
+    if (!s_owner.piped || !EMBED_CALL(thread_internal.thread_start, ThreadCtx, .thread = &s_owner.thread))
+    {
+        owner_locked();
+        X11Copied *const own = s_owner.own;
+        s_owner.own = EMBED_NULL;
+        s_owner.changed = 0;
+        s_owner.serving = 0;
+        s_owner.starting = 0;
+        owner_unlocked();
+        copied_let_go(own);
         return 0;
     }
-    unsigned int wake_seen = EMBED_CALL(wake_internal.wake_read, WakeCtx, .wake = &s_started);
     while (s_owner.starting)
     {
         EMBED_CALL(wake_internal.wake_wait_seen, WakeCtx, .wake = &s_started, .seen = wake_seen);
         wake_seen = EMBED_CALL(wake_internal.wake_read, WakeCtx, .wake = &s_started);
     }
-    return s_owner.owning;
+    owner_locked();
+    const int serving = s_owner.serving;
+    owner_unlocked();
+    return serving;
 }
 
-int command_line_clipboard_text_read(const Ctx *args)
+static int x11_clipboard_put(const ClipboardWindowCtx *args)
 {
-    const ClipboardWindow *const window = clipboard_window();
-    if (window != EMBED_NULL)
+    X11Copied *const copied = copied_made(args);
+    return (copied != EMBED_NULL) && owner_changed(copied);
+}
+
+static void x11_clipboard_clear(void)
+{
+    (void)owner_changed(EMBED_NULL);
+}
+
+static int x11_clipboard_read(const ClipboardWindowCtx *args)
+{
+    owner_locked();
+    X11Copied *const own = s_owner.own;
+    if (own != EMBED_NULL)
     {
-        return EMBED_CALL(window->read, ClipboardWindowCtx, .form = CLIPBOARD_FORM_TEXT,
-                          .out = args->text_verba_linea_pointer);
+        own->held += 1u;
     }
-    const int own = s_owner.owning && owner_content_held(X11_OWNER_TEXT);
-    if (own && (s_owner.content[X11_OWNER_TEXT] == EMBED_NULL))
+    owner_unlocked();
+    if (own != EMBED_NULL)
     {
-        // the text that units_put made lies in the pages of the system, and the call puts it on the line from there
-        mmgr_line_put_n(args->text_verba_linea_pointer, clipboard_units_text(EMBED_NULL), s_owner.size[X11_OWNER_TEXT]);
-    }
-    else if (own)
-    {
-        // the text read out of its cell into a cell of this call, then put on the line
-        const unsigned long long size = s_owner.size[X11_OWNER_TEXT];
-        char *const text = g_platform_guard->temporary_buf_alloc(size + 1ULL, g_platform_owner);
-        if (text != EMBED_NULL)
+        // a clipboard that this program owns holds the forms it put, and no other
+        const int has = own->has[args->form];
+        if (has)
         {
-            (void)g_platform_guard->movable_buf_read(&(CarcerMovableCfg){
-                .cell = s_owner.content[X11_OWNER_TEXT], .offset = 0ULL, .dst = text, .bytes = size});
-            mmgr_line_put_n(args->text_verba_linea_pointer, text, size);
+            (void)mmgr_line_put_n(args->out, own->content + own->at[args->form], own->size[args->form]);
         }
-        g_platform_guard->buf_release(text, g_platform_owner);
+        copied_let_go(own);
+        return has;
     }
-    if (own)
-    {
-        return 1;
-    }
+    static const unsigned int s_atoms[CLIPBOARD_FORMS] = {X11_UTF8, X11_URIS, X11_COPIED};
     PlatformX11 x11;
-    const int read = EMBED_CALL(x11_connect, PosixClipboardCtx, .x11_out = &x11) &&
-                     (EMBED_CALL(x11_convert, PosixClipboardCtx, .x11 = &x11, .target = x11.atom[X11_UTF8],
-                                 .out = args->text_verba_linea_pointer) ||
-                      EMBED_CALL(x11_convert, PosixClipboardCtx, .x11 = &x11, .target = PLATFORM_X11_ATOM_STRING,
-                                 .out = args->text_verba_linea_pointer));
+    const int connected = EMBED_CALL(x11_connect, PosixClipboardCtx, .x11_out = &x11);
+    const int read =
+        connected &&
+        (EMBED_CALL(x11_convert, PosixClipboardCtx, .x11 = &x11, .target = x11.atom[s_atoms[args->form]],
+                    .out = args->out) ||
+         ((args->form == CLIPBOARD_FORM_TEXT) && EMBED_CALL(x11_convert, PosixClipboardCtx, .x11 = &x11,
+                                                            .target = PLATFORM_X11_ATOM_STRING, .out = args->out)));
     EMBED_CALL(x11_close, PosixClipboardCtx, .x11_out = &x11);
     return read;
 }
 
-int command_line_clipboard_text_write(const SizeTextCtx *args)
+// ---- the calls of the command line ----
+
+static const ClipboardWindow s_x11_clipboard = {x11_clipboard_put, x11_clipboard_read, x11_clipboard_clear};
+
+// the clipboard of the program's window, or the one of X11 where no window has one
+static const ClipboardWindow *clipboard_calls(void)
 {
     const ClipboardWindow *const window = clipboard_window();
-    if (window != EMBED_NULL)
-    {
-        return EMBED_CALL(window->put, ClipboardWindowCtx, .bytes = {args->text}, .size = {args->size});
-    }
-    owner_contents_release();
-    s_owner.sending = 0;
-    const int owner = EMBED_CALL(owner_content_append, PosixClipboardCtx, .place = X11_OWNER_TEXT,
-                                 .bytes_text = args->text, .size = args->size) &&
-                      owner_own();
-    return owner;
+    return (window != EMBED_NULL) ? window : &s_x11_clipboard;
+}
+
+int command_line_clipboard_text_read(const Ctx *args)
+{
+    return EMBED_CALL(clipboard_calls()->read, ClipboardWindowCtx, .form = CLIPBOARD_FORM_TEXT,
+                      .out = args->text_verba_linea_pointer);
+}
+
+int command_line_clipboard_text_write(const SizeTextCtx *args)
+{
+    return EMBED_CALL(clipboard_calls()->put, ClipboardWindowCtx, .bytes = {args->text}, .size = {args->size});
 }
 
 int command_line_clipboard_files_append(const CountCtx *args)
@@ -1258,30 +1473,13 @@ int command_line_clipboard_files_append(const CountCtx *args)
         mmgr_line_put(&text, (at > 0u) ? "\n" : "");
         mmgr_line_put(&text, args->paths[at]);
     }
-    const ClipboardWindow *const window = clipboard_window();
-    int owner = mmgr_line_ok(&uris) && mmgr_line_ok(&copied) && mmgr_line_ok(&text);
-    if (owner && (window != EMBED_NULL))
-    {
-        owner = EMBED_CALL(window->put, ClipboardWindowCtx, .bytes = {text.out, uris.out, copied.out},
-                           .size = {text.at, uris.at, copied.at});
-    }
-    else
-    {
-        owner_contents_release();
-        s_owner.sending = 0;
-        owner = owner &&
-                EMBED_CALL(owner_content_append, PosixClipboardCtx, .place = X11_OWNER_URIS, .bytes_text = uris.out,
-                           .size = uris.at) &&
-                EMBED_CALL(owner_content_append, PosixClipboardCtx, .place = X11_OWNER_COPIED, .bytes_text = copied.out,
-                           .size = copied.at) &&
-                EMBED_CALL(owner_content_append, PosixClipboardCtx, .place = X11_OWNER_TEXT, .bytes_text = text.out,
-                           .size = text.at) &&
-                owner_own();
-    }
+    const int put = mmgr_line_ok(&uris) && mmgr_line_ok(&copied) && mmgr_line_ok(&text) &&
+                    EMBED_CALL(clipboard_calls()->put, ClipboardWindowCtx, .bytes = {text.out, uris.out, copied.out},
+                               .size = {text.at, uris.at, copied.at});
     g_platform_guard->buf_release(uris.out, g_platform_owner);
     g_platform_guard->buf_release(copied.out, g_platform_owner);
     g_platform_guard->buf_release(text.out, g_platform_owner);
-    return owner;
+    return put;
 }
 
 // the files that the copied-files target of GNOME holds, `size` bytes of `list`, with `cut` or `copy` as its first
@@ -1299,29 +1497,29 @@ EMBED_INLINE unsigned int clipboard_copied_read(const PosixClipboardCtx *args)
                           : 0u;
 }
 
-// The files of the window's clipboard, given to `each` as command_line_clipboard_files_read gives them. The list lies
-// in pages of the system, which commits only those that it fills
-EMBED_INLINE unsigned int clipboard_window_files_read(const PosixClipboardCtx *args)
+unsigned int command_line_clipboard_files_read(const EachCtx *args)
 {
-    const ClipboardWindow *const window = clipboard_window();
+    *args->cut_pointer = -1;
+    // the list lies in pages of the system, which commits only those that it fills
     char *const pages = (char *)platform_pages_mapped(CLIPBOARD_LIST_BYTES);
     if (pages == EMBED_NULL)
     {
         return 0u;
     }
+    const ClipboardWindow *const clipboard = clipboard_calls();
     unsigned int count = 0u;
     VerbaLinea list = mmgr_line_over(pages, CLIPBOARD_LIST_BYTES);
-    if (EMBED_CALL(window->read, ClipboardWindowCtx, .form = CLIPBOARD_FORM_COPIED, .out = &list))
+    if (EMBED_CALL(clipboard->read, ClipboardWindowCtx, .form = CLIPBOARD_FORM_COPIED, .out = &list))
     {
         count = mmgr_line_ok(&list)
                     ? EMBED_CALL(clipboard_copied_read, PosixClipboardCtx, .list = list.out, .size = list.at,
-                                 .each = args->each, .context = args->context, .cut = args->cut)
+                                 .each = args->each, .context = args->context, .cut = args->cut_pointer)
                     : 0u;
     }
     else
     {
         list = mmgr_line_over(pages, CLIPBOARD_LIST_BYTES);
-        const int read = EMBED_CALL(window->read, ClipboardWindowCtx, .form = CLIPBOARD_FORM_URIS, .out = &list) &&
+        const int read = EMBED_CALL(clipboard->read, ClipboardWindowCtx, .form = CLIPBOARD_FORM_URIS, .out = &list) &&
                          mmgr_line_ok(&list);
         count = read ? EMBED_CALL(clipboard_uris_read, PosixClipboardCtx, .list = list.out, .size = list.at,
                                   .each = args->each, .context = args->context)
@@ -1331,126 +1529,25 @@ EMBED_INLINE unsigned int clipboard_window_files_read(const PosixClipboardCtx *a
     return count;
 }
 
-unsigned int command_line_clipboard_files_read(const EachCtx *args)
-{
-    void (*each)(const EachPathCfg *) = args->each;
-    void *context = args->context;
-    int *cut = args->cut_pointer;
-    *cut = -1;
-    unsigned int count = 0u;
-    if (clipboard_window() != EMBED_NULL)
-    {
-        return EMBED_CALL(clipboard_window_files_read, PosixClipboardCtx, .each = each, .context = context, .cut = cut);
-    }
-    // a clipboard this window owns holds the files it put, or none where it put text
-    const int own = s_owner.owning;
-    if (own && (s_owner.content[X11_OWNER_COPIED] != EMBED_NULL))
-    {
-        // the list read out of its cell into a cell of this call, then its files read
-        const unsigned long long size = s_owner.size[X11_OWNER_COPIED];
-        char *const copied = g_platform_guard->temporary_buf_alloc(size + 1ULL, g_platform_owner);
-        if ((copied != EMBED_NULL) &&
-            g_platform_guard->movable_buf_read(&(CarcerMovableCfg){
-                .cell = s_owner.content[X11_OWNER_COPIED], .offset = 0ULL, .dst = copied, .bytes = size}))
-        {
-            count = EMBED_CALL(clipboard_copied_read, PosixClipboardCtx, .list = copied, .size = size, .each = each,
-                               .context = context, .cut = cut);
-        }
-        g_platform_guard->buf_release(copied, g_platform_owner);
-    }
-    if (own)
-    {
-        return count;
-    }
-    const unsigned long long list_capacity = 4096u;
-    char *const list_cell = g_platform_guard->temporary_buf_alloc(list_capacity, g_platform_owner);
-    VerbaLinea list = mmgr_line_over(list_cell, list_capacity);
-    if (list.out == EMBED_NULL)
-    {
-        return 0u;
-    }
-    PlatformX11 x11;
-    if (EMBED_CALL(x11_connect, PosixClipboardCtx, .x11_out = &x11))
-    {
-        if (EMBED_CALL(x11_convert, PosixClipboardCtx, .x11 = &x11, .target = x11.atom[X11_COPIED], .out = &list) &&
-            mmgr_line_ok(&list))
-        {
-            count = EMBED_CALL(clipboard_copied_read, PosixClipboardCtx, .list = list.out, .size = list.at,
-                               .each = each, .context = context, .cut = cut);
-        }
-        else
-        {
-            list.at = 0ULL;
-            count =
-                (EMBED_CALL(x11_convert, PosixClipboardCtx, .x11 = &x11, .target = x11.atom[X11_URIS], .out = &list) &&
-                 mmgr_line_ok(&list))
-                    ? EMBED_CALL(clipboard_uris_read, PosixClipboardCtx, .list = list.out, .size = list.at,
-                                 .each = each, .context = context)
-                    : 0u;
-        }
-    }
-    EMBED_CALL(x11_close, PosixClipboardCtx, .x11_out = &x11);
-    g_platform_guard->buf_release(list.out, g_platform_owner);
-    return count;
-}
-
 void clipboard_clear(void)
 {
-    const ClipboardWindow *const window = clipboard_window();
-    if (window != EMBED_NULL)
-    {
-        window->clear();
-        return;
-    }
-    const int own = s_owner.owning;
-    if (own)
-    {
-        // the server tells the owner that its clipboard is clear, and that ends its thread
-        s_owner.reowned = 0;
-        (void)EMBED_CALL(x11_owner_set, PosixClipboardCtx, .x11 = &s_owner.x11, .owner = 0u);
-    }
-    if (!own)
-    {
-        PlatformX11 x11;
-        if (EMBED_CALL(x11_connect, PosixClipboardCtx, .x11_out = &x11))
-        {
-            (void)EMBED_CALL(x11_owner_set, PosixClipboardCtx, .x11 = &x11, .owner = 0u);
-        }
-        EMBED_CALL(x11_close, PosixClipboardCtx, .x11_out = &x11);
-    }
+    clipboard_calls()->clear();
 }
 
 void clipboard_units_released(void)
 {
-    // the clipboard lets go of the text that it served from the pages
-    if ((clipboard_units_text(EMBED_NULL) != EMBED_NULL) && (s_owner.content[X11_OWNER_TEXT] == EMBED_NULL))
-    {
-        s_owner.sending = 0;
-        s_owner.size[X11_OWNER_TEXT] = 0ULL;
-    }
+    // a put copies the text out of the pages, and the clipboard serves nothing from them
 }
 
 int clipboard_units_put(const ClipboardUnitsCtx *args)
 {
     (void)args;
-    owner_contents_release();
-    s_owner.sending = 0;
-    if (!clipboard_units_text_made())
-    {
-        clipboard_units_pages_free();
-        return 0;
-    }
-    const ClipboardWindow *const window = clipboard_window();
-    if (window != EMBED_NULL)
-    {
-        unsigned long long size = 0ULL;
-        const char *const text = clipboard_units_text(&size);
-        const int put = EMBED_CALL(window->put, ClipboardWindowCtx, .bytes = {text}, .size = {size});
-        // the window has a copy of its own, and the pages go
-        clipboard_units_pages_free();
-        return put;
-    }
-    (void)clipboard_units_text(&s_owner.size[X11_OWNER_TEXT]);
-    return owner_own();
+    unsigned long long size = 0ULL;
+    const char *const text = clipboard_units_text_made() ? clipboard_units_text(&size) : EMBED_NULL;
+    const int put =
+        (text != EMBED_NULL) && EMBED_CALL(clipboard_calls()->put, ClipboardWindowCtx, .bytes = {text}, .size = {size});
+    // the clipboard has a copy of its own, and the pages go
+    clipboard_units_pages_free();
+    return put;
 }
 #endif
