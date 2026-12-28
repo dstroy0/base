@@ -4,7 +4,10 @@
 // it over the socket of the display in X11's own protocol, which Wayland desktops share through XWayland. It reads the
 // text as UTF8_STRING. It puts text and files as the owner of the selection, with its own thread to answer each program
 // that asks for the content. A content past the capacity of one request goes in pieces, as INCR sends it. Files go as
-// the file manager puts them: a list of file URIs, with a cut marked in the copied-files target of GNOME
+// the file manager puts them: a list of file URIs, with a cut marked in the copied-files target of GNOME.
+//
+// A window of the program on Wayland has the clipboard of its compositor, and each call here then goes to it
+// (clipboard_window of posix_systems.h). XWayland shares the clipboard with a window of X11 alone
 #if defined(__linux__)
 // sockets, poll, gethostname and the descriptor flags are POSIX, outside strict C11
 #endif
@@ -33,6 +36,8 @@ typedef struct
 } PlatformX11;
 // the file URI that the clipboard writes a path in, and the characters of a path that a URI keeps as they are
 #define CLIPBOARD_FILE_SCHEME "file://"
+// the most bytes of a list of files that a paste reads from the clipboard of the window
+#define CLIPBOARD_LIST_BYTES (16ULL << 20u)
 
 typedef struct
 {
@@ -1171,6 +1176,12 @@ static int owner_own(void)
 
 int command_line_clipboard_text_read(const Ctx *args)
 {
+    const ClipboardWindow *const window = clipboard_window();
+    if (window != EMBED_NULL)
+    {
+        return EMBED_CALL(window->read, ClipboardWindowCtx, .form = CLIPBOARD_FORM_TEXT,
+                          .out = args->text_verba_linea_pointer);
+    }
     const int own = s_owner.owning && owner_content_held(X11_OWNER_TEXT);
     if (own && (s_owner.content[X11_OWNER_TEXT] == EMBED_NULL))
     {
@@ -1206,6 +1217,11 @@ int command_line_clipboard_text_read(const Ctx *args)
 
 int command_line_clipboard_text_write(const SizeTextCtx *args)
 {
+    const ClipboardWindow *const window = clipboard_window();
+    if (window != EMBED_NULL)
+    {
+        return EMBED_CALL(window->put, ClipboardWindowCtx, .bytes = {args->text}, .size = {args->size});
+    }
     owner_contents_release();
     s_owner.sending = 0;
     const int owner = EMBED_CALL(owner_content_append, PosixClipboardCtx, .place = X11_OWNER_TEXT,
@@ -1235,16 +1251,26 @@ int command_line_clipboard_files_append(const CountCtx *args)
         mmgr_line_put(&text, (at > 0u) ? "\n" : "");
         mmgr_line_put(&text, args->paths[at]);
     }
-    owner_contents_release();
-    s_owner.sending = 0;
-    const int owner = mmgr_line_ok(&uris) && mmgr_line_ok(&copied) && mmgr_line_ok(&text) &&
-                      EMBED_CALL(owner_content_append, PosixClipboardCtx, .place = X11_OWNER_URIS,
-                                 .bytes_text = uris.out, .size = uris.at) &&
-                      EMBED_CALL(owner_content_append, PosixClipboardCtx, .place = X11_OWNER_COPIED,
-                                 .bytes_text = copied.out, .size = copied.at) &&
-                      EMBED_CALL(owner_content_append, PosixClipboardCtx, .place = X11_OWNER_TEXT,
-                                 .bytes_text = text.out, .size = text.at) &&
-                      owner_own();
+    const ClipboardWindow *const window = clipboard_window();
+    int owner = mmgr_line_ok(&uris) && mmgr_line_ok(&copied) && mmgr_line_ok(&text);
+    if (owner && (window != EMBED_NULL))
+    {
+        owner = EMBED_CALL(window->put, ClipboardWindowCtx, .bytes = {text.out, uris.out, copied.out},
+                           .size = {text.at, uris.at, copied.at});
+    }
+    else
+    {
+        owner_contents_release();
+        s_owner.sending = 0;
+        owner = owner &&
+                EMBED_CALL(owner_content_append, PosixClipboardCtx, .place = X11_OWNER_URIS, .bytes_text = uris.out,
+                           .size = uris.at) &&
+                EMBED_CALL(owner_content_append, PosixClipboardCtx, .place = X11_OWNER_COPIED, .bytes_text = copied.out,
+                           .size = copied.at) &&
+                EMBED_CALL(owner_content_append, PosixClipboardCtx, .place = X11_OWNER_TEXT, .bytes_text = text.out,
+                           .size = text.at) &&
+                owner_own();
+    }
     g_platform_guard->buf_release(uris.out, g_platform_owner);
     g_platform_guard->buf_release(copied.out, g_platform_owner);
     g_platform_guard->buf_release(text.out, g_platform_owner);
@@ -1266,6 +1292,38 @@ EMBED_INLINE unsigned int clipboard_copied_read(const PosixClipboardCtx *args)
                           : 0u;
 }
 
+// The files of the window's clipboard, given to `each` as command_line_clipboard_files_read gives them. The list lies
+// in pages of the system, which commits only those that it fills
+EMBED_INLINE unsigned int clipboard_window_files_read(const PosixClipboardCtx *args)
+{
+    const ClipboardWindow *const window = clipboard_window();
+    char *const pages = (char *)platform_pages_mapped(CLIPBOARD_LIST_BYTES);
+    if (pages == EMBED_NULL)
+    {
+        return 0u;
+    }
+    unsigned int count = 0u;
+    VerbaLinea list = mmgr_line_over(pages, CLIPBOARD_LIST_BYTES);
+    if (EMBED_CALL(window->read, ClipboardWindowCtx, .form = CLIPBOARD_FORM_COPIED, .out = &list))
+    {
+        count = mmgr_line_ok(&list)
+                    ? EMBED_CALL(clipboard_copied_read, PosixClipboardCtx, .list = list.out, .size = list.at,
+                                 .each = args->each, .context = args->context, .cut = args->cut)
+                    : 0u;
+    }
+    else
+    {
+        list = mmgr_line_over(pages, CLIPBOARD_LIST_BYTES);
+        const int read = EMBED_CALL(window->read, ClipboardWindowCtx, .form = CLIPBOARD_FORM_URIS, .out = &list) &&
+                         mmgr_line_ok(&list);
+        count = read ? EMBED_CALL(clipboard_uris_read, PosixClipboardCtx, .list = list.out, .size = list.at,
+                                  .each = args->each, .context = args->context)
+                     : 0u;
+    }
+    platform_pages_released(pages, CLIPBOARD_LIST_BYTES);
+    return count;
+}
+
 unsigned int command_line_clipboard_files_read(const EachCtx *args)
 {
     void (*each)(const EachPathCfg *) = args->each;
@@ -1273,6 +1331,10 @@ unsigned int command_line_clipboard_files_read(const EachCtx *args)
     int *cut = args->cut_pointer;
     *cut = -1;
     unsigned int count = 0u;
+    if (clipboard_window() != EMBED_NULL)
+    {
+        return EMBED_CALL(clipboard_window_files_read, PosixClipboardCtx, .each = each, .context = context, .cut = cut);
+    }
     // a clipboard this window owns holds the files it put, or none where it put text
     const int own = s_owner.owning;
     if (own && (s_owner.content[X11_OWNER_COPIED] != EMBED_NULL))
@@ -1327,6 +1389,12 @@ unsigned int command_line_clipboard_files_read(const EachCtx *args)
 
 void clipboard_clear(void)
 {
+    const ClipboardWindow *const window = clipboard_window();
+    if (window != EMBED_NULL)
+    {
+        window->clear();
+        return;
+    }
     const int own = s_owner.owning;
     if (own)
     {
@@ -1364,6 +1432,16 @@ int clipboard_units_put(const ClipboardUnitsCtx *args)
     {
         clipboard_units_pages_free();
         return 0;
+    }
+    const ClipboardWindow *const window = clipboard_window();
+    if (window != EMBED_NULL)
+    {
+        unsigned long long size = 0ULL;
+        const char *const text = clipboard_units_text(&size);
+        const int put = EMBED_CALL(window->put, ClipboardWindowCtx, .bytes = {text}, .size = {size});
+        // the window has a copy of its own, and the pages go
+        clipboard_units_pages_free();
+        return put;
     }
     (void)clipboard_units_text(&s_owner.size[X11_OWNER_TEXT]);
     return owner_own();
