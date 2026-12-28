@@ -364,6 +364,14 @@ exact_types_platform_link()
     return 0
 }
 
+# exact_types_device_line: the platform alone, as the device line of a program with no job of tessera. A script
+# sources tessera_sources.sh of tessera after this file, and the call there adds the job interface. 0, or 1 where a
+# source did not compile
+exact_types_device_line()
+{
+    exact_types_device_platform
+}
+
 # exact_types_device_platform_link: what a program of the platform links where nvcc links it with its device link
 # (-rdc=true). PLATFORM_LINK holds the objects of exact_types_device_line first. Then it holds the objects of the
 # process stage, the pool and the system calls of the platform, and last the libraries of the system. The caller's

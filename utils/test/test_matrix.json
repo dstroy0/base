@@ -99,6 +99,39 @@
       "tests": [
         "includes/formats/parquet"
       ]
+    },
+    "exact_divide": {
+      "desc": "Exact division on the device.",
+      "script": "utils/test/src/cu/types/integers/exact_divide_test.sh",
+      "src": [
+        "+<../deps/export/includes/base/exact_types/*>",
+        "+<../includes/base/exact_types/*>"
+      ],
+      "tests": [
+        "includes/base/exact_types/integers"
+      ]
+    },
+    "exact_transform": {
+      "desc": "The exact transform product.",
+      "script": "utils/test/src/cu/types/integers/exact_transform_test.sh",
+      "src": [
+        "+<../deps/export/includes/base/exact_types/*>",
+        "+<../includes/base/exact_types/*>"
+      ],
+      "tests": [
+        "includes/base/exact_types/integers"
+      ]
+    },
+    "exact_arms": {
+      "desc": "",
+      "script": "utils/test/src/cu/types/integers/exact_arms_test.sh",
+      "src": [
+        "+<../deps/export/includes/base/exact_types/*>",
+        "+<../includes/base/exact_types/*>"
+      ],
+      "tests": [
+        "includes/base/exact_types/integers"
+      ]
     }
   }
 }

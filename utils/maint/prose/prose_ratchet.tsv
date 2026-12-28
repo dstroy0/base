@@ -14,6 +14,7 @@ includes/file_defs/krs/ruleset_flat/flat.cu	2
 includes/file_defs/table/sm_86.kdm	1
 repotools.toml	3
 sonar-project.properties	5
+utils/bench/bench_pbkdf2.sh	1
 utils/maint/claims/claim_check.py	28
 utils/maint/engine/build_engine.ps1	20
 utils/maint/engine/build_gpu_raster.ps1	12
@@ -135,6 +136,8 @@ utils/test/includes/text/test_keyed/test_keyed.c	2
 utils/test/motion_read.py	26
 utils/test/motion_report.py	5
 utils/test/src/cu/types/file_defs/krf/krf_check.c	5
+utils/test/src/cu/types/integers/exact_divide_test.cu	2
+utils/test/src/cu/types/integers/exact_transform_test.cu	8
 utils/test/test_motion_read.py	2
 utils/test/window_cpu.ps1	1
 utils/tools/findroot.py	3
