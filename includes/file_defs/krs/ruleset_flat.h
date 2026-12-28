@@ -162,4 +162,8 @@ void ruleset_flat_constructs_at(const RulesetFlatConstructs *flat, unsigned char
 
 void ruleset_flat_constructs_ended(RulesetFlatConstructs *flat);
 
+// The folder of the rulesets and of the files of each part into `folder`, of `bytes`. It is includes/file_defs/table of
+// base, wherever a repository keeps base. 1, or 0 where the path does not fit
+int ruleset_part_folder(char *folder, embed_word bytes);
+
 #endif

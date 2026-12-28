@@ -6,9 +6,7 @@
 #include "ruleset_flat_internal.h"
 #include "file_defs/qry/writer/qry_member.h"
 
-// the folder of the files of a part: includes/file_defs/table in the tree of the build of this file. The
-// machine file of the part, its .kdm and its .ksc are there
-static int ruleset_part_folder(char *folder, embed_word bytes)
+int ruleset_part_folder(char *folder, embed_word bytes)
 {
     return tree_folder_from(__FILE__, 4u, "includes/file_defs/table", folder, bytes);
 }
