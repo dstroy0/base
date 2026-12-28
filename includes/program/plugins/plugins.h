@@ -16,7 +16,8 @@
 //
 //   each                    { folder, table, unless, except }. The plugin makes a language for each folder of
 //                           `folder` in the tree that holds `table`. `{name}` in it is the folder's name. The
-//                           language `<id>:<name>` opens the folder's name as an extension.
+//                           language `<id>:<name>` opens the folder's name as an extension. `folder` is one
+//                           path or a list of paths.
 //
 //   comments                { line, block: [open, close] }. The plugin leaves out a member where it has none.
 //
@@ -229,6 +230,8 @@ int plugins_tree(const PluginsTreeCfg *args);
 //
 // A table of the tree `tree` fills a word list of this form:
 // `{"table", "columns", "rows": {"column", "match", "skip"}, "match", "skip"}`. `{name}` in the table's path is `name`.
+// `table` is one path, or a list whose first table in the tree fills the word list.
+//
 // The list gets the cell of each row that `rows` keeps, in each of `columns`. Each cell gives the first group of
 // `match`, or the whole match. A cell that `skip` matches gives no word. A table that does not read gives no words.
 //
