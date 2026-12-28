@@ -26,12 +26,14 @@
 
 #define X11_NAMED 8u
 // One connection to the X server: its socket, and the window that it reads the clipboard into or owns the clipboard
-// with. It also holds the max bytes that one request takes, and the atoms that it interned
+// with. It also holds the max bytes of a request whose length has 16 bits, and those of the longest request that the
+// server takes. Last come the atoms that it interned
 typedef struct
 {
     int socket;
     unsigned int window;
     unsigned long long request_max;
+    unsigned long long whole_max;
     unsigned int atom[X11_NAMED];
 } PlatformX11;
 // the file URI that the clipboard writes a path in, and the characters of a path that a URI keeps as they are
@@ -203,13 +205,16 @@ static unsigned int clipboard_uris_read(const PosixClipboardCtx *args)
 #define X11_GET_OWNER 23u
 #define X11_CONVERT 24u
 #define X11_SEND_EVENT 25u
+#define X11_QUERY_EXTENSION 98u
 
 // the milliseconds that the call waits for an answer from the owner of the clipboard, and the bytes of a property that
 // one read takes. Then the max bytes of one send of a content, which the capacity of one request also bounds
-// (owner_piece_max). Last, the max bytes that the call reads of the Xauthority file of the reader
+// (owner_piece_max). Then the max bytes of a content that goes whole in one long request. Last, the max bytes that the
+// call reads of the Xauthority file of the reader
 #define X11_WAIT 2000
 #define X11_PIECE (64u << 10u)
 #define X11_SENT_MAX (256u << 10u)
+#define X11_WHOLE_MAX (16ULL << 20u)
 #define X11_AUTHORITY_MAX (64u << 10u)
 
 // the atoms this file interns, by place
@@ -592,6 +597,44 @@ EMBED_INLINE int x11_set_up(const PosixClipboardCtx *args)
                                           .storage = capacity, .capacity_bytes = EMBED_SIZEOF(capacity));
 }
 
+// The longest request that the server takes, asked of it. BIG-REQUESTS gives a request a length of 32 bits, and the
+// call turns it on for this connection. A server with no such extension keeps the bound of its setup. The return is 1,
+// or 0 where the connection no longer exists
+EMBED_INLINE int x11_long_requests(const PosixClipboardCtx *args)
+{
+    PlatformX11 *const x11 = args->x11_out;
+    x11->whole_max = x11->request_max;
+    unsigned char request[20];
+    unsigned char reply[32];
+    unsigned long long size = 0ULL;
+    memor.set(&(MemoriaCfg){.dst = request, .val = 0, .bytes = EMBED_SIZEOF(request)});
+    request[0] = (unsigned char)X11_QUERY_EXTENSION;
+    EMBED_CALL(x11_put16, PosixClipboardCtx, .at = request + 2, .value = 5u);
+    EMBED_CALL(x11_put16, PosixClipboardCtx, .at = request + 4, .value = 12u);
+    memor.cpy(&(MemoriaCfg){.dst = request + 8, .src = "BIG-REQUESTS", .bytes = 12u});
+    if (!EMBED_CALL(x11_send, PosixClipboardCtx, .x11 = x11, .bytes = request, .size = EMBED_SIZEOF(request)) ||
+        !EMBED_CALL(x11_reply, PosixClipboardCtx, .x11 = x11, .packet = reply, .extra = EMBED_NULL, .capacity = 0ULL,
+                    .size_pointer = &size))
+    {
+        return 0;
+    }
+    if (reply[8] == 0u)
+    {
+        return 1;
+    }
+    // the reply names the opcode of the extension, and its one request is number 0
+    request[0] = reply[9];
+    EMBED_CALL(x11_put16, PosixClipboardCtx, .at = request + 2, .value = 1u);
+    if (!EMBED_CALL(x11_send, PosixClipboardCtx, .x11 = x11, .bytes = request, .size = 4ULL) ||
+        !EMBED_CALL(x11_reply, PosixClipboardCtx, .x11 = x11, .packet = reply, .extra = EMBED_NULL, .capacity = 0ULL,
+                    .size_pointer = &size))
+    {
+        return 0;
+    }
+    x11->whole_max = (unsigned long long)EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = reply + 8) * 4ULL;
+    return 1;
+}
+
 // a connection made to the display and set up. The call makes a window of its own that hears its own property
 // changes, and interns the atoms that this file names. The return is 1, or 0 where the call could not reach the
 // display or the display refused it
@@ -670,6 +713,7 @@ static int x11_connect(const PosixClipboardCtx *args)
             at += 1u;
         }
     }
+    made = made && EMBED_CALL(x11_long_requests, PosixClipboardCtx, .x11_out = args->x11_out);
     if (!made)
     {
         kernel_close(args->x11_out->socket);
@@ -705,24 +749,30 @@ EMBED_INLINE int x11_owner_set(const PosixClipboardCtx *args)
 // They replace what the property had. The return is 1, or 0 where the connection no longer exists
 EMBED_INLINE int x11_property_append(const PosixClipboardCtx *args)
 {
-    unsigned char request[24];
+    unsigned char request[28];
     const unsigned long long padded = (args->size + 3ULL) & ~3ULL;
+    const unsigned long long words = 6ULL + (padded / 4ULL);
+    // a request past 16 bits of words has 0 there, and its length with this word in the next one
+    const unsigned int longer = (words > 0xffffULL) ? 4u : 0u;
     static const unsigned char s_pad[4] = {0u, 0u, 0u, 0u};
     request[0] = (unsigned char)X11_CHANGE_PROPERTY;
     request[1] = 0u;
-    // a piece is owner_piece_max at most, and the words of its request are below what 16 bits count
-    EMBED_CALL(x11_put16, PosixClipboardCtx, .at = request + 2, .value = (unsigned int)(6ULL + (padded / 4ULL)));
-    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = request + 4, .value = args->window);
-    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = request + 8, .value = args->property);
-    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = request + 12, .value = args->property_type);
-    request[16] = (unsigned char)args->format;
-    request[17] = 0u;
-    request[18] = 0u;
-    request[19] = 0u;
-    // the units of the bytes are below what 32 bits count, as a piece is
-    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = request + 20,
+    EMBED_CALL(x11_put16, PosixClipboardCtx, .at = request + 2, .value = (longer == 0u) ? (unsigned int)words : 0u);
+    // the caller keeps the size below whole_max, and the words are below what 32 bits count. A short request writes its
+    // window over them
+    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = request + 4, .value = (unsigned int)(words + 1ULL));
+    unsigned char *const body = request + longer;
+    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = body + 4, .value = args->window);
+    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = body + 8, .value = args->property);
+    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = body + 12, .value = args->property_type);
+    body[16] = (unsigned char)args->format;
+    body[17] = 0u;
+    body[18] = 0u;
+    body[19] = 0u;
+    // the units of the bytes are below what 32 bits count, as the bytes are
+    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = body + 20,
                .value = (unsigned int)(args->size / (args->format / 8u)));
-    return EMBED_CALL(x11_send, PosixClipboardCtx, .x11 = args->x11, .bytes = request, .size = EMBED_SIZEOF(request)) &&
+    return EMBED_CALL(x11_send, PosixClipboardCtx, .x11 = args->x11, .bytes = request, .size = 24ULL + longer) &&
            x11_send(args) &&
            EMBED_CALL(x11_send, PosixClipboardCtx, .x11 = args->x11, .bytes = s_pad, .size = padded - args->size);
 }
@@ -999,6 +1049,15 @@ static unsigned long long owner_piece_max(void)
     return (max < X11_SENT_MAX) ? max : X11_SENT_MAX;
 }
 
+// The most bytes of a content that goes whole. The server takes a long request where it has BIG-REQUESTS. A program
+// that takes a content in pieces can lose it. The window manager of wlroots 0.20 ends the paste where the pipe of its
+// reader is full as a piece comes. Thus a content goes in pieces only past this bound
+static unsigned long long owner_whole_max(void)
+{
+    const unsigned long long max = (s_owner.x11.whole_max > 64ULL) ? s_owner.x11.whole_max - 64ULL : 0ULL;
+    return (max < X11_WHOLE_MAX) ? max : X11_WHOLE_MAX;
+}
+
 // the form of the copy that `target` asks for, or CLIPBOARD_FORMS where the copy has none as it
 EMBED_INLINE unsigned int owner_form_get(const PosixClipboardCtx *args)
 {
@@ -1130,7 +1189,7 @@ EMBED_INLINE void owner_request(const PosixClipboardCtx *args)
     }
     const X11Copied *const copied = s_owner.offered;
     const unsigned int type = (target == x11->atom[X11_TEXT]) ? x11->atom[X11_UTF8] : target;
-    if (copied->size[form] <= owner_piece_max())
+    if (copied->size[form] <= owner_whole_max())
     {
         (void)EMBED_CALL(x11_property_append, PosixClipboardCtx, .x11 = x11, .window = requestor, .property = property,
                          .property_type = type, .format = 8u, .bytes = copied->content + copied->at[form],
