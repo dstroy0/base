@@ -116,11 +116,17 @@ utils/maint/tree/reorganize_src.ps1	2
 utils/maint/tree/reorganize_tools.ps1	7
 utils/maint/tree/write_survey.py	17
 utils/maint/who/who_table.py	4
+utils/test/deps/embedded_types/atomic_device_test.cu	10
 utils/test/harness_evidence.py	2
 utils/test/harness_record.py	21
 utils/test/harness_sonarqube.py	7
 utils/test/harness_window_test.py	5
 utils/test/harness_wsl.py	23
+utils/test/includes/codecs/ed25519/ed25519_check.c	3
+utils/test/includes/codecs/ed25519/ed25519_check.sh	1
+utils/test/includes/codecs/pbkdf2/pbkdf2_check.sh	1
+utils/test/includes/file_defs/ksg/ksg_check.c	2
+utils/test/includes/file_defs/ksg/ksg_check.sh	2
 utils/test/includes/file_defs/ksg/test_ksg_seal/test_ksg_seal.c	2
 utils/test/includes/program/machine/test_overseer/test_overseer.c	2
 utils/test/includes/text/test_diff/test_diff.c	7
