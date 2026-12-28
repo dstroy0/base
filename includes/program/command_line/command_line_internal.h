@@ -112,9 +112,9 @@ int command_line_completions(const CommandLineOutErrMsgShellCtx *args);
 // a command the command line runs itself, in the terminal: the code to exit with (command_line_console.c)
 int command_line_console(const CommandLineWordsCountCtx *args);
 // a setting of the tree of commands, as the node's `args_text` takes it: its key is the chain `command`, and its words
-// are its value. The code writes the value to orior's settings.json, and sends it as it is to the window open on the
-// tree. The window takes it into what it draws with, and reads no file for it. With no words, it writes out the value
-// that the settings hold now. Returns the code to exit with (command_line_console.c)
+// are its value. The code writes the value to the program's settings.json, and sends it as it is to the window open on
+// the tree. The window takes it into what it draws with, and reads no file for it. With no words, it writes out the
+// value that the settings hold now. Returns the code to exit with (command_line_console.c)
 int command_line_console_setting(const CommandLineWordsCountCtx *args);
 // `edit search [--case] [--word] [--regex] <text>`: every line in the tree's files that contains the text, as
 // path:line:column: line. Returns the code to exit with, 1 where no line does, as grep exits (command_line_search.c)

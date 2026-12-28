@@ -154,7 +154,7 @@ static void check_vectors(const unsigned char *const *inputs, const unsigned lon
         }
         const unsigned int same =
             (written >= 0LL) && ((unsigned long long)written == length) && check_same(out, expected, length);
-        // libzstd's frame read back by orior's own reader gives the input again
+        // libzstd's frame read back by the program's own reader gives the input again
         const EngineBytesRequest decode = {expected, length, out, capacity};
         const long long decoded = zstd_decode(&decode);
         const unsigned int read_back = (decoded >= 0LL) && ((unsigned long long)decoded == input_bytes[index]) &&
@@ -200,7 +200,7 @@ static void check_vectors(const unsigned char *const *inputs, const unsigned lon
                (refusals != 0ULL) && (refused == refusals));
 }
 
-// Each input through orior's own writer, which shares the bit writer, and read back by zstd_decode
+// Each input through the program's own writer, which shares the bit writer, and read back by zstd_decode
 static void check_own_frames(const unsigned char *const *inputs, const unsigned long long *input_bytes,
                              unsigned int input_count, unsigned char *out, unsigned char *back,
                              unsigned long long capacity)
