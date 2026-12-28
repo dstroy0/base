@@ -33,6 +33,7 @@ typedef struct
     void *context;
     const char *const *words;
     const char *input;
+    int (*piece)(const ClipboardPiece *piece);
 } PosixClipboardCtx;
 
 // the scripts osascript runs in JavaScript, with its bridge to AppKit, which reaches the system's pasteboard. The
@@ -52,7 +53,8 @@ static const char s_emptied_script[] = "ObjC.import('AppKit'); $.NSPasteboard.ge
 static const PlatformSetting s_utf8[1] = {{"LANG", "en_US.UTF-8"}};
 
 // `words` run, with `size` bytes of `input` fed to it, and what it wrote passed to `out` where `out` is not EMBED_NULL.
-// 1, or 0 where it did not run or ended with a code other than 0
+// `piece` gets it in one piece where that is there. 1, or 0 where it did not run, ended with a code other than 0, or
+// `piece` gave 0
 EMBED_INLINE int clipboard_run(const PosixClipboardCtx *args)
 {
     const char *const *words = args->words;
@@ -60,13 +62,18 @@ EMBED_INLINE int clipboard_run(const PosixClipboardCtx *args)
     char why[256];
     VerbaLinea err_msg = {why, EMBED_SIZEOF(why), 0ULL};
     RunResult *const run_result = run_result_alloc();
-    const int done =
+    int done =
         EMBED_CALL(words_internal.run_result_feed, WordsCtx, .words = words, .folder = EMBED_NULL, .settings = s_utf8,
                    .count = 1u, .input = input, .length = args->size, .run_result = run_result, .err_msg = &err_msg) &&
         (run_result->code == 0LL);
     if (done && (args->out != EMBED_NULL))
     {
         mmgr_line_put_n(args->out, run_result->out, run_result->out_size);
+    }
+    if (done && (args->piece != EMBED_NULL) && (run_result->out_size > 0ULL))
+    {
+        done = args->piece(
+            &(ClipboardPiece){.bytes = run_result->out, .size = run_result->out_size, .context = args->context});
     }
     EMBED_CALL(words_internal.run_result_free, WordsCtx, .run_result = run_result);
     return done;
@@ -77,6 +84,13 @@ int command_line_clipboard_text_read(const Ctx *args)
     static const char *const s_words[2] = {"pbpaste", EMBED_NULL};
     return EMBED_CALL(clipboard_run, PosixClipboardCtx, .words = s_words, .input = "", .size = 0ULL,
                       .out = args->text_verba_linea_pointer);
+}
+
+int clipboard_bytes_each(const ClipboardEachCtx *args)
+{
+    static const char *const s_words[2] = {"pbpaste", EMBED_NULL};
+    return EMBED_CALL(clipboard_run, PosixClipboardCtx, .words = s_words, .input = "", .size = 0ULL, .out = EMBED_NULL,
+                      .piece = args->each, .context = args->context);
 }
 
 int command_line_clipboard_text_write(const SizeTextCtx *args)

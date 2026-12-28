@@ -90,6 +90,8 @@ typedef struct
     const unsigned char *event;
     unsigned int form;
     int *cut;
+    const ClipboardWindowCtx *to;
+    unsigned long long *came;
 } PosixClipboardCtx;
 // whether `character` is in a file URI as it is
 EMBED_INLINE int clipboard_unreserved(const PosixClipboardCtx *args)
@@ -816,8 +818,9 @@ EMBED_INLINE int x11_event(const PosixClipboardCtx *args)
     }
 }
 
-// the property that this connection reads the clipboard into, read whole and added to `out`, then deleted. Its type
-// goes into `type` and its bytes into `size`. The return is 1, or 0 where the call could not read it
+// The property that this connection reads the clipboard into, read whole and given to the read `to`, then deleted. Its
+// type goes into `type` and its bytes into `size`, and `came` counts the bytes given. The bytes of a property of INCR
+// are the size of the content, and the read gets none of them. The return is 1, or 0 where the call could not read it
 EMBED_INLINE int x11_property_alloc(const PosixClipboardCtx *args)
 {
     unsigned int *type = args->type_pointer;
@@ -853,8 +856,14 @@ EMBED_INLINE int x11_property_alloc(const PosixClipboardCtx *args)
         const unsigned long long bytes =
             (unsigned long long)EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = reply + 16) *
             ((reply[1] != 0u) ? reply[1] / 8u : 1u);
-        mmgr_line_put_n(args->out, (const char *)piece, (bytes < got) ? bytes : got);
-        *size += (bytes < got) ? bytes : got;
+        const unsigned long long taken = (bytes < got) ? bytes : got;
+        *size += taken;
+        if (*type != args->x11->atom[X11_INCR])
+        {
+            // Explicit cast reads the bytes of the property as characters
+            read = clipboard_window_given(args->to, (const char *)piece, taken);
+            *args->came += taken;
+        }
         if (after == 0ULL)
         {
             break;
@@ -866,8 +875,8 @@ EMBED_INLINE int x11_property_alloc(const PosixClipboardCtx *args)
                               .property = args->x11->atom[X11_PROPERTY]);
 }
 
-// the content of the clipboard as `target`, read into `out`. The call reads a content that comes in pieces piece by
-// piece, as INCR sends it. The return is 1, or 0 where its owner has none as `target` or does not answer in time
+// the content of the clipboard as `target`, given to the read `to`. The call reads a content that comes in pieces piece
+// by piece, as INCR sends it. The return is 1, or 0 where its owner has none as `target` or does not answer in time
 static int x11_convert(const PosixClipboardCtx *args)
 {
     unsigned char request[24];
@@ -889,9 +898,8 @@ static int x11_convert(const PosixClipboardCtx *args)
     }
     unsigned int type = 0u;
     unsigned long long size = 0ULL;
-    const unsigned long long before = args->out->at;
-    if (!EMBED_CALL(x11_property_alloc, PosixClipboardCtx, .x11 = args->x11, .out = args->out, .type_pointer = &type,
-                    .size_pointer = &size))
+    if (!EMBED_CALL(x11_property_alloc, PosixClipboardCtx, .x11 = args->x11, .to = args->to, .came = args->came,
+                    .type_pointer = &type, .size_pointer = &size))
     {
         return 0;
     }
@@ -899,14 +907,13 @@ static int x11_convert(const PosixClipboardCtx *args)
     {
         return 1;
     }
-    // the call takes back off the own bytes of the INCR property, which are the size of the content. Its deletion
-    // asks for the first piece. The call reads each piece as the owner puts it, and a piece of none ends the content
-    args->out->at = before;
+    // The deletion of the INCR property asks for the first piece. The call reads each piece as the owner puts it, and a
+    // piece of none ends the content
     for (size = 1ULL; size > 0ULL;)
     {
         if (!EMBED_CALL(x11_event, PosixClipboardCtx, .x11 = args->x11, .type = PLATFORM_X11_PROPERTY_NOTIFY,
                         .property = args->x11->atom[X11_PROPERTY], .packet = packet) ||
-            !EMBED_CALL(x11_property_alloc, PosixClipboardCtx, .x11 = args->x11, .out = args->out,
+            !EMBED_CALL(x11_property_alloc, PosixClipboardCtx, .x11 = args->x11, .to = args->to, .came = args->came,
                         .type_pointer = &type, .size_pointer = &size))
         {
             return 0;
@@ -1468,23 +1475,21 @@ static int x11_clipboard_read(const ClipboardWindowCtx *args)
     if (own != EMBED_NULL)
     {
         // a clipboard that this program owns holds the forms it put, and no other
-        const int has = own->has[args->form];
-        if (has)
-        {
-            (void)mmgr_line_put_n(args->out, own->content + own->at[args->form], own->size[args->form]);
-        }
+        const int read = own->has[args->form] &&
+                         clipboard_window_given(args, own->content + own->at[args->form], own->size[args->form]);
         copied_let_go(own);
-        return has;
+        return read;
     }
     static const unsigned int s_atoms[CLIPBOARD_FORMS] = {X11_UTF8, X11_URIS, X11_COPIED};
     PlatformX11 x11;
     const int connected = EMBED_CALL(x11_connect, PosixClipboardCtx, .x11_out = &x11);
-    const int read =
-        connected &&
-        (EMBED_CALL(x11_convert, PosixClipboardCtx, .x11 = &x11, .target = x11.atom[s_atoms[args->form]],
-                    .out = args->out) ||
-         ((args->form == CLIPBOARD_FORM_TEXT) && EMBED_CALL(x11_convert, PosixClipboardCtx, .x11 = &x11,
-                                                            .target = PLATFORM_X11_ATOM_STRING, .out = args->out)));
+    // a content that stopped after its first bytes gets no second read as another target
+    unsigned long long came = 0ULL;
+    const int read = connected && (EMBED_CALL(x11_convert, PosixClipboardCtx, .x11 = &x11,
+                                              .target = x11.atom[s_atoms[args->form]], .to = args, .came = &came) ||
+                                   ((came == 0ULL) && (args->form == CLIPBOARD_FORM_TEXT) &&
+                                    EMBED_CALL(x11_convert, PosixClipboardCtx, .x11 = &x11,
+                                               .target = PLATFORM_X11_ATOM_STRING, .to = args, .came = &came)));
     EMBED_CALL(x11_close, PosixClipboardCtx, .x11_out = &x11);
     return read;
 }
@@ -1504,6 +1509,12 @@ int command_line_clipboard_text_read(const Ctx *args)
 {
     return EMBED_CALL(clipboard_calls()->read, ClipboardWindowCtx, .form = CLIPBOARD_FORM_TEXT,
                       .out = args->text_verba_linea_pointer);
+}
+
+int clipboard_bytes_each(const ClipboardEachCtx *args)
+{
+    return EMBED_CALL(clipboard_calls()->read, ClipboardWindowCtx, .form = CLIPBOARD_FORM_TEXT, .each = args->each,
+                      .context = args->context);
 }
 
 int command_line_clipboard_text_write(const SizeTextCtx *args)

@@ -61,8 +61,9 @@ static UINT clipboard_effect_format(void)
     return RegisterClipboardFormatW(L"Preferred DropEffect");
 }
 
-int command_line_clipboard_text_read(const Ctx *args)
+int clipboard_text_each(const ClipboardEachCtx *args)
 {
+    int given = 1;
     if (!clipboard_open())
     {
         return 0;
@@ -79,7 +80,7 @@ int command_line_clipboard_text_read(const Ctx *args)
             units += 1u;
         }
         char piece[CLIPBOARD_PIECE * 3u];
-        for (SIZE_T at = 0u; at < units;)
+        for (SIZE_T at = 0u; given && (at < units);)
         {
             SIZE_T count = ((units - at) < CLIPBOARD_PIECE) ? (units - at) : CLIPBOARD_PIECE;
             // the call does not cut a character of two units between pieces
@@ -88,13 +89,28 @@ int command_line_clipboard_text_read(const Ctx *args)
             // a piece is at max CLIPBOARD_PIECE units, which an int counts
             const int bytes = WideCharToMultiByte(CP_UTF8, 0u, pixel_width + at, (int)count, piece,
                                                   (int)EMBED_SIZEOF(piece), EMBED_NULL, EMBED_NULL);
-            mmgr_line_put_n(args->text_verba_linea_pointer, piece, (bytes > 0) ? (unsigned long long)bytes : 0ULL);
+            given = (bytes <= 0) || args->each(&(ClipboardPiece){
+                                        .bytes = piece, .size = (unsigned long long)bytes, .context = args->context});
             at += count;
         }
         GlobalUnlock(clipboard_data);
     }
     clipboard_close();
+    return given;
+}
+
+// a piece of the text put into the line that the context names
+static int clipboard_line_put(const ClipboardPiece *piece)
+{
+    // Explicit cast reads the context as the line that the text goes into
+    mmgr_line_put_n((VerbaLinea *)piece->context, piece->bytes, piece->size);
     return 1;
+}
+
+int command_line_clipboard_text_read(const Ctx *args)
+{
+    return clipboard_text_each(
+        &(ClipboardEachCtx){.each = clipboard_line_put, .context = args->text_verba_linea_pointer});
 }
 
 typedef struct

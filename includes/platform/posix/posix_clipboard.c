@@ -5,8 +5,9 @@
 // is the system's (linux/linux_clipboard.c, macos/macos_clipboard.c)
 #include "base/callback_cfg/callback_cfg.h"
 #include "base/system_calls/system_calls.h"
-#include "text/text.h"
+#include "memoria_operor/memoria_operor.h"
 #include "platform/posix/posix_systems.h"
+#include "text/text.h"
 
 #if !defined(_WIN32)
 
@@ -160,6 +161,111 @@ int clipboard_units_text_made(void)
     }
     s_units_text_size = text.at;
     return mmgr_line_ok(&text);
+}
+
+// The bytes of the stage that a paste of any size goes through, and the most that a character cut at its end keeps back
+#define CLIPBOARD_STAGE (1ULL << 20u)
+#define CLIPBOARD_CUT 3ULL
+
+// The stage of one paste: its cell, the bytes in it, and the call that takes the pieces
+typedef struct
+{
+    char *cell;
+    unsigned long long at;
+    const ClipboardEachCtx *to;
+} ClipboardStage;
+
+// where the last whole character of the stage ends. A character that the end cuts has its lead byte and two bytes
+// after it at most, and it waits for the rest
+static unsigned long long stage_whole(const ClipboardStage *stage)
+{
+    for (unsigned long long back = 1ULL; (back <= CLIPBOARD_CUT) && (back <= stage->at); back += 1ULL)
+    {
+        // Explicit cast reads the char as its byte
+        const unsigned int byte = (unsigned char)stage->cell[stage->at - back];
+        if ((byte & 0xc0u) != 0x80u)
+        {
+            const unsigned long long needed = (byte >= 0xf0u)   ? 4ULL
+                                              : (byte >= 0xe0u) ? 3ULL
+                                              : (byte >= 0xc0u) ? 2ULL
+                                                                : 1ULL;
+            return (needed > back) ? (stage->at - back) : stage->at;
+        }
+    }
+    return stage->at;
+}
+
+// `size` bytes of the stage given as one piece. A byte that is in no character goes as the character of its value, as
+// units_open reads it. Such a stage goes through a cell of its own, where each byte takes two at most
+static int stage_given(const ClipboardStage *stage, unsigned long long size)
+{
+    if (size == 0ULL)
+    {
+        return 1;
+    }
+    // Explicit cast reads the text as its bytes
+    if (text_utf8_valid(&(TextSizeTypeCfg){.text_bytes = (const unsigned char *)stage->cell, .size = size}))
+    {
+        return stage->to->each(&(ClipboardPiece){.bytes = stage->cell, .size = size, .context = stage->to->context});
+    }
+    const unsigned long long capacity = (2ULL * size) + 1ULL;
+    char *const cell = g_platform_guard->temporary_buf_alloc(capacity, g_platform_owner);
+    if (cell == EMBED_NULL)
+    {
+        return 0;
+    }
+    VerbaLinea line = {cell, capacity, 0ULL};
+    for (unsigned long long at = 0ULL; at < size;)
+    {
+        unsigned long long length = 0ULL;
+        const unsigned int character =
+            platform_text_character(&(TextAtCfg){.text = stage->cell, .at = at, .size = size, .length = &length});
+        platform_utf8_append(&(LineLetterCtx){.line = &line, .character = character});
+        at += (length != 0ULL) ? length : 1ULL;
+    }
+    const int given = mmgr_line_ok(&line) &&
+                      stage->to->each(&(ClipboardPiece){.bytes = cell, .size = line.at, .context = stage->to->context});
+    g_platform_guard->buf_release(cell, g_platform_owner);
+    return given;
+}
+
+// the bytes of the clipboard put on the stage, which gives its whole characters each time that it is full
+static int stage_put(const ClipboardPiece *piece)
+{
+    // Explicit cast reads the context as the stage that clipboard_text_each gave
+    ClipboardStage *const stage = (ClipboardStage *)piece->context;
+    for (unsigned long long from = 0ULL; from < piece->size;)
+    {
+        const unsigned long long room = CLIPBOARD_STAGE - stage->at;
+        const unsigned long long count = ((piece->size - from) < room) ? (piece->size - from) : room;
+        memor.cpy(&(MemoriaCfg){.dst = stage->cell + stage->at, .src = piece->bytes + from, .bytes = count});
+        stage->at += count;
+        from += count;
+        if (stage->at == CLIPBOARD_STAGE)
+        {
+            const unsigned long long whole = stage_whole(stage);
+            if (!stage_given(stage, whole))
+            {
+                return 0;
+            }
+            memor.move_down(&(MemoriaCfg){.dst = stage->cell, .src = stage->cell + whole, .bytes = stage->at - whole});
+            stage->at -= whole;
+        }
+    }
+    return 1;
+}
+
+int clipboard_text_each(const ClipboardEachCtx *args)
+{
+    ClipboardStage stage = {g_platform_guard->temporary_buf_alloc(CLIPBOARD_STAGE, g_platform_owner), 0ULL, args};
+    if (stage.cell == EMBED_NULL)
+    {
+        return 0;
+    }
+    const int read = clipboard_bytes_each(&(ClipboardEachCtx){.each = stage_put, .context = &stage}) &&
+                     stage_given(&stage, stage.at);
+    g_platform_guard->buf_release(stage.cell, g_platform_owner);
+    return read;
 }
 
 const unsigned short *clipboard_units_open(const ClipboardUnitsCtx *args)
