@@ -17,15 +17,6 @@ extern "C"
 // the max columns a row contains
 #define TABLE_ROW_COLUMNS 32u
 
-// the folder of the oracles of the run's own tables, from the top of the tree
-#define TABLE_ORACLES "src/cu/transpiler/lstar/protocol"
-
-// the oracle of the rows of a k-file's table, from the top of the tree
-#define TABLE_KFILE_ROWS "includes/file_defs/krep/krep_records.oracle.tsv"
-
-// the folder of the k-files' oracles, each `<type>/<type>.oracle.tsv` in it, from the top of the tree
-#define TABLE_KFILE_ORACLES "includes/file_defs"
-
 #ifdef __cplusplus
 }
 #endif
