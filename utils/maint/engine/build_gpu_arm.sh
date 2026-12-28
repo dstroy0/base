@@ -84,7 +84,7 @@ rm -f "$OUT/bench_exact_gpu.exe"
 # quotes there. An empty WIDTH_DEFINES then gives no word at all, where quotes would give nvcc an empty one.
 # shellcheck disable=SC2206
 WIDTH_WORDS=($WIDTH_DEFINES)
-source "$ROOT/includes/base/exact_types/exact_types.sh"
+source "$ROOT/includes/build_sources.sh"
 HOST_FLAGS=(-ccbin "$MSVC_BIN" -Xcompiler /Zc:preprocessor)
 EXACT_TYPES_EXTRA=(-DORIOR_EXACT_HAVE_CUDA=1 "${WIDTH_WORDS[@]}")
 # The .cu reaches the tables of MMgr in each pass of nvcc. The line, the cellblock and the device hooks compile as

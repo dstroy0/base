@@ -7,7 +7,7 @@
 #     source includes/build_sources.sh
 if [ -z "${BASE_BUILD_TOP:-}" ]; then
     BASE_BUILD_TOP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-    # the objects go into the build folder of base, and the cache of the objects follows its headers
-    SHARED_OBJECTS_TOP="$BASE_BUILD_TOP"
+    # the objects go into the build folder of base, or of the program that has it as a dep and names its own top
+    SHARED_OBJECTS_TOP="${SHARED_OBJECTS_TOP:-$BASE_BUILD_TOP}"
     source "$BASE_BUILD_TOP/includes/base/exact_types/exact_types.sh"
 fi

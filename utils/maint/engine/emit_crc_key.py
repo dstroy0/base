@@ -9,7 +9,8 @@ POLYNOMIAL = 0xC96C5795D7870F42
 MASK = (1 << 64) - 1
 CHECK = 0x995DC9BBDF1939FA
 POWERS = 48
-HERE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))), "src", "c", "includes", "codecs", "crc")
+HERE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))), "includes", "codecs", "crc")
+COPYRIGHT = "// base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>"
 SPDX = "// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational"
 
 table = []
@@ -89,6 +90,7 @@ HALF = POWERS // 2
 for part, first, last in (("low", 0, HALF), ("high", HALF, POWERS)):
     guard = "CRC_KEY_ADVANCE_%s" % part.upper()
     emit("crc_key_advance_%s.h" % part, [
+        COPYRIGHT,
         SPDX,
         "#ifndef %s_H" % guard,
         "#define %s_H" % guard,
@@ -100,12 +102,13 @@ for part, first, last in (("low", 0, HALF), ("high", HALF, POWERS)):
     ])
 
 emit("crc_key.h", [
+    COPYRIGHT,
     SPDX,
     "#ifndef CRC_KEY_H",
     "#define CRC_KEY_H",
     "",
-    "#include \"crc_key_advance_low.h\"",
     "#include \"crc_key_advance_high.h\"",
+    "#include \"crc_key_advance_low.h\"",
     "",
     "#define CRC_KEY_POWERS %du" % POWERS,
     "",
