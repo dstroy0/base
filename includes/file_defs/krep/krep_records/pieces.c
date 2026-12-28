@@ -1,9 +1,9 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pieces.c: the order of the file as pieces of ids, as the pages of the command line keep a file. It
 // holds the place of a record by its id, the read of its words, and the piece that holds a place. It also holds the
 // pieces built again, the walk, and the put, the add, the drop and the set of a record
-#include "../../../platform/platform.h"
+#include "platform/platform.h"
 #include "../../../text/parsers/who.h"
 #include "krep_records_internal.h"
 #include "memoria_operor/memoria_operor.h"

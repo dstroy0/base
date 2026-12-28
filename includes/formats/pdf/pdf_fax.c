@@ -1,11 +1,11 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_fax.c: the filter CCITTFaxDecode, whose data ITU-T T.4 and T.6 give. A row is runs of white and of black in turn.
 // Codes give the lengths of the runs, or the places where the row differs from the row before it. The filter keeps each
 // row as the places where its color changes
 #include "pdf_internal.h"
 
-#include "../../base/arith/arith.h"
+#include "base/arith/arith.h"
 
 // the most columns and rows
 #define FAX_SIDE 65535LL

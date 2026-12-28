@@ -1,5 +1,5 @@
 # base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-# SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 """harness.py cli test: impero's Unity suites generated, built and run.
 
     harness.py cli test [name...]
@@ -181,7 +181,7 @@ def r2d_words(root):
 
 
 def link_words(root):
-    """The thin LTO link flags matching includes/program/build_parts/lto_words.sh. The library is bitcode, and a suite links it through lld."""
+    """The thin LTO link flags matching deps/export/includes/program/build_parts/lto_words.sh. The library is bitcode, and a suite links it through lld."""
     cache = os.path.join(root, "build", "lto_cache").replace("\\", "/")
     os.makedirs(cache, exist_ok=True)
     words = ["-flto=thin"]

@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // fits_tiles.c: a tile-compressed image (FITS Standard 4.0, Sect. 10.1), a binary table with one row per tile and
 // the tiles' bytes in its heap, read into the image's elements and written back from them.
 //
@@ -9,7 +9,7 @@
 // byte stays in the file's bytes whole, kind 1. That is a tile another coder wrote, or a gzip tile. The bridge codes
 // each kind 0 tile from the elements into the heap at its descriptor, and copies the rest
 #include "../../codecs/hcompress/hcompress.h"
-#include "../../codecs/inflate/inflate.h"
+#include "codecs/inflate/inflate.h"
 #include "../../codecs/plio/plio.h"
 #include "../../codecs/rice/rice.h"
 #include "fits_internal.h"

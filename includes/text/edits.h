@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // edits.h: a span of a text and what goes over it, and the completion items. The language servers, the build files' and
 // the schemas' readers, and the fills give them. A place is its line from 0 and its column in UTF-16 units from 0, as
 // the protocol counts them.
@@ -8,7 +8,7 @@
 // line ends at its "\n", and a "\r" before that stays the line's end (edits.c, completions.c).
 #ifndef EDITS_H
 #define EDITS_H
-#include "../base/system_calls/command_line_base.h"
+#include "base/system_calls/command_line_base.h"
 #include "edits/edits_calls.h"
 #include "embed_dispatch_layout.h"
 

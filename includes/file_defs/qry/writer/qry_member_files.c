@@ -1,14 +1,14 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // qry_member_files.c: a file of the tree as the run holds it. That is its name under the top, its whole writes, its
 // streams, its additions and its let-go, and its bytes joined from them
-#include "../../../platform/platform.h"
+#include "platform/platform.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "embed_atomic.h"
 #include "memoria_operor/memoria_operor.h"
 #include "qry_writer_internal.h"
 
-#include "../../ksg/ksg_writing.h"
+#include "base/whole_file/whole_file.h"
 
 // The bytes at which a path parts. On Windows a path parts at `\` as it does at `/`. On POSIX, `\` is a byte of a name
 #if defined(_WIN32)
@@ -469,6 +469,6 @@ unsigned long long qry_member_written(const char *path, const void *bytes, unsig
     }
     // with no run, the file is the disk's, written whole where it lies. One of a type that ksg seals takes its seal
     const int written =
-        ksg_type_sealed(path) ? ksg_writing_whole(path, bytes, size) : platform_file_written(path, bytes, size);
+        whole_file_type_sealed(path) ? whole_file_written(path, bytes, size) : platform_file_written(path, bytes, size);
     return written ? qry_member_clock() : 0ULL;
 }

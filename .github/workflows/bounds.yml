@@ -1,5 +1,5 @@
 # base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-# SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 #
 # Each copy of a text by its own length, kept to the room of its place, by utils/maint/source/bounds_check.py. It runs
 # on each push to main and each pull request that changes C under ui or includes, or the check itself.
@@ -34,7 +34,7 @@ jobs:
   bounds:
     runs-on: ubuntu-latest
     steps:
-      # MMgr and the embedded types are submodules, and each C file reads their headers
+      # MMgr, the embedded types and export are submodules, and each C file reads their headers
       - uses: actions/checkout@v4
         with:
           submodules: true

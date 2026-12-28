@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // linux_clipboard.c: the clipboard of the system on Linux, the CLIPBOARD selection of the X server. The call speaks to
 // it over the socket of the display in X11's own protocol, which Wayland desktops share through XWayland. It reads the
 // text as UTF8_STRING. It puts text and files as the owner of the selection, with its own thread to answer each program
@@ -8,18 +8,18 @@
 #if defined(__linux__)
 // sockets, poll, gethostname and the descriptor flags are POSIX, outside strict C11
 #endif
-#include "../../../base/callback_cfg/callback_cfg.h"
-#include "../../../base/pool/pool.h"
-#include "../../../base/system_calls/query_calls.h"
-#include "../../../base/system_calls/system_calls.h"
-#include "../../../text/text.h"
-#include "../posix_systems.h"
+#include "base/callback_cfg/callback_cfg.h"
+#include "base/pool/pool.h"
+#include "base/system_calls/query_calls.h"
+#include "base/system_calls/system_calls.h"
+#include "text/text.h"
+#include "platform/posix/posix_systems.h"
 #include "ascii_persona_bitorum/ascii_persona_bitorum.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "memoria_operor/memoria_operor.h"
 
 #if defined(__linux__)
-#include "../posix_kernel.h"
+#include "platform/posix/posix_kernel.h"
 
 #define X11_NAMED 8u
 // One connection to the X server: its socket, and the window that it reads the clipboard into or owns the clipboard

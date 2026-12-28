@@ -1,10 +1,10 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // reply.c: a JSON reply read off its bytes in one pass with no tree made, as reply.h describes
 #include "reply.h"
-#include "../base/pool/pool.h"
-#include "../formats/cfg_json/cfg_json.h"
-#include "text.h"
+#include "base/pool/pool.h"
+#include "formats/cfg_json/cfg_json.h"
+#include "text/text.h"
 
 int text_reply_read(const ReplyPathCfg *args)
 {

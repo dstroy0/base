@@ -1,15 +1,15 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // who.c: the who of a write. The who table, as the run stores it, gives the numbers of its source and program. Also
 // its time on the one clock of the run, its two words, its code and its name
 #include "who.h"
-#include "../../platform/platform.h"
+#include "platform/platform.h"
 #include "ascii_persona_bitorum/ascii_persona_bitorum.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "embed_types.h"
 #include "memoria_operor/memoria_operor.h"
 
-#include "line_read.h"
+#include "text/parsers/line_read.h"
 
 #include "../../file_defs/qry/writer/qry_member.h"
 #include "verba_scribo/verba_scribo.h"

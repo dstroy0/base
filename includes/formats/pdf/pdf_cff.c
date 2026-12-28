@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_cff.c: a compact font read, and its glyphs outlined, as Adobe's notes 5176 and 5177 give the format and the
 // glyph programs of type 2. The font stays as its bytes, and each index gives the range of an entry when a caller asks.
 // A glyph program runs on a stack of numbers, and its lines and curves go into a path through the caller's matrix

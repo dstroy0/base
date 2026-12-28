@@ -1,12 +1,12 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_images.c: the images of a page read into pixels, as section 8.9 of ISO 32000 gives them. Each sample goes through
 // the image's decode array into its color space. A soft mask, a stencil or a range of colors gives the alpha. A JPEG
 // decodes by jpeg.c
 #include "pdf_internal.h"
 
-#include "../../base/arith/arith.h"
-#include "../jpeg/jpeg.h"
+#include "base/arith/arith.h"
+#include "formats/jpeg/jpeg.h"
 
 // the most pixels of an image's side
 #define IMAGE_SIDE 65535LL

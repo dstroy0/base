@@ -1,11 +1,11 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // What the zip_*.c pieces share: its includes, types and the functions one piece calls in another
 #ifndef ZIP_INTERNAL_H
 #define ZIP_INTERNAL_H
 
 #include "endian/endian.h"
-#include "zip.h"
+#include "codecs/zip/zip.h"
 
 #define ZIP_CHECK(condition_, evacaddr_, error_, type_)                                                                \
     engine_error_check((condition_), (type_), ENGINE_MODULE_ZIP, (unsigned int)__LINE__, (const void *)(evacaddr_),    \

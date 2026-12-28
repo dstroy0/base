@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // tiff_derived.c: reduced-resolution pages that a rule rebuilds from the image above them
 //
 // A cloud-optimized GeoTIFF keeps overviews of its image after it in the chain. Each has half the sides of the image
@@ -15,7 +15,7 @@
 // The head of the derived pages is their count, then each one's rule and its no-data value plus 1, or 0 for none,
 // all in LEB128. The side bytes hold it ahead of the chunks' parts, and the leaf's stored word names it
 // (TIFF_STORED_DERIVED). A file with no derived pages thus holds no byte for them
-#include "../../platform/platform.h"
+#include "platform/platform.h"
 #include "endian/endian.h"
 #include "memoria_operor/memoria_operor.h"
 #include "tiff_internal.h"

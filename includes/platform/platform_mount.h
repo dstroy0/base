@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // platform_mount.h: a tree of files that a program gives the system as a folder, read only. The program names the
 // files and their sizes. The system reads their bytes through the calls of the program, at the place and in the order
 // that its readers ask for. A read that the program cannot answer yet waits, and the rest of the tree still answers.
@@ -11,7 +11,7 @@
 #ifndef PLATFORM_MOUNT_H
 #define PLATFORM_MOUNT_H
 
-#include "platform.h"
+#include "platform/platform.h"
 
 #ifdef __cplusplus
 extern "C"

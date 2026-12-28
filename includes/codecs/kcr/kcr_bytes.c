@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // kcr_bytes.c: the code of a run of bytes, such as the side bytes of a construction set. A matcher of binary trees
 // finds the matches of each place in the whole run. A priced parse then cuts the bytes into literals and matches. The
 // adaptive binary range coder of kcr codes each token in contexts of the tokens before it.
@@ -12,7 +12,7 @@
 // The parse prices each path through a part of the run by the model as the part begins. It takes the cheapest path.
 // The price of a token is the sum of the prices of its decisions, and so the parse and the coder agree on each token
 #include "../../file_defs/kcr/kcr_codec.h"
-#include "../../platform/platform.h"
+#include "platform/platform.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "endian/endian.h"
 #include "kcr_core.h"

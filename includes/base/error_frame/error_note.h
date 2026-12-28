@@ -1,11 +1,11 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // engine_note.h: a note of the engine to the error stream. The note is a line of verba_linea.h over a buffer on the
 // local stack, and the platform writes it whole. A C++ unit includes this header as it is
 #ifndef ENGINE_NOTE_H
 #define ENGINE_NOTE_H
 
-#include "../../platform/platform.h"
+#include "platform/platform.h"
 
 // the bytes of one note. A note past them keeps what fits
 #define ENGINE_NOTE_BYTES 512u

@@ -1,10 +1,10 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // windows_qry_run.c: the run on Windows. The shared memory is a named section, reserved whole, that gets memory as
 // the run uses it. The .qry is a file handle, the one clock the performance counter, and the pause a wait on a timer
 // of high resolution
 #include "../../file_defs/qry/writer/qry_writer_internal.h"
-#include "../platform.h"
+#include "platform/platform.h"
 #include "ascii_persona_bitorum/ascii_persona_bitorum.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "memoria_operor/memoria_operor.h"
@@ -15,7 +15,7 @@
 
 #include <stddef.h>
 
-#include "platform_windows.h"
+#include "platform/windows/platform_windows.h"
 
 // the most wide characters of a path. That is the longest name of a file of a run under the top, with the name of a
 // stream after it

@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_places.c: where the objects of a PDF file are, and its pages. The cross references of the file give the place of
 // each object, from the newest section back through each /Prev. A file whose cross references do not read takes a scan
 // of its text, which gives the last object of each number. An object stream decodes at its first use, and its text

@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // compression_context.c: the crystal's code. The context coder of kcr_context.c codes the coefficients of the
 // engine's tower, lifted over every floor, on the host with its model mixed. The stream is segments: each plane's
 // head, then the strips of each large floor (kcr_strip.h), which the workers of a ticket ring code at once. The bytes
@@ -10,9 +10,9 @@
 //
 // The file is C and reads no device. A program codes and decodes a crystal's stream with this file, the coder and the
 // host's tower, and with no other part of the engine
-#include "../../base/ticket_order/ticket_order.h"
+#include "base/ticket_order/ticket_order.h"
 #include "../../file_defs/kcr/kcr_codec.h"
-#include "../../platform/platform.h"
+#include "platform/platform.h"
 #include "../tower/tower_lifting.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "compression_internal.h"

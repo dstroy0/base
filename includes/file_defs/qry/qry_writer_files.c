@@ -1,11 +1,11 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // qry_writer_files.c: each file that the run holds, in its place under the top of the tree. As the run ends, the
 // writer takes each record whose name is a path under the top of the tree. It writes the latest whole write of each
 // file in the place of that file, then the additions after it (qry.h, QRY_ADDED). A whole write whose record names a
 // stream of the .qry is the bytes of that stream (QRY_HANDED)
-#include "../../platform/platform.h"
-#include "../ksg/ksg_writing.h"
+#include "platform/platform.h"
+#include "base/whole_file/whole_file.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "embed_atomic.h"
 #include "memoria_operor/memoria_operor.h"
@@ -154,7 +154,7 @@ static const QryRecord *qry_writer_scheduled(QryShared *shared, unsigned long lo
 
 // Each addition at `hash` from the place `from` on, put after what `writing` holds. The result is 1, or 0 where one did
 // not go
-static int qry_writer_additions_put(QryShared *shared, KsgWriting *writing, unsigned long long hash,
+static int qry_writer_additions_put(QryShared *shared, WholeFile *writing, unsigned long long hash,
                                     unsigned long long from)
 {
     int put = 1;
@@ -162,7 +162,7 @@ static int qry_writer_additions_put(QryShared *shared, KsgWriting *writing, unsi
          put && (each < s_addition_count) && (s_additions[each].hash == hash); each += 1u)
     {
         const QryRecord *const record = qry_writer_scheduled(shared, s_additions[each].at);
-        put = ksg_writing_put(writing, (const char *)QRY_RECORD_BLOB(record), record->blob_length);
+        put = whole_file_put(writing, (const char *)QRY_RECORD_BLOB(record), record->blob_length);
     }
     return put;
 }
@@ -170,28 +170,28 @@ static int qry_writer_additions_put(QryShared *shared, KsgWriting *writing, unsi
 // The file whose name is the `length` bytes at `name`, put in its place under the top of the tree. `base` and
 // `base_size` are what it holds first. The additions at `hash` from the place `from` on follow. Where `mapped` is 1,
 // the call lets the mapped base go after its write, before the file goes in its place. A file of a type that ksg seals
-// gets its seal beside it (ksg_writing.h). The result is 1, or 0 where it did not go
+// gets its seal beside it (whole_file.h). The result is 1, or 0 where it did not go
 static int qry_writer_file_in_place(QryShared *shared, const char *name, unsigned int length, const unsigned char *base,
                                     unsigned long long base_size, int mapped, unsigned long long hash,
                                     unsigned long long from)
 {
     static char s_placed[QRY_WRITER_TOP_MAX_LEN + QRY_NAME_MAX_LEN + 2u];
-    static KsgWriting s_writing;
-    _Static_assert(EMBED_SIZEOF(s_placed) <= KSG_PATH_MAX_LEN, "a placed file's path fits a sealed writer's");
+    static WholeFile s_writing;
+    _Static_assert(EMBED_SIZEOF(s_placed) <= WHOLE_FILE_PATH_MAX_LEN, "a placed file's path fits a sealed writer's");
     const embed_word top =
         EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = shared->top, .cap = PLATFORM_TEXT_TO_TERMINATOR);
     EMBED_CALL(memor.cpy, MemoriaCfg, .dst = s_placed, .src = shared->top, .bytes = top);
     s_placed[top] = '/';
     EMBED_CALL(memor.cpy, MemoriaCfg, .dst = s_placed + top + 1u, .src = name, .bytes = length);
     s_placed[top + 1u + length] = '\0';
-    const int begun = ksg_writing_begun(&s_writing, s_placed, ".part");
-    const int put = begun && ((base_size == 0ULL) || ksg_writing_put(&s_writing, (const char *)base, base_size)) &&
+    const int begun = whole_file_begun(&s_writing, s_placed, ".part");
+    const int put = begun && ((base_size == 0ULL) || whole_file_put(&s_writing, (const char *)base, base_size)) &&
                     qry_writer_additions_put(shared, &s_writing, hash, from);
     if (mapped)
     {
         platform_file_unmapped(base, base_size);
     }
-    return ksg_writing_ended(&s_writing, put) && put;
+    return whole_file_ended(&s_writing, put) && put;
 }
 
 // The bytes of the stream of the .qry at `qry_path` that the blob of `record` names (QRY_HANDED), mapped, their size

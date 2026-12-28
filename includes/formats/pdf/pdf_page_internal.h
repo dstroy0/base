@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_page_internal.h: the run of a page, for the content (pdf_page.c) and for the paint of its paths (pdf_paint.c)
 #ifndef PDF_PAGE_INTERNAL_H
 #define PDF_PAGE_INTERNAL_H

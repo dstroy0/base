@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-# SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 # Builds and runs the things that work off the ladder's relations and the query protocol's ask. They need no device,
 # toolchain or machine file:
 #
@@ -223,11 +223,11 @@ chain_programs()
     chain_program machine_kept_check "$CHECKS/lstar/parser/machine_kept_check.c" \
         "$TOP/includes/file_defs/khw/khw_write/machine_kept.c" "${CHAIN_FORMATS[@]}"
     chain_program tables_funnel_check "$CHECKS/vendor_bin_layouts/nvidia/tables_funnel_check.c" "$NVIDIA/tables/funnel.c" \
-        "$TOP/includes/text/parsers/line_read.c" "${CHAIN_BASE[@]}"
+        "$TOP/deps/export/includes/text/parsers/line_read.c" "${CHAIN_BASE[@]}"
     chain_program tables_read_check "$CHECKS/vendor_bin_layouts/nvidia/tables_read_check.c" "$NVIDIA/tables/nvidia_read.c" "$NVIDIA/tables/choices.c" \
-        "$NVIDIA/tables/seed.c" "$TOP/includes/text/parsers/line_read.c" "${CHAIN_BASE[@]}"
+        "$NVIDIA/tables/seed.c" "$TOP/deps/export/includes/text/parsers/line_read.c" "${CHAIN_BASE[@]}"
     chain_program constant_check "$CHECKS/vendor_bin_layouts/nvidia/constant_check.c" "$NVIDIA/cubin_safe/constant.c" \
-        "$NVIDIA/tables/nvidia_read.c" "$NVIDIA/tables/choices.c" "$NVIDIA/tables/nvidia_print.c" "$TOP/includes/text/parsers/line_read.c" "$TOP/includes/file_defs/qry/writer"/*.c "$TOP/includes/file_defs/ksg/ksg_seal.c" "$TOP/includes/file_defs/ksg/ksg_writing.c" \
+        "$NVIDIA/tables/nvidia_read.c" "$NVIDIA/tables/choices.c" "$NVIDIA/tables/nvidia_print.c" "$TOP/deps/export/includes/text/parsers/line_read.c" "$TOP/includes/file_defs/qry/writer"/*.c "$TOP/includes/file_defs/ksg/ksg_seal.c" "$TOP/includes/file_defs/ksg/ksg_writing.c" \
         "${PLATFORM_QRY_RUN[@]}" "$TOP/includes/file_defs/qry/qry_read.c" "${CHAIN_BASE[@]}"
     chain_program naming_check "$CHECKS/vendor_bin_layouts/nvidia/naming_check.c" \
         "$TOP/includes/file_defs/khw/khw_machine_write/form_text.c" \
@@ -241,11 +241,11 @@ chain_programs()
     chain_program cubin_listing_check "$CHECKS/vendor_bin_layouts/nvidia/cubin_listing_check.c" \
         "$NVIDIA/cubin_listing/cut.c" "${CHAIN_BASE[@]}"
     chain_program gate_lists_check "$CHECKS/vendor_bin_layouts/nvidia/gate_lists_check.c" \
-        "$NVIDIA/cubin_safe/verdicts.c" "$TOP/includes/text/parsers/line_read.c" "${CHAIN_BASE[@]}"
+        "$NVIDIA/cubin_safe/verdicts.c" "$TOP/deps/export/includes/text/parsers/line_read.c" "${CHAIN_BASE[@]}"
     chain_program address_check "$CHECKS/vendor_bin_layouts/nvidia/address_check.c" \
         "$NVIDIA"/measuring_stick_query/*.c "$INTERFACE/lstar_interface.c" "${PLATFORM_PROBE[@]}" "$INTERFACE/interface_names.c" \
         "$NVIDIA/cubin_safe/constant.c" "$NVIDIA/tables/nvidia_read.c" "$NVIDIA/tables/choices.c" "$NVIDIA/tables/nvidia_print.c" \
-        "$TOP/includes/text/parsers/line_read.c" "$TOP/includes/file_defs/qry/writer"/*.c "$TOP/includes/file_defs/ksg/ksg_seal.c" "$TOP/includes/file_defs/ksg/ksg_writing.c" "${PLATFORM_QRY_RUN[@]}" \
+        "$TOP/deps/export/includes/text/parsers/line_read.c" "$TOP/includes/file_defs/qry/writer"/*.c "$TOP/includes/file_defs/ksg/ksg_seal.c" "$TOP/includes/file_defs/ksg/ksg_writing.c" "${PLATFORM_QRY_RUN[@]}" \
         "$TOP/includes/file_defs/qry/qry_read.c" "${CHAIN_BASE[@]}"
     chain_program seeds_check "$CHECKS/vendor_bin_layouts/nvidia/seeds_check.c" \
         "$NVIDIA/sass_listing_seeds/memory_operands.c" "$NVIDIA/sass_listing_seeds/qualifiers.c" "${CHAIN_BASE[@]}"

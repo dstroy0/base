@@ -1,11 +1,11 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // compression.h: the crystal's code. The context coder (kcr_codec.h) codes the coefficients of the engine's tower on
 // the host, and the stream of a crystal is its bytes
 #ifndef COMPRESSION_H
 #define COMPRESSION_H
 
-#include "../../base/error_frame/error_frame.h"
+#include "base/error_frame/error_frame.h"
 // the chunk of a crystal's stream that the seal hashes as one leaf
 #include "../../file_defs/kcr/kcr.h"
 

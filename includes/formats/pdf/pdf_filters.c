@@ -1,11 +1,11 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_filters.c: the streams of a PDF file decoded, as section 7.4 of ISO 32000 gives the filters. Each filter reads
 // the bytes that the one before it gives. A stream with damage gives the bytes before the damage. The filter of an
 // image ends the walk, and pdf_images.c decodes its bytes
 #include "pdf_internal.h"
 
-#include "../../codecs/inflate/inflate.h"
+#include "codecs/inflate/inflate.h"
 
 // the most bytes of one stream decoded, and the codes of LZW
 #define FILTER_MOST (1ULL << 31u)

@@ -1,10 +1,10 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // zarr_shard.c: a store's shard. It gives the construction set, and the writer of the store from its images
 #include "../../codecs/blosc/blosc.h"
-#include "../../codecs/zip/zip.h"
-#include "../../codecs/zstd/zstd.h"
-#include "../../platform/platform.h"
+#include "codecs/zip/zip.h"
+#include "codecs/zstd/zstd.h"
+#include "platform/platform.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "memoria_operor/memoria_operor.h"
 #include "zarr_internal.h"

@@ -1,11 +1,11 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_patterns.c: the shadings of a page, as section 8.7.4 of ISO 32000 gives them. A shading by a function of the
 // place, one along an axis and one between two circles read here. The colors of each go into a table once, and a pixel
 // takes its color from the table. A shading by a mesh draws into pixels of its own first (pdf_mesh.c)
 #include "pdf_internal.h"
 
-#include "../../base/arith/arith.h"
+#include "base/arith/arith.h"
 
 // the colors of the table along an axis, and the steps of the table of a function of the place on each side
 #define SHADING_COLORS 512u

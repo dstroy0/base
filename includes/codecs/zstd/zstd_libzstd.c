@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // zstd_libzstd.c: a zstd frame written as libzstd 1.5.6's ZSTD_compress writes it, byte for byte
 //
 // A file's zstd data comes back byte for byte only where the writer makes the same choices as the one that wrote it.
@@ -12,9 +12,9 @@
 // The input is whole at the call. A zarr or numcodecs writer gives ZSTD_compress one chunk at a time, in the same way.
 // Releases 1.5.2 to 1.5.6 of libzstd write the same frames there; 1.5.7 searches level 3 otherwise. A level that
 // libzstd searches by another strategy than double-fast has no writer here yet, and its request is an error
-#include "../../platform/platform.h"
+#include "platform/platform.h"
 #include "memoria_operor/memoria_operor.h"
-#include "zstd_internal.h"
+#include "codecs/zstd/zstd_internal.h"
 
 // libzstd's levels: the most, the default that level 0 names, and the least
 #define ZSTD_LIBZSTD_LEVEL_MAX 22

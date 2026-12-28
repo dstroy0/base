@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_internal.h: the parts of the PDF reader. A value of the file is a range of its text, and no part builds a tree.
 //
 // The values are in pdf_values.c, the objects and the pages in pdf_places.c, and the streams in pdf_filters.c and
@@ -14,8 +14,8 @@
 #define PDF_INTERNAL_H
 #include "pdf.h"
 
-#include "../../graphics/font/font.h"
-#include "../../platform/platform_pool.h"
+#include "graphics/font/font.h"
+#include "platform/platform_pool.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "memoria_operor/memoria_operor.h"
 

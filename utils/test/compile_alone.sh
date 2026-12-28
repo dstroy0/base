@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-# SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 # compile_alone.sh: every source of base compiled for this machine with nothing beside it but its deps. It exits with 1
 # where a source does not compile.
 #
@@ -8,7 +8,8 @@
 set -u
 TOP="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CC="${CC:-clang}"
-source "$TOP/includes/program/build_parts/library.sh"
+source "$TOP/deps/export/includes/program/build_parts/library.sh"
+source "$TOP/includes/program/build_parts/base_sources.sh"
 base_sources_found
 case "$(uname -s)" in
     MINGW* | MSYS* | CYGWIN*) TARGET="--target=x86_64-pc-windows-msvc" ;;
@@ -19,7 +20,7 @@ mkdir -p "$OUT"
 LANES="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 cd "$TOP" || exit 1
 printf '%s\0' "${BASE_SOURCES[@]#"$TOP/"}" |
-    xargs -0 -P "$LANES" -n 4 "$CC" ${TARGET:+"$TARGET"} -std=c11 -fsyntax-only -Wall -Wextra "${MMGR_LIBRARY_WORDS[@]}" > "$OUT/log.txt" 2>&1
+    xargs -0 -P "$LANES" -n 4 "$CC" ${TARGET:+"$TARGET"} -std=c11 -fsyntax-only -Wall -Wextra -I includes "${MMGR_LIBRARY_WORDS[@]}" > "$OUT/log.txt" 2>&1
 CODE=$?
 grep -E 'error:' "$OUT/log.txt" | sort | uniq | head -40
 echo "compile alone: ${#BASE_SOURCES[@]} sources, $(grep -c 'error:' "$OUT/log.txt") errors, $(grep -c 'warning:' "$OUT/log.txt") warnings"

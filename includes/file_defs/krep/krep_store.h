@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // krep_store.h: where a program keeps its k-files. krep writes each file whole and reads it back through these calls.
 // Each program links one body of them. arto links disk/krep_disk.c, which keeps the files on the disk with no seal.
 // The engine and the CLI link qry/writer/qry_krep_store.c. That body keeps each file in the query run where one runs.
@@ -25,7 +25,7 @@ extern "C"
     int krep_store_whole(void);
 
     // 1 where the store writes the file at `path` with its seal beside it. The library krep then streams a shard
-    // through ksg_writing_opened. A shard goes to the disk a part at a time
+    // through whole_file_opened. A shard goes to the disk a part at a time
     int krep_store_sealed(const char *path);
 
 #ifdef __cplusplus

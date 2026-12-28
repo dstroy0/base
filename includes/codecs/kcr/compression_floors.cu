@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // compression_floors.cu: the large floors of a plane on the device, as the host codes them in compression_context.c.
 // A warp codes each strip, and the blocks of the grid spread the strips over the processors. The host codes the heads
 // and carries the model in. The job carries the bytes or the values out. It reaches the device through the platform

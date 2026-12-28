@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_form.c: a page copied as a form, for another PDF to hold. The form has the content of the page. Its matrix takes
 // the box of the page to the unit square, as an image has it. Each object that the form reaches goes after it with a
 // new number. The bytes of a stream go as they stand in the file, thus a font and an image stay exact

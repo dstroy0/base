@@ -1,12 +1,12 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_colors.c: the color spaces and the functions of a PDF file, as sections 7.10 and 8.6 of ISO 32000 give them. A
 // space of an ICC profile takes the device space of its count of components. A tint of one or more inks goes through
 // its function into the space under it. A function samples a table, raises a power, joins other functions, or runs a
 // small program on a stack
 #include "pdf_internal.h"
 
-#include "../../base/arith/arith.h"
+#include "base/arith/arith.h"
 
 // the most numbers of a function's stack, the deepest blocks of its program, and the most inputs of a table
 #define COLOR_STACK 100u

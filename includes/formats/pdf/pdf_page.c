@@ -1,11 +1,11 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_page.c: the content of a page run into the raster, as sections 8 and 9 of ISO 32000 give the operators. The state
 // of the graphics goes on a stack at each q. A form and a glyph that is a content run as contents of their own, with
 // the state of the one that names them. An operator that the reader does not have passes with its operands
 #include "pdf_page_internal.h"
 
-#include "../../base/arith/arith.h"
+#include "base/arith/arith.h"
 
 // the operands of one operator
 #define PAGE_OPERANDS 48u

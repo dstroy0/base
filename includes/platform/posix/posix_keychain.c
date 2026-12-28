@@ -1,16 +1,16 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // posix_keychain.c: a secret stored in the keychain of a POSIX system. It goes under the name of the program and its
 // service, such as "orior database", and its account. The program that keeps the secrets is the system's
 // (linux/linux_keychain.c, macos/macos_keychain.c)
-#include "../../base/pool/pool.h"
-#include "../../base/system_calls/system_calls.h"
-#include "../../program/program_names.h"
-#include "../../text/json_tree/json_tree_calls.h"
-#include "../../text/messages/messages.h"
-#include "../../text/text.h"
+#include "base/pool/pool.h"
+#include "base/system_calls/system_calls.h"
+#include "program/program_names.h"
+#include "text/json_tree/json_tree_calls.h"
+#include "text/messages/messages.h"
+#include "text/text.h"
 #include "cellularum_laboro/cellularum_laboro.h"
-#include "posix_systems.h"
+#include "platform/posix/posix_systems.h"
 
 typedef struct
 {

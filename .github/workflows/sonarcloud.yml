@@ -1,5 +1,5 @@
 # base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-# SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 #
 # SonarQube Cloud analysis plus coverage, on each push to main and each pull request. Settings are in
 # sonar-project.properties.
@@ -37,7 +37,7 @@ jobs:
     # A pull request from a fork has no secrets, and its scan would fail with no token.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      # The whole history: a shallow clone breaks blame-based new-code detection. MMgr and embedded_types are submodules
+      # The whole history: a shallow clone breaks blame-based new-code detection. MMgr, embedded_types and export are submodules
       # every C source includes.
       - uses: actions/checkout@v4
         with:

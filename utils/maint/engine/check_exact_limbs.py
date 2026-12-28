@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-# SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 #
 # Check the C limb arithmetic against python integers, which know nothing about limbs.
 #
@@ -172,11 +172,11 @@ def version_lock(out):
     Returns 1 where they agree, 0 where they do not.
     """
     limbs = constant(
-        "includes/base/exact_types/integers/exact_integer.h",
+        "deps/export/includes/base/exact_types/integers/exact_integer.h",
         r"#define\s+ORIOR_EXACT_LIMBS\s+(\d+)",
     )
     floor = constant(
-        "includes/base/exact_types/integers/exact_integer.h",
+        "deps/export/includes/base/exact_types/integers/exact_integer.h",
         r"#define\s+ORIOR_EXACT_DIGITS\s+(\d+)",
     )
     scale = constant(

@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // ksg_approvals.c: the approvals of the ksg program, as ksa.h lays them out. The keys of an approver come from the
 // randomness of the system, as k-files. The secret is safe from each reader but its owner. The program approves a seal
 // and puts the approval in the list beside it through `<file>.ksa.part`. It makes the list durable and puts it in its
@@ -9,7 +9,7 @@
 // POSIX 2008 gives O_CLOEXEC, which C11 alone hides. The setting comes before the first header, as each header reads it
 #if !defined(_WIN32)
 #endif
-#include "../../platform/platform.h"
+#include "platform/platform.h"
 #include "endian/endian.h"
 #include "ksg_tool.h"
 #include "memoria_operor/memoria_operor.h"
@@ -20,7 +20,7 @@
 
 #include <bcrypt.h>
 #else
-#include "../../platform/posix/posix_kernel.h"
+#include "platform/posix/posix_kernel.h"
 #endif
 
 // The approvals of one seal as the list beside it contains them

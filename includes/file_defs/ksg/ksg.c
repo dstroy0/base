@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // ksg.c: files sealed, their seals approved, and both checked, as ksg.h and ksa.h position them out.
 //
 //   - ksg seal <file>...: the seal of each file, written beside it as <file>.ksg. The write goes through
@@ -14,7 +14,7 @@
 //
 // None changes a file that it seals, approves or checks. The exit is 0 where each write or verify of a seal, key and
 // approval succeeded. It is 1 where one failed, and 2 where the words are none of the above
-#include "../../platform/platform.h"
+#include "platform/platform.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "endian/endian.h"
 #include "ksg_tool.h"

@@ -1,10 +1,10 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // edits_calls.h: the part of edits.h that the platform and the shared headers under includes/ use. The
 // module of the command line includes it too
 #ifndef EDITS_CALLS_H
 #define EDITS_CALLS_H
-#include "../../base/system_calls/system_calls.h"
+#include "base/system_calls/system_calls.h"
 #include "embed_dispatch_layout.h"
 
 // One parameter of a signature's label: its first byte and the byte after it

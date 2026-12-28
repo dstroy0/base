@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // linux_mount.c: the tree of a program served as a folder on Linux (../../platform_mount.h), through FUSE.
 //
 // fusermount3 runs as root. It mounts the folder and hands the descriptor of /dev/fuse back over a pair of sockets
@@ -9,13 +9,13 @@
 // The kernel sends each request on the descriptor, and each reply is one write (Documentation/filesystems/fuse.rst,
 // include/uapi/linux/fuse.h). A read that the program cannot answer yet waits in a list. An eventfd wakes the loop
 // to ask again
-#include "../../../program/program_names.h"
+#include "program/program_names.h"
 #include "../../platform_mount.h"
 
 #if defined(__linux__)
-#include "../posix_kernel.h"
+#include "platform/posix/posix_kernel.h"
 #include "cellularum_laboro/cellularum_laboro.h"
-#include "linux_kernel.h"
+#include "platform/posix/linux/linux_kernel.h"
 #include "memoria_operor/memoria_operor.h"
 #include <linux/fuse.h>
 

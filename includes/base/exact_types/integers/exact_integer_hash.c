@@ -1,7 +1,7 @@
 
 // exact_integer_hash.c: the hash and the agreement
 #include "embed_types.h"
-#include "exact_integer_internal.h"
+#include "base/exact_types/integers/exact_integer_internal.h"
 
 embed_u64 orior_exact_hash(const OriorExactInteger *value)
 {

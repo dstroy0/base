@@ -1,14 +1,14 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // posix_qry_run.c: the run on POSIX. The shared memory is a named object, and the system gives its pages as the run
 // touches them. The .qry is a file descriptor, the one clock is the monotonic clock, and the pause is a sleep
 #include "../../file_defs/qry/writer/qry_writer_internal.h"
-#include "../platform.h"
+#include "platform/platform.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "memoria_operor/memoria_operor.h"
 
 #if !defined(_WIN32)
-#include "posix_kernel.h"
+#include "platform/posix/posix_kernel.h"
 
 // the object's name, `/qry-` and the hash of the .qry's path in hex
 static void qry_shared_named(const char *path, char *name)

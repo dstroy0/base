@@ -1,12 +1,12 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf_scan.c: the paths of a page filled and stroked into its raster. A path goes to edges, which one run counts and a
 // second run puts into a cell of that count. Each row of pixels has sixteen lines. On each line the edges give the
 // spans inside the path, and the share of each pixel in a span is exact across. A stroke is the union of the shapes
 // that its pen covers, each turned the same way, and the nonzero rule fills them
 #include "pdf_internal.h"
 
-#include "../../base/arith/arith.h"
+#include "base/arith/arith.h"
 
 // the lines of a row of pixels, and the furthest that a line can stand from its curve, in pixels
 #define SCAN_LINES 16

@@ -1,6 +1,6 @@
 // exact_integer_line.c: the least-squares line through points that each carry a count, in exact integers
 #include "embed_types.h"
-#include "exact_integer_internal.h"
+#include "base/exact_types/integers/exact_integer_internal.h"
 
 // an unsigned word as an exact integer: its low and its high 32 bits, and a sign of 1 or 0
 static void line_word(embed_u64 word, OriorExactInteger *value)

@@ -1,9 +1,9 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // font_features.c: three features of a font that XeTeX shapes with. The kern feature of GPOS gives the kern between
 // two glyphs. The liga feature of GSUB joins glyphs into a ligature. Its onum feature gives old style figures, and smcp
 // small capitals. font.c finds the subtables of each as it reads the font
-#include "font.h"
+#include "graphics/font/font.h"
 
 typedef struct
 {

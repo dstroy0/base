@@ -1,9 +1,9 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // krep_io.c: words, limbs, the head, the seal and the parent's construction set
-#include "../../platform/platform.h"
+#include "platform/platform.h"
 #include "../kcr/kcr_codec.h"
-#include "../ksg/ksg_writing.h"
+#include "base/whole_file/whole_file.h"
 #include "krep_internal.h"
 #include "memoria_operor/memoria_operor.h"
 
@@ -11,7 +11,7 @@
 // places until the end. One shard is in its write at a time. EMBED_NULL where the shard goes straight to its path
 typedef struct
 {
-    KsgWriting *writing;
+    WholeFile *writing;
 } KrepShardCtx;
 
 static KrepShardCtx s_krep_shard;
@@ -19,7 +19,7 @@ static KrepShardCtx s_krep_shard;
 // `count` bytes at `bytes` after the shard's bytes before, through its writer where it has one, else at its path
 static int krep_shard_put(const char *path, const void *bytes, unsigned long long count)
 {
-    return (s_krep_shard.writing != EMBED_NULL) ? ksg_writing_put(s_krep_shard.writing, (const char *)bytes, count)
+    return (s_krep_shard.writing != EMBED_NULL) ? whole_file_put(s_krep_shard.writing, (const char *)bytes, count)
                                                 : platform_file_appended(path, bytes, count);
 }
 
@@ -827,8 +827,8 @@ int krep_shard_begun(const char *path, unsigned int parent, EngineError *error)
         return 0;
     }
     // a shard that a write before it left open goes away whole, and this one starts on its own writer
-    (void)ksg_writing_closed(s_krep_shard.writing, 0);
-    s_krep_shard.writing = krep_store_sealed(path) ? ksg_writing_opened(path) : EMBED_NULL;
+    (void)whole_file_closed(s_krep_shard.writing, 0);
+    s_krep_shard.writing = krep_store_sealed(path) ? whole_file_opened(path) : EMBED_NULL;
     return KREP_IO((krep_store_sealed(path) == 0) || (s_krep_shard.writing != EMBED_NULL), path, error) &&
            KREP_IO(((s_krep_shard.writing != EMBED_NULL)
                         ? krep_shard_put(path, head, EMBED_SIZEOF(head) - 1u)
@@ -864,7 +864,7 @@ int krep_shard_ended(const char *path, int whole, EngineError *error)
     // a sealed shard and its seal go into their places now, or away where the shard is not whole
     if (s_krep_shard.writing != EMBED_NULL)
     {
-        ok = KREP_IO(ksg_writing_closed(s_krep_shard.writing, ok) != 0, path, error) && ok;
+        ok = KREP_IO(whole_file_closed(s_krep_shard.writing, ok) != 0, path, error) && ok;
         s_krep_shard.writing = EMBED_NULL;
     }
     return ok;

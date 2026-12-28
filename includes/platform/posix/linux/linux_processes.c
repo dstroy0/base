@@ -1,21 +1,21 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // linux_processes.c: the processes of the machine on Linux, from the system's own list in /proc. The name of each
 // process comes from its comm, and its command line from its cmdline, with nuls between the words. A process that ends
 // during the read stays out. Also the memory of a process and the name of its program, from /proc
 #if defined(__linux__)
 // O_CLOEXEC is POSIX, outside strict C11
 #endif
-#include "../../../base/callback_cfg/callback_cfg.h"
-#include "../../../base/pool/pool.h"
-#include "../../../base/system_calls/query_calls.h"
-#include "../../../base/system_calls/system_calls.h"
-#include "../../../text/json_tree/json_tree_calls.h"
-#include "../../../text/text.h"
+#include "base/callback_cfg/callback_cfg.h"
+#include "base/pool/pool.h"
+#include "base/system_calls/query_calls.h"
+#include "base/system_calls/system_calls.h"
+#include "text/json_tree/json_tree_calls.h"
+#include "text/text.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 
 #if defined(__linux__)
-#include "../posix_kernel.h"
+#include "platform/posix/posix_kernel.h"
 
 typedef struct
 {

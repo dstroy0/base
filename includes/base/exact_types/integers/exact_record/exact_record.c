@@ -1,8 +1,8 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 #include "exact_record.h"
 
-#include "../exact_cells.h"
+#include "base/exact_types/integers/exact_cells.h"
 
 // the rows of a nibble's table, and the squares that raise a power to the 16th
 #define EXACT_RECORD_NIBBLE_BITS 4u

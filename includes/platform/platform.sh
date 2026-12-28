@@ -1,5 +1,5 @@
 # orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-# SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 # platform.sh, sourced by a build script: the files of the platform, which hold every call into the system. The
 # folder windows holds the calls of Windows. The folder posix holds the calls that the POSIX systems share. Under it, a
 # folder for each of those systems holds the calls of that system alone. Each file compiles to nothing on a system that
@@ -11,6 +11,8 @@ PLATFORM_TOP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Else they are the deps of base
 PLATFORM_DEPS="$(cd "$PLATFORM_TOP/../../.." && pwd)"
 [ "$(basename "$PLATFORM_DEPS")" = deps ] || PLATFORM_DEPS="$PLATFORM_TOP/../../deps"
+# the includes of export, which holds the calls that a program of every kind makes
+PLATFORM_EXPORT="$PLATFORM_DEPS/export/includes"
 # `toolchain_folder <tool> <program>` prints the folder of a program of a toolchain. A build that finds its toolchains
 # off the PATH defines the call. Elsewhere this one takes the program from the PATH
 if ! declare -F toolchain_folder > /dev/null; then
@@ -42,29 +44,29 @@ platform_device_choice()
 
 # the calls of the platform into the system, which every program links, and the calls built on them that are the same
 # on every system. They take no cell of the pool
-PLATFORM_SYSTEM=("$PLATFORM_TOP/windows/platform_windows.c" "$PLATFORM_TOP/posix/platform_posix.c"
-    "$PLATFORM_TOP/posix/linux/platform_linux.c" "$PLATFORM_TOP/posix/macos/platform_macos.c"
-    "$PLATFORM_TOP/platform_shared.c")
+PLATFORM_SYSTEM=("$PLATFORM_EXPORT/platform/windows/platform_windows.c" "$PLATFORM_EXPORT/platform/posix/platform_posix.c"
+    "$PLATFORM_EXPORT/platform/posix/linux/platform_linux.c" "$PLATFORM_EXPORT/platform/posix/macos/platform_macos.c"
+    "$PLATFORM_EXPORT/platform/platform_shared.c")
 
 # The calls of Linux into its kernel, each a system call with no C library: files, processes, sockets and the terminal
 # (posix_kernel.h). A library links them too. A program also links the entry and the copies of memory below
-PLATFORM_LINUX_CALLS=("$PLATFORM_TOP/posix/linux/linux_calls.c" "$PLATFORM_TOP/posix/linux/linux_process_calls.c"
-    "$PLATFORM_TOP/posix/linux/linux_socket_calls.c" "$PLATFORM_TOP/posix/linux/linux_terminal_calls.c")
+PLATFORM_LINUX_CALLS=("$PLATFORM_EXPORT/platform/posix/linux/linux_calls.c" "$PLATFORM_EXPORT/platform/posix/linux/linux_process_calls.c"
+    "$PLATFORM_EXPORT/platform/posix/linux/linux_socket_calls.c" "$PLATFORM_EXPORT/platform/posix/linux/linux_terminal_calls.c")
 PLATFORM_SYSTEM+=("${PLATFORM_LINUX_CALLS[@]}")
 
 # the same calls on macOS, each the wrapper of libSystem, as Apple keeps no stable interface of system calls
-PLATFORM_SYSTEM+=("$PLATFORM_TOP/posix/macos/macos_calls.c")
+PLATFORM_SYSTEM+=("$PLATFORM_EXPORT/platform/posix/macos/macos_calls.c")
 
 # Both POSIX systems build these calls of posix_kernel.h on those of the kernel. They are the environment, the search
 # along PATH, the walk of the frames, the local time and the address of a host
-PLATFORM_SYSTEM+=("$PLATFORM_TOP/posix/posix_kernel_shared.c" "$PLATFORM_TOP/posix/posix_zone.c"
-    "$PLATFORM_TOP/posix/posix_resolver.c")
+PLATFORM_SYSTEM+=("$PLATFORM_EXPORT/platform/posix/posix_kernel_shared.c" "$PLATFORM_EXPORT/platform/posix/posix_zone.c"
+    "$PLATFORM_EXPORT/platform/posix/posix_resolver.c")
 
 # The entry of a program of Linux, static and with no C library: linux_runtime.c gives the start, the thread storage
 # and the image's arrays. MMgr's string shim gives the four calls of memory that a compiler emits. A program of
 # another system takes those from its C library, and so the list is empty there: the shim would define them twice
 case "$(uname -s)" in
-Linux) PLATFORM_LINUX_PROGRAM=("$PLATFORM_TOP/posix/linux/linux_runtime.c"
+Linux) PLATFORM_LINUX_PROGRAM=("$PLATFORM_EXPORT/platform/posix/linux/linux_runtime.c"
     "$PLATFORM_DEPS/mmgr/src/config/mmgr_string_shim.c") ;;
 *) PLATFORM_LINUX_PROGRAM=() ;;
 esac
@@ -128,8 +130,8 @@ unset platform_word
 PLATFORM_QRY_RUN=("$PLATFORM_TOP/windows/windows_qry_run.c" "$PLATFORM_TOP/posix/posix_qry_run.c")
 
 # the programs that a program starts and holds: their pipes, their jobs or groups, their ends and their processor time
-PLATFORM_PROGRAMS=("$PLATFORM_TOP/windows/platform_windows_programs.c" "$PLATFORM_TOP/posix/platform_posix_programs.c"
-    "$PLATFORM_TOP/posix/linux/platform_linux_programs.c" "$PLATFORM_TOP/posix/macos/platform_macos_programs.c")
+PLATFORM_PROGRAMS=("$PLATFORM_EXPORT/platform/windows/platform_windows_programs.c" "$PLATFORM_EXPORT/platform/posix/platform_posix_programs.c"
+    "$PLATFORM_EXPORT/platform/posix/linux/platform_linux_programs.c" "$PLATFORM_EXPORT/platform/posix/macos/platform_macos_programs.c")
 
 # The mount of a tree as a folder, read only (platform_mount.h). Linux serves it through FUSE, and the others refuse
 # it. It holds the programs, since Linux starts fusermount3 to mount the folder

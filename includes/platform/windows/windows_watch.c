@@ -1,12 +1,12 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // windows_watch.c: the changes of the tree as Windows reports them through ReadDirectoryChangesW over the whole tree. A
 // thread of the watch waits on the answer of the system and on its stop together
-#include "../../base/callback_cfg/callback_cfg.h"
-#include "../../base/job_ring/job_ring.h"
-#include "../../base/pool/pool.h"
-#include "../../base/system_calls/system_calls.h"
-#include "../../text/text.h"
+#include "base/callback_cfg/callback_cfg.h"
+#include "base/job_ring/job_ring.h"
+#include "base/pool/pool.h"
+#include "base/system_calls/system_calls.h"
+#include "text/text.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "memoria_operor/memoria_operor.h"
 

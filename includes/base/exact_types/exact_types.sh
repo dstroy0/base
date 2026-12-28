@@ -1,5 +1,5 @@
 # orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-# SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 # exact_types.sh, sourced by a build script. It holds the C sources of exact_types, of the platform of the program,
 # and of the modules of MMgr that they reach. It holds the include folders and the settings that each of them
 # compiles with too. A program that links exact_types links all of them. Each source compiles as C11, one at a time, with EXACT_TYPES_FLAGS.
@@ -13,21 +13,22 @@ EXACT_TYPES_TOP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXACT_TYPES_REPO="$(cd "$EXACT_TYPES_TOP/../../.." && pwd)"
 source "$EXACT_TYPES_REPO/includes/file_defs/file_defs.sh"
 
-EXACT_TYPES_INTEGERS=("$EXACT_TYPES_TOP"/integers/exact_integer_{add,limbs,multiply,divide,gcd,decimal,hash,line}.c)
+EXACT_TYPES_INTEGERS=("$PLATFORM_EXPORT"/base/exact_types/integers/exact_integer_{add,limbs,multiply,divide,gcd}.c
+    "$EXACT_TYPES_TOP"/integers/exact_integer_{decimal,hash,line}.c)
 EXACT_TYPES_RECORD=("$EXACT_TYPES_TOP/integers/exact_record/exact_record.c")
 
 # the platform of a library: the pool, the owners, and the calls into the system (platform.sh). The process that loads
 # the library runs the process stage, platform_open of platform.h, before its first call into it
-EXACT_TYPES_PLATFORM_LIBRARY=("$PLATFORM_TOP/platform_pool.c" "$PLATFORM_TOP/platform_file.c" "${PLATFORM_SYSTEM[@]}")
+EXACT_TYPES_PLATFORM_LIBRARY=("$PLATFORM_EXPORT/platform/platform_pool.c" "$PLATFORM_EXPORT/platform/platform_file.c" "${PLATFORM_SYSTEM[@]}")
 
 # the platform of a program: main and the process stage, and the platform of a library. A program that links them
 # defines program_main (platform.h) and no main
-EXACT_TYPES_PLATFORM=("$PLATFORM_TOP/platform_process.c" "${EXACT_TYPES_PLATFORM_LIBRARY[@]}"
+EXACT_TYPES_PLATFORM=("$PLATFORM_EXPORT/platform/platform_process.c" "${EXACT_TYPES_PLATFORM_LIBRARY[@]}"
     "${PLATFORM_LINUX_PROGRAM[@]+"${PLATFORM_LINUX_PROGRAM[@]}"}")
 
 # the cellblock of MMgr, which the platform places. It calls the hooks that the platform defines. A build keeps it out
 # of the objects that the tessera daemon links
-EXACT_TYPES_CARCER=("$PLATFORM_TOP/platform_carcer.c")
+EXACT_TYPES_CARCER=("$PLATFORM_EXPORT/platform/platform_carcer.c")
 
 # the modules of MMgr: the line and the modules that it reaches, and the cellblock
 EXACT_TYPES_MMGR=("${FILE_DEFS_LINEA[@]}" "${EXACT_TYPES_CARCER[@]}")
@@ -38,8 +39,8 @@ EXACT_TYPES_SOURCES=("${EXACT_TYPES_INTEGERS[@]}" "${EXACT_TYPES_RECORD[@]}" "${
 # the sources of a program that does arithmetic on the exact integers and builds no record program
 EXACT_TYPES_ARITHMETIC=("${EXACT_TYPES_INTEGERS[@]}" "${EXACT_TYPES_PLATFORM[@]}" "${EXACT_TYPES_MMGR[@]}")
 
-EXACT_TYPES_FLAGS=("${FILE_DEFS_MMGR_FLAGS[@]}" -I "$EXACT_TYPES_TOP/integers" -I "$EXACT_TYPES_TOP/integers/exact_record"
-    -I "$PLATFORM_TOP")
+EXACT_TYPES_FLAGS=("${FILE_DEFS_MMGR_FLAGS[@]}" -I "$PLATFORM_EXPORT/base/exact_types/integers" -I "$EXACT_TYPES_TOP/integers"
+    -I "$EXACT_TYPES_TOP/integers/exact_record" -I "$PLATFORM_EXPORT/platform" -I "$PLATFORM_TOP")
 
 # the libraries of the system that the platform calls: the address wait on Windows, and the threads and the loader on
 # Linux and macOS.

@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // kcr_strip.h: the strip coder of one large floor, which the host and the device both compile.
 //
 // A floor's band goes in strips of KCR_STRIP_COLUMNS columns. Each strip codes its rows down the band, one row a
@@ -18,7 +18,7 @@
 #ifndef KCR_STRIP_H
 #define KCR_STRIP_H
 
-#include "../../base/error_frame/error_frame.h"
+#include "base/error_frame/error_frame.h"
 #include "kcr_core.h"
 
 // the columns of one strip

@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // tiff_shard.c: a TIFF array over the memory budget as a grid of tiles in a shard, and its bridge. The bridge writes
 // the file one tile at a time
 //
@@ -14,8 +14,8 @@
 //
 // The ingest builds the construction set first and cuts the grid from the rest of the budget. The bridge parses the
 // file's tags from the kept bytes, finds each chunk's part, and never holds the whole file
-#include "../../codecs/zip/zip.h"
-#include "../../platform/platform.h"
+#include "codecs/zip/zip.h"
+#include "platform/platform.h"
 #include "endian/endian.h"
 #include "memoria_operor/memoria_operor.h"
 #include "tiff_internal.h"

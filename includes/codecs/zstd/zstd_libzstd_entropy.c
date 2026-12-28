@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // zstd_libzstd_entropy.c: the literals and the sequences of a block coded as libzstd 1.5.6 codes them, byte for byte
 //
 // RFC 8878 fixes how a decoder reads a Huffman table and a table of a code's states, and leaves the writer free to
@@ -13,7 +13,7 @@
 // libzstd checks the room left at each step. A writer whose room is ZSTD_compressBound of its input never runs short,
 // and so the room changes none of its choices. This file writes as that writer does
 #include "memoria_operor/memoria_operor.h"
-#include "zstd_internal.h"
+#include "codecs/zstd/zstd_internal.h"
 
 // The sizes of libzstd: the largest symbol of a literal, and the least and the default bits of a table of states. Then
 // the most bits of the table of a code in the description of the Huffman weights, and the Huffman nodes with their

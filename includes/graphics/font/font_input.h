@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // font_input.h: an input of a font program turns keys into text (font_input.c). The input is a block of the program
 // (font_format.md): its key statements, its pairs and `compose hangul`.
 //
@@ -12,7 +12,7 @@
 #ifndef FONT_INPUT_H
 #define FONT_INPUT_H
 #include "embed_dispatch_layout.h"
-#include "font_program.h"
+#include "graphics/font/font_program.h"
 
 typedef struct FontInputCfg FontInputCfg;
 

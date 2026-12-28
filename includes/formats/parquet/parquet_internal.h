@@ -1,12 +1,12 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // What the parquet_*.c pieces share: its includes, bounds, types and the functions one piece calls in another
 #ifndef PARQUET_INTERNAL_H
 #define PARQUET_INTERNAL_H
 
 #include "parquet.h"
 
-#include "../../codecs/zip/zip.h"
+#include "codecs/zip/zip.h"
 #include "endian/endian.h"
 
 #define PARQUET_CHECK(condition_, evacaddr_, error_, type_)                                                            \

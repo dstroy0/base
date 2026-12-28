@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // windows_clipboard.c: the clipboard of the system on Windows. Its text, read and put as the system's own Unicode
 // text. Also files on it as the file manager puts them: a list of their whole paths. A cut marks itself in its
 // Preferred DropEffect, as the file manager's own cut does. Then a paste of files that the file manager cut moves them.
@@ -7,9 +7,9 @@
 // What goes on the clipboard goes in memory that the clipboard takes and owns from then on, because the clipboard takes
 // nothing else. While the clipboard is open, the system keeps another program out, but not another thread of this one.
 // Thus one thread at a time opens it here, from its open to its close
-#include "../../base/callback_cfg/callback_cfg.h"
-#include "../../base/pool/pool.h"
-#include "../../base/system_calls/system_calls.h"
+#include "base/callback_cfg/callback_cfg.h"
+#include "base/pool/pool.h"
+#include "base/system_calls/system_calls.h"
 
 #if defined(_WIN32)
 #define NOMINMAX

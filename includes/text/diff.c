@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // diff.c: the lines of a text that differ from an older text of it, as the changes between the two. The call passes
 // each change to the caller as it finds it.
 //
@@ -11,8 +11,8 @@
 // The edit's capacity, the hashes, the frontier's band and the steps, is one cell. Its size fits the two texts' lines
 // for the one edit. The call traces each round's band in a cell of its own for the walk back, and both go as the edit
 // ends. Past DIFF_MAX_EDITS rounds, the texts read as too far apart.
-#include "../base/pool/pool.h"
-#include "document/document.h"
+#include "base/pool/pool.h"
+#include "text/document/document.h"
 #include "memoria_operor/memoria_operor.h"
 
 // The two runs a shortest edit compares: the lines of each from where the shared start ends, and how many

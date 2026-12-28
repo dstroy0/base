@@ -1,10 +1,10 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // catalog_calls.h: the part of catalog.h that the platform and the shared headers under includes/ use. The
 // module of the command line includes it too
 #ifndef CATALOG_CALLS_H
 #define CATALOG_CALLS_H
-#include "../../base/system_calls/system_calls.h"
+#include "base/system_calls/system_calls.h"
 #include "embed_dispatch_layout.h"
 
 // An argument: its type, its texts as its type names them, whether WORDS requires the separator, and the words WHEN

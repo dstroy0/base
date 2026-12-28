@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // kcr_core.h: the decisions of the context coder that the host and the device both compile. A probability, its step,
 // the range coder's code of one bit, the squash, and the contexts of one value. The host's C and the device's kernels
 // include this one copy. Thus a crystal that the device codes decodes on the host, and the reverse

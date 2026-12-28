@@ -1,12 +1,12 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // pdf.h: a page of a PDF file drawn into a raster. The call reads the objects of ISO 32000, with cross-reference tables
 // and streams, object streams, and the filters Flate, LZW, ASCII85, ASCIIHex, RunLength and DCT. The page draws its
 // paths, its clips, its colors, its text from the fonts in the file, its forms and its images. The ground is white
 // (pdf_page.c)
 #ifndef PDF_H
 #define PDF_H
-#include "../../graphics/raster/raster.h"
+#include "graphics/raster/raster.h"
 #include "embed_dispatch_layout.h"
 #include "locus_carcerum/locus_carcerum.h"
 #include "verba_scribo/verba_linea.h"

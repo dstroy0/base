@@ -2,7 +2,7 @@
 // exact_integer_decimal.c: small scaling and decimal reading
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "embed_types.h"
-#include "exact_integer_internal.h"
+#include "base/exact_types/integers/exact_integer_internal.h"
 
 /** @brief Ten raised to each power a single limb multiply can apply, 10^0 to 10^9. */
 static const embed_u32 TEN_TO[LIMB_DECIMAL_DIGITS + 1u] = {

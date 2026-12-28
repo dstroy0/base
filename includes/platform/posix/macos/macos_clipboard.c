@@ -1,15 +1,15 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // macos_clipboard.c: the system's clipboard on macOS, the system's pasteboard: its text through pbpaste and pbcopy,
 // and its files through osascript's bridge to AppKit
 #if defined(__APPLE__)
 // the descriptor flags are POSIX, outside strict C11
 #define _DARWIN_C_SOURCE
 #endif
-#include "../../../base/callback_cfg/callback_cfg.h"
-#include "../../../base/system_calls/system_calls.h"
-#include "../../../text/text.h"
-#include "../posix_systems.h"
+#include "base/callback_cfg/callback_cfg.h"
+#include "base/system_calls/system_calls.h"
+#include "text/text.h"
+#include "platform/posix/posix_systems.h"
 
 #if defined(__APPLE__)
 #include <errno.h>

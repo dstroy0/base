@@ -1,8 +1,8 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // hdf5_io.c: errors, the cursor, checksums and file access
 #include "../../base/error_frame/error_note.h"
-#include "../../platform/platform.h"
+#include "platform/platform.h"
 #include "embed_types.h"
 #include "hdf5_internal.h"
 #include "memoria_operor/memoria_operor.h"

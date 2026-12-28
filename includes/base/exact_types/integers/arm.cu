@@ -1,5 +1,5 @@
 // orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 /*
  *
  * Every use falls under AGPL-3.0-or-later unless you have explicit permission. That permission is either a
@@ -29,7 +29,7 @@
  *       counts it once.
  */
 
-#include "../../../platform/platform.h"
+#include "platform/platform.h"
 #include "arm.h"
 #include "arm_cuda.h"
 #include "embed_types.h"

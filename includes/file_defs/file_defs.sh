@@ -1,5 +1,5 @@
 # orior - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
-# SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-Game-exception OR LicenseRef-Commercial OR LicenseRef-Educational
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 # file_defs.sh, sourced by a script: FILE_DEFS, every C source of the formats' readers and writers a program links, by
 # its path. A program that builds with any of them builds with them all. Every script that sources this links a reader
 # that comes here. A program with formats of its own sets FILE_DEFS_OWN to their sources before it sources this. It sets
@@ -10,14 +10,14 @@
 FILE_DEFS_SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$FILE_DEFS_SOURCE/../platform/platform.sh"
 FILE_DEFS=("$FILE_DEFS_SOURCE"/qry/writer/*.c
-    "${PLATFORM_QRY_RUN[@]}" "$FILE_DEFS_SOURCE"/../text/parsers/line_read.c
+    "${PLATFORM_QRY_RUN[@]}" "$PLATFORM_EXPORT/text/parsers/line_read.c"
     "$FILE_DEFS_SOURCE"/qry/qry_read.c "$FILE_DEFS_SOURCE"/../text/parsers/who.c
     "$FILE_DEFS_SOURCE"/table_text/table_text.c
     "$FILE_DEFS_SOURCE"/krep/krep_records/*.c
-    "$FILE_DEFS_SOURCE"/../text/file_paging/file_paging_edit.c
-    "$FILE_DEFS_SOURCE"/../text/file_paging/file_paging_index.c
-    "$FILE_DEFS_SOURCE"/../text/file_paging/file_paging_lines.c
-    "$FILE_DEFS_SOURCE"/ksg/ksg_seal.c "$FILE_DEFS_SOURCE"/ksg/ksg_writing.c
+    "$PLATFORM_EXPORT/text/file_paging/file_paging_edit.c"
+    "$PLATFORM_EXPORT/text/file_paging/file_paging_index.c"
+    "$PLATFORM_EXPORT/text/file_paging/file_paging_lines.c"
+    "$FILE_DEFS_SOURCE"/ksg/ksg_seal.c "$PLATFORM_EXPORT/base/whole_file/whole_file.c"
     ${FILE_DEFS_OWN[@]+"${FILE_DEFS_OWN[@]}"})
 
 # FILE_DEFS_FORMATS, the sources of the formats alone, with no flag among them. It is for a script that compiles one
@@ -36,7 +36,7 @@ FILE_DEFS_CXX="$(dirname "$(command -v cc)")/c++"
 # The compiler takes an include folder and a setting for each source that it gets, wherever they are among them. A
 # program that links the formats and includes MMgr itself builds with them too
 FILE_DEFS_MMGR_TOP="$PLATFORM_DEPS/mmgr"
-FILE_DEFS_MMGR_FLAGS=(-I "$FILE_DEFS_MMGR_TOP/include" -I "$FILE_DEFS_MMGR_TOP/src" -I "$FILE_DEFS_SOURCE/.."
+FILE_DEFS_MMGR_FLAGS=(-I "$FILE_DEFS_MMGR_TOP/include" -I "$FILE_DEFS_MMGR_TOP/src" -I "$FILE_DEFS_SOURCE/.." -I "$PLATFORM_EXPORT"
     ${FILE_DEFS_OWN_FOLDERS[@]+"${FILE_DEFS_OWN_FOLDERS[@]}"}
     -I "$PLATFORM_DEPS/embedded_types/include" -I "$PLATFORM_DEPS/embedded_types/test/support"
     -DMMGR_ENABLE_DMA=0 -DMMGR_ENABLE_EXTRAM=0 -DMMGR_ALIGN_BYTES=32)
