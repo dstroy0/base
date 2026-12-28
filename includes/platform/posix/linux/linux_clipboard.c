@@ -203,8 +203,8 @@ static unsigned int clipboard_uris_read(const PosixClipboardCtx *args)
 #define X11_SEND_EVENT 25u
 
 // the milliseconds that the call waits for an answer from the owner of the clipboard, and the bytes of a property that
-// one read takes. Then the max bytes of one send of a content, below the capacity of one request. Last, the max
-// bytes that the call reads of the Xauthority file of the reader
+// one read takes. Then the max bytes of one send of a content, which the capacity of one request also bounds
+// (owner_piece_max). Last, the max bytes that the call reads of the Xauthority file of the reader
 #define X11_WAIT 2000
 #define X11_PIECE (64u << 10u)
 #define X11_SENT_MAX (256u << 10u)
@@ -708,7 +708,7 @@ EMBED_INLINE int x11_property_append(const PosixClipboardCtx *args)
     static const unsigned char s_pad[4] = {0u, 0u, 0u, 0u};
     request[0] = (unsigned char)X11_CHANGE_PROPERTY;
     request[1] = 0u;
-    // a piece sent is below X11_SENT_MAX, and its request's words are below what 16 bits count
+    // a piece is owner_piece_max at most, and the words of its request are below what 16 bits count
     EMBED_CALL(x11_put16, PosixClipboardCtx, .at = request + 2, .value = (unsigned int)(6ULL + (padded / 4ULL)));
     EMBED_CALL(x11_put32, PosixClipboardCtx, .at = request + 4, .value = args->window);
     EMBED_CALL(x11_put32, PosixClipboardCtx, .at = request + 8, .value = args->property);
@@ -912,6 +912,14 @@ static int owner_content_held(unsigned int place)
 
 static Wake s_started = WAKE_INIT;
 
+// The most bytes of a content that one request takes. A request counts its words in 16 bits, and the words of its
+// head are among them. Thus the bound of the server is below 256 KiB, and a longer piece breaks the connection
+static unsigned long long owner_piece_max(void)
+{
+    const unsigned long long max = (s_owner.x11.request_max > 64ULL) ? s_owner.x11.request_max - 64ULL : 0ULL;
+    return (max < X11_SENT_MAX) ? max : X11_SENT_MAX;
+}
+
 // the place of the content `target` asks for, or 3 where the clipboard holds none as it; under the lock
 EMBED_INLINE unsigned int owner_content_get(const PosixClipboardCtx *args)
 {
@@ -999,8 +1007,7 @@ EMBED_INLINE void owner_request(const PosixClipboardCtx *args)
         return;
     }
     const unsigned int type = (target == x11->atom[X11_TEXT]) ? x11->atom[X11_UTF8] : target;
-    const unsigned long long max = (x11->request_max > 64ULL) ? x11->request_max - 64ULL : 0ULL;
-    const unsigned long long whole = (max < X11_SENT_MAX) ? max : X11_SENT_MAX;
+    const unsigned long long whole = owner_piece_max();
     if ((s_owner.size[place] <= whole) && (s_owner.content[place] == EMBED_NULL))
     {
         // the text that units_put made lies in the system's pages, and goes from there whole
@@ -1067,7 +1074,7 @@ EMBED_INLINE void owner_piece_send(const PosixClipboardCtx *args)
     const int paged = (content == EMBED_NULL) && owner_content_held(s_owner.piece_of);
     const unsigned long long left =
         ((content != EMBED_NULL) || paged) ? s_owner.size[s_owner.piece_of] - s_owner.sent : 0ULL;
-    const unsigned long long piece = (left < X11_SENT_MAX) ? left : X11_SENT_MAX;
+    const unsigned long long piece = (left < owner_piece_max()) ? left : owner_piece_max();
     if (paged)
     {
         (void)EMBED_CALL(x11_property_append, PosixClipboardCtx, .x11 = &s_owner.x11, .window = s_owner.requestor,
