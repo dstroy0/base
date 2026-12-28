@@ -132,6 +132,17 @@
       "tests": [
         "includes/base/exact_types/integers"
       ]
+    },
+    "file_defs": {
+      "desc": "The readers and writers of the k-file formats, the who of a write, and what a run gives its members, in one query run.",
+      "script": "utils/test/src/cu/types/file_defs/file_defs_check.sh",
+      "src": [
+        "+<../includes/file_defs/*>",
+        "+<../includes/text/parsers/*>"
+      ],
+      "tests": [
+        "src/cu/types/file_defs"
+      ]
     }
   }
 }
