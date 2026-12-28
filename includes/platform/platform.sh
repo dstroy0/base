@@ -135,6 +135,3 @@ PLATFORM_PROGRAMS=("$PLATFORM_TOP/windows/platform_windows_programs.c" "$PLATFOR
 # it. It holds the programs, since Linux starts fusermount3 to mount the folder
 PLATFORM_MOUNT=("$PLATFORM_TOP/windows/windows_mount.c" "$PLATFORM_TOP/posix/linux/linux_mount.c"
     "$PLATFORM_TOP/posix/macos/macos_mount.c" "${PLATFORM_PROGRAMS[@]}")
-
-# the probe of the lstar interface: its fault rule, over the programs of the platform
-PLATFORM_PROBE=("$PLATFORM_TOP/windows/windows_probe.c" "$PLATFORM_TOP/posix/posix_probe.c" "${PLATFORM_PROGRAMS[@]}")
