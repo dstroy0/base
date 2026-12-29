@@ -716,3 +716,4 @@ number	source
 0x02cb	utils/bench/bench_exact_arms.c
 0x02cc	deps/export/utils/test/includes/base/arith/prove/match_values.c
 0x02cd	deps/export/includes/platform/posix/linux/linux_clipboard_window.c
+0x02ce	deps/export/includes/text/file_paging/file_paging_table.c
