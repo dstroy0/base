@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 #include "blosc.h"
 #include "../../base/error_frame/error_note.h"
-#include "platform/platform.h"
 #include "../lz4/lz4.h"
+#include "codecs/deflate/deflate.h"
+#include "codecs/inflate/inflate.h"
+#include "codecs/zstd/zstd.h"
 #include "endian/endian.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 
 #define BLOSC_HEADER_BYTES 16ULL
 #define BLOSC_START_BYTES 4ULL
@@ -31,6 +34,14 @@
 #define BLOSCLZ_LENGTH_MINIMUM 3ULL
 #define BLOSCLZ_EXTENSION_MORE 255u
 #define BLOSCLZ_FAR_BASE 8191ULL
+// zstd_wrap_compress of c-blosc: ZSTD_compress at the zstd level of each Blosc level from 1 to 9
+#define BLOSC_LEVELS 9u
+// The record's word of a zstd stream: the zstd level in its low byte, and the release of libzstd above it
+#define BLOSC_ZSTD_RELEASE_SHIFT 8u
+#define BLOSC_ZSTD_LEVEL_MASK 0xFFu
+// zlib_wrap_compress of c-blosc: compress2, which takes deflateInit at these settings (zlib 1.3.1, compress.c)
+#define BLOSC_ZLIB_MEMORY_LEVEL 8u
+#define BLOSC_ZLIB_WINDOW_BITS 15u
 
 typedef struct
 {
@@ -48,6 +59,9 @@ typedef struct
 
 static const EngineCodec blosc_engine_codecs[BLOSC_CODEC_COUNT] = {
     ENGINE_CODEC_BLOSCLZ, ENGINE_CODEC_LZ4, ENGINE_CODEC_SNAPPY, ENGINE_CODEC_ZLIB, ENGINE_CODEC_ZSTD};
+
+// zstd_wrap_compress of c-blosc 1.21: clevel * 2 - 1 below 9, and ZSTD_maxCLevel() at 9
+static const int blosc_zstd_levels[BLOSC_LEVELS] = {1, 3, 5, 7, 9, 11, 13, 15, 22};
 
 // The fields of a Blosc1 header, as the decode, the parse and the replay read them
 typedef struct
@@ -234,6 +248,11 @@ static int blosc_block(const BloscChunk *chunk, unsigned long long block)
     const unsigned int kind = blosc_shuffle_kind(chunk->flags, element_bytes, bytes);
     const int byte_shuffled = kind == 1u;
     const int bit_shuffled = kind == 2u;
+    // a shuffled block decodes into the scratch cell first, and a chunk with no such cell has no decode
+    if ((byte_shuffled || bit_shuffled) && (chunk->shuffled == EMBED_NULL))
+    {
+        return 0;
+    }
     unsigned char *const destination = chunk->out + offset;
     unsigned char *const target = (byte_shuffled || bit_shuffled) ? chunk->shuffled : destination;
     const unsigned long long stream_bytes = bytes / streams;
@@ -652,6 +671,59 @@ static long long blosclz_replay(const unsigned char *data, unsigned long long da
     }
 }
 
+// The zstd or zlib stream of the `plain_bytes` bytes at `plain` under the record's `word`, into `out`, `room` bytes
+// at most. Where `against` is not EMBED_NULL, the writer holds the stream to it, and `out` may be EMBED_NULL. The
+// answer is the stream's bytes, or a value below 0 where it differs or passes the room
+static long long blosc_stream_coded(EngineCodec codec, unsigned int word, const unsigned char *plain,
+                                    unsigned long long plain_bytes, unsigned char *out, unsigned long long room,
+                                    const unsigned char *against, unsigned long long against_bytes)
+{
+    if (codec == ENGINE_CODEC_ZSTD)
+    {
+        // Explicit cast takes the zstd level of the word's low byte, 22 at most
+        const ZstdLibzstdRecipe recipe = {(int)(word & BLOSC_ZSTD_LEVEL_MASK), 0u, word >> BLOSC_ZSTD_RELEASE_SHIFT,
+                                          0u};
+        const ZstdLibzstdRequest request = {plain, plain_bytes, out, room, against, against_bytes, recipe};
+        return zstd_libzstd_encode(&request);
+    }
+    const DeflateZlibRecipe recipe = {word, BLOSC_ZLIB_MEMORY_LEVEL, BLOSC_ZLIB_WINDOW_BITS, DEFLATE_ZLIB_DEFAULT};
+    const DeflateZlibRequest request = {plain, plain_bytes, out, room, against, against_bytes, recipe};
+    return deflate_zlib_encode(&request);
+}
+
+// The record's word of the zstd or zlib stream of `packed` bytes at `stream`, whose `plain_bytes` bytes lie at
+// `plain`. The search first tries `*found`, the word of the stream before, then each level of Blosc. A zstd stream
+// tries each release of libzstd at each level. The answer is the word, which `*found` then holds, or 0 where none
+// writes the stream again
+static unsigned int blosc_stream_word(EngineCodec codec, const unsigned char *plain, unsigned long long plain_bytes,
+                                      const unsigned char *stream, unsigned long long packed, unsigned int *found)
+{
+    if ((*found != 0u) &&
+        (blosc_stream_coded(codec, *found, plain, plain_bytes, EMBED_NULL, 0ULL, stream, packed) == (long long)packed))
+    {
+        return *found;
+    }
+    const unsigned int releases = (codec == ENGINE_CODEC_ZSTD) ? ZSTD_LIBZSTD_RELEASES : 1u;
+    for (unsigned int level = 0u; level < BLOSC_LEVELS; level += 1u)
+    {
+        for (unsigned int release = 0u; release < releases; release += 1u)
+        {
+            // Explicit cast takes a zstd level from 1 to 22
+            const unsigned int word =
+                (codec == ENGINE_CODEC_ZSTD)
+                    ? ((unsigned int)blosc_zstd_levels[level] | (release << BLOSC_ZSTD_RELEASE_SHIFT))
+                    : (level + 1u);
+            if ((word != *found) && (blosc_stream_coded(codec, word, plain, plain_bytes, EMBED_NULL, 0ULL, stream,
+                                                        packed) == (long long)packed))
+            {
+                *found = word;
+                return word;
+            }
+        }
+    }
+    return 0u;
+}
+
 // The record's bytes `count` from `from` put at `*at`, or counted alone where the record is EMBED_NULL. 1, or 0 for no
 // room
 static int blosc_recorded(const BloscParseRequest *request, unsigned long long *at, const unsigned char *from,
@@ -678,9 +750,10 @@ long long blosc_parse(const BloscParseRequest *request)
         return ENGINE_BYTES_ERROR;
     }
     const int copied = ((head.flags & BLOSC_FLAG_COPIED) != 0u) || (head.total_bytes == 0ULL);
-    // a stream of another codec has a parse of its own, which the record does not hold yet
+    // a snappy stream has a parse of its own, which the record does not hold yet
     const EngineCodec codec = blosc_engine_codecs[(head.codec < BLOSC_CODEC_COUNT) ? head.codec : 0u];
-    if (!copied && (codec != ENGINE_CODEC_LZ4) && (codec != ENGINE_CODEC_BLOSCLZ))
+    const int leveled = (codec == ENGINE_CODEC_ZSTD) || (codec == ENGINE_CODEC_ZLIB);
+    if (!copied && (codec != ENGINE_CODEC_LZ4) && (codec != ENGINE_CODEC_BLOSCLZ) && !leveled)
     {
         return ENGINE_BYTES_ERROR;
     }
@@ -691,14 +764,18 @@ long long blosc_parse(const BloscParseRequest *request)
     const int tried = !copied && (codec == ENGINE_CODEC_LZ4) && (request->acceleration != 0u);
     // the plain block and its code again end with this call: cells of the temporary tier
     unsigned char *const plain =
-        tried ? (unsigned char *)platform_cell_taken((embed_word)head.block_bytes + 1u, platform_place_g_program_owner,
-                                                     PLATFORM_TIER_TEMPORARY)
-              : EMBED_NULL;
+        (tried || (!copied && leveled))
+            ? (unsigned char *)platform_cell_taken((embed_word)head.block_bytes + 1u, platform_place_g_program_owner,
+                                                   PLATFORM_TIER_TEMPORARY)
+            : EMBED_NULL;
+    // the word of the zstd or zlib stream before, which the next stream tries first
+    unsigned int found = 0u;
     unsigned char *const again =
         tried ? (unsigned char *)platform_cell_taken((embed_word)head.block_bytes + 1u, platform_place_g_program_owner,
                                                      PLATFORM_TIER_TEMPORARY)
               : EMBED_NULL;
-    ok = ok && (!tried || ((plain != EMBED_NULL) && (again != EMBED_NULL)));
+    ok = ok && (!tried || ((plain != EMBED_NULL) && (again != EMBED_NULL))) &&
+         (copied || !leveled || (plain != EMBED_NULL));
     unsigned long long covered = 0ULL;
     for (unsigned long long block = 0ULL; ok && (block < head.block_count); block += 1ULL)
     {
@@ -719,7 +796,22 @@ long long blosc_parse(const BloscParseRequest *request)
             ok = ok && blosc_recorded(request, &at, chunk + place, BLOSC_START_BYTES) &&
                  (packed <= (head.chunk_bytes - place - BLOSC_START_BYTES));
             place += BLOSC_START_BYTES;
-            if (ok && (packed != stream_bytes))
+            if (ok && leveled && (packed != stream_bytes))
+            {
+                // the stream's plain bytes, then the level and release that write it again from them
+                const EngineBytesRequest decode = {chunk + place, packed, plain, stream_bytes};
+                const long long decoded =
+                    (codec == ENGINE_CODEC_ZSTD) ? zstd_decode(&decode) : inflate_zlib_decode(&decode);
+                const unsigned int word =
+                    (decoded == (long long)stream_bytes)
+                        ? blosc_stream_word(codec, plain, stream_bytes, chunk + place, packed, &found)
+                        : 0u;
+                unsigned char bytes_of_word[4];
+                (void)EMBED_CALL(parva_extremitas.wr, EndianCfg, .dst = bytes_of_word, .val = word,
+                                 .width = MMGR_ENDIAN_32);
+                ok = (word != 0u) && blosc_recorded(request, &at, bytes_of_word, BLOSC_START_BYTES);
+            }
+            else if (ok && (packed != stream_bytes))
             {
                 int same = 0;
                 if (tried)
@@ -787,7 +879,8 @@ long long blosc_replay(const BloscReplayRequest *request)
     }
     unsigned long long at = head.streams_from;
     const EngineCodec codec = blosc_engine_codecs[head.codec];
-    ok = ((codec == ENGINE_CODEC_LZ4) || (codec == ENGINE_CODEC_BLOSCLZ)) && (request->record_bytes >= at);
+    const int leveled = (codec == ENGINE_CODEC_ZSTD) || (codec == ENGINE_CODEC_ZLIB);
+    ok = ((codec == ENGINE_CODEC_LZ4) || (codec == ENGINE_CODEC_BLOSCLZ) || leveled) && (request->record_bytes >= at);
     if (ok)
     {
         EMBED_CALL(memor.cpy, MemoriaCfg, .dst = out + BLOSC_HEADER_BYTES, .src = record + BLOSC_HEADER_BYTES,
@@ -837,6 +930,18 @@ long long blosc_replay(const BloscReplayRequest *request)
             if (ok && (packed == stream_bytes))
             {
                 EMBED_CALL(memor.cpy, MemoriaCfg, .dst = out + place, .src = data, .bytes = (embed_word)stream_bytes);
+            }
+            else if (ok && leveled)
+            {
+                ok = (request->record_bytes - at) >= BLOSC_START_BYTES;
+                // Explicit cast takes the record's word of 32 bits
+                const unsigned int word = ok ? (unsigned int)EMBED_CALL(parva_extremitas.rd, EndianCfg,
+                                                                        .src = record + at, .width = MMGR_ENDIAN_32)
+                                             : 0u;
+                at += ok ? BLOSC_START_BYTES : 0ULL;
+                ok = ok && (word != 0u) &&
+                     (blosc_stream_coded(codec, word, data, stream_bytes, out + place, packed, EMBED_NULL, 0ULL) ==
+                      (long long)packed);
             }
             else if (ok)
             {

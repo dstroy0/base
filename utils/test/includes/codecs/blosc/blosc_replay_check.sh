@@ -2,7 +2,8 @@
 # base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 # Builds blosc_replay_check and holds blosc_parse and blosc_replay to the chunks of c-blosc 1.17 to 1.21
-# (blosc_replay_check.c).
+# (blosc_replay_check.c). The chunks take lz4 and lz4hc, and zstd and zlib where libblosc carries a release that the
+# writers follow.
 #
 #     utils/test/includes/codecs/blosc/blosc_replay_check.sh <libblosc.so>
 #
@@ -25,6 +26,9 @@ source "$TOP/utils/tools/toolchain_where.sh"
 source "$TOP/includes/build_sources.sh"
 cc -std=c11 "${FILE_DEFS_LTO_CC[@]}" "${PLATFORM_LINUX_WORDS[@]+"${PLATFORM_LINUX_WORDS[@]}"}" -O2 -Wall -Wextra \
     "${EXACT_TYPES_FLAGS[@]}" -o "$OUT/blosc_replay_check" "$HERE/blosc_replay_check.c" \
-    "$TOP/includes/codecs/blosc/blosc.c" "$TOP/includes/codecs/lz4/lz4.c" "${EXACT_TYPES_PLATFORM_PROGRAM[@]}" ||
+    "$TOP/includes/codecs/blosc/blosc.c" "$TOP/includes/codecs/lz4/lz4.c" \
+    "$TOP"/includes/codecs/zstd/zstd_*.c "$TOP"/deps/export/includes/codecs/zstd/zstd_*.c \
+    "$TOP/deps/export/includes/codecs/deflate/deflate_zlib.c" "$TOP/deps/export/includes/codecs/inflate"/inflate_*.c \
+    "$TOP/deps/export/includes/codecs/zip/zip_crc.c" "${EXACT_TYPES_PLATFORM_PROGRAM[@]}" ||
     { echo "  build failed: blosc_replay_check did not compile"; exit 2; }
 "$OUT/blosc_replay_check" "$OUT/vectors"

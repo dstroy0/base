@@ -5,13 +5,15 @@
 //     blosc_replay_check <folder>
 //
 // Each chunk of <folder>/chunks.bin must decode to its input. Its parse, with the input, must write it again byte for
-// byte. The parse of an lz4 chunk must be the size the vectors give, which holds no stream's sequences. A record cut
-// short, data with every byte inverted, and a chunk with a byte past its blocks must each fail.
+// byte. The parse of an lz4, zstd or zlib chunk must be the size the vectors give, which holds no stream's sequences.
+// A record cut short, data with every byte inverted, and a chunk with a byte past its blocks must each fail.
 #include "codecs/blosc/blosc.h"
+#include "codecs/inflate/inflate.h"
 #include "codecs/lz4/lz4.h"
-#include "platform/platform.h"
+#include "codecs/zstd/zstd.h"
 #include "endian/endian.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 
 unsigned long long program_pool_bytes(int count, char **words)
 {
@@ -79,6 +81,9 @@ static void check_chunk(unsigned long long number, unsigned long long index, uns
 {
     EngineBytesDecode decode_table[ENGINE_CODECS] = {0};
     decode_table[ENGINE_CODEC_LZ4] = lz4_block_decode;
+    decode_table[ENGINE_CODEC_ZSTD] = zstd_decode;
+    decode_table[ENGINE_CODEC_ZLIB] = inflate_zlib_decode;
+    decode_table[ENGINE_CODEC_BLOSCLZ] = blosclz_decode;
     const unsigned char *const data = s_check.inputs[index];
     const unsigned long long data_bytes = s_check.input_bytes[index];
     const BloscDecodeRequest decode = {{chunk, chunk_bytes, s_check.plain, EMBED_SIZEOF(s_check.plain)}, decode_table};
@@ -88,7 +93,7 @@ static void check_chunk(unsigned long long number, unsigned long long index, uns
     const long long recorded = blosc_parse(&parse);
     const BloscParseRequest sized = {chunk, chunk_bytes, acceleration, EMBED_NULL, 0ULL};
     check_line("the parse sizes its record", number, (recorded >= 16LL) && (blosc_parse(&sized) == recorded));
-    check_line("an lz4 chunk's parse holds no stream's sequences", number,
+    check_line("the parse holds no stream's sequences", number,
                (expected == 0ULL) || (recorded == (long long)expected));
     if (recorded < 16LL)
     {

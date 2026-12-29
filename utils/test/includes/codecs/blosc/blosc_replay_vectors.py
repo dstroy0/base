@@ -8,11 +8,12 @@
 # The script writes each input to <folder>/in_<n> and every chunk to <folder>/chunks.bin. A record there holds the
 # input's index and the acceleration that the parse tries in 4 bytes each. The chunk's bytes and the parse's bytes
 # follow in 8 each, then the chunk. Every number is least byte first. c-blosc gives LZ4 an acceleration of 10 less the
-# chunk's level. The record gives that, or 0 for lz4hc, whose streams keep their sequences.
+# chunk's level. The record gives that, or 0 for lz4hc, whose streams keep their sequences, and for zstd and zlib.
 #
-# LZ4's fast compressor writes each stream of an lz4 chunk again, and so the parse holds no stream's sequences. Its
-# bytes are then the header and starts, 4 for each stream's size and 4 more for each coded stream's acceleration. The
-# script counts them by c-blosc's own walk of the chunk (blosc_d), and gives 0 for an lz4hc chunk.
+# LZ4's fast compressor writes each stream of an lz4 chunk again, and so the parse holds no stream's sequences. A zstd
+# or zlib stream comes back from its level. The parse's bytes are then the header and starts, and 4 for each stream's
+# size. Each coded stream takes 4 more, for its acceleration or its level. The script counts them by c-blosc's own walk
+# of the chunk (blosc_d), and gives 0 for an lz4hc chunk.
 #
 # The chunks come from the libblosc at <libblosc.so>, outside this tree. A release of c-blosc 1 from 1.17 to 1.21 codes
 # LZ4 at that acceleration, and so the script refuses another.
@@ -32,6 +33,27 @@ if (major, minor) < (1, 17) or (major, minor) > (1, 21):
     sys.exit(3)
 blosc.blosc_compress_ctx.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_char_p,
                                      ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int]
+blosc.blosc_get_complib_info.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_char_p),
+                                         ctypes.POINTER(ctypes.c_char_p)]
+
+
+def complib_version(name):
+    # the version of the library that libblosc carries for a codec, or "" where it has none
+    library = ctypes.c_char_p()
+    release = ctypes.c_char_p()
+    if blosc.blosc_get_complib_info(name, ctypes.byref(library), ctypes.byref(release)) < 0 or not release.value:
+        return ""
+    return release.value.decode()
+
+
+# c-blosc 1.17 to 1.21 codes a zstd stream with ZSTD_compress at levels 1, 3, 5, 7, 9, 11, 13, 15 and 22, and a zlib
+# stream with compress2 at its own level. The writer follows libzstd 1.5.2 to 1.5.7 and zlib 1.3.1, and so the script
+# writes chunks of each codec only where libblosc carries one of them
+codecs = [b"lz4", b"lz4hc", b"blosclz"]
+if complib_version(b"zstd") in ("1.5.2", "1.5.4", "1.5.5", "1.5.6", "1.5.7"):
+    codecs.append(b"zstd")
+if complib_version(b"zlib") == "1.3.1":
+    codecs.append(b"zlib")
 
 os.makedirs(folder, exist_ok=True)
 rng = random.Random(2010)
@@ -81,13 +103,13 @@ inputs = [
 ]
 widths = [1, 2, 4, 8, 16, 3, 2, 2, 2, 2]
 
-# each level, each shuffle and both LZ4 codecs. Blosc's own block size, and one of 4 KiB that leaves a short last
-# block. One thread and four, whose blocks may land out of order
+# each level, each shuffle and each codec. Blosc's own block size, and one of 4 KiB that leaves a short last block. One
+# thread and four, whose blocks may land out of order
 recipes = []
 for index in range(len(inputs)):
     for level in (1, 5, 9):
         for shuffle in (0, 1, 2):
-            for codec in (b"lz4", b"lz4hc"):
+            for codec in codecs:
                 for block in (0, 4096):
                     for threads in (1, 4):
                         recipes.append((index, level, shuffle, codec, block, threads))
@@ -107,6 +129,7 @@ with open(os.path.join(folder, "chunks.bin"), "wb") as chunks:
             sys.exit(3)
         acceleration = (10 - level) if codec == b"lz4" else 0
         chunk = out.raw[:written]
-        parsed = parse_bytes(chunk) if codec == b"lz4" else 0
+        parsed = 0 if codec in (b"lz4hc", b"blosclz") else parse_bytes(chunk)
         chunks.write(struct.pack("<IIQQ", index, acceleration, written, parsed) + chunk)
-print("  %d inputs, %d chunks from libblosc %s" % (len(inputs), len(recipes), version))
+print("  %d inputs, %d chunks from libblosc %s, codecs %s" % (len(inputs), len(recipes), version,
+                                                             " ".join(codec.decode() for codec in codecs)))
