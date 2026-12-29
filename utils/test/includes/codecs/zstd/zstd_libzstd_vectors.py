@@ -24,21 +24,10 @@ import sys
 
 folder, source, text_path = sys.argv[1], sys.argv[2], sys.argv[3]
 
-# The strategy of each level of clevels.h, from the base row for the levels below 0 to level 22, in four tables. The
-# tables take inputs past 256 KiB, to 256 KiB, to 128 KiB and to 16 KiB. 1 is fast, 2 double-fast, 3 greedy, 4 lazy,
-# 5 lazy2, and 6 to 9 the searches by a binary tree
-STRATEGIES = ((1, 1, 1, 2, 2, 3, 4, 4, 5, 5, 5, 5, 5, 6, 6, 6, 7, 7, 8, 9, 9, 9, 9),
-              (1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 7, 7, 7, 8, 8, 9, 9, 9, 9, 9),
-              (1, 1, 1, 2, 2, 3, 4, 5, 5, 5, 5, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 9),
-              (1, 1, 1, 2, 3, 4, 5, 5, 5, 6, 6, 7, 7, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9))
-# The window bits of each level in the table of the largest inputs, which a stream of unknown size takes
+# The window bits of each level of clevels.h in the table of the largest inputs, which a stream of unknown size takes,
+# from the base row for the levels below 0 to level 22
 WINDOW_LOGS = (19, 19, 20, 21, 21, 21, 21, 21, 21, 22, 22, 22, 22, 22, 22, 22, 22, 23, 23, 23, 25, 26, 27)
-# The window bits of every level in each of the three tables of smaller inputs
-TABLE_WINDOWS = (None, 18, 17, 14)
 LEVEL_DEFAULT = 3
-BTOPT = 7
-# the least window bits at which libzstd adds long distance matches to the optimal parse, which the writer refuses
-LDM_WINDOW = 27
 BLOCK = 128 * 1024
 
 
@@ -46,29 +35,10 @@ def row_of(level):
     return LEVEL_DEFAULT if level == 0 else max(level, 0)
 
 
-def table_of(size):
-    # ZSTD_getCParams_internal: the table by the input's size, and the row by the level
-    return (size <= 256 * 1024) + (size <= 128 * 1024) + (size <= 16 * 1024)
-
-
-def window_of(level, size):
-    # ZSTD_adjustCParams_internal: the window no larger than the input needs, and 2 to the power 10 at least
-    table = table_of(size)
-    window = WINDOW_LOGS[row_of(level)] if table == 0 else TABLE_WINDOWS[table]
-    source = 6 if size < 64 else (size - 1).bit_length()
-    return max(min(window, source), 10)
-
-
-def sized_written(level, size):
-    return STRATEGIES[table_of(size)][row_of(level)] < BTOPT or window_of(level, size) < LDM_WINDOW
-
-
 def unsized_written(level, size):
     # A stream of unknown size takes the table of the largest inputs. Past its window and one block, its buffer starts
     # again from its first byte, and the writer refuses that input
-    strategy = STRATEGIES[0][row_of(level)]
-    window = WINDOW_LOGS[row_of(level)]
-    return size <= (1 << window) + BLOCK and (strategy < BTOPT or window < LDM_WINDOW)
+    return size <= (1 << WINDOW_LOGS[row_of(level)]) + BLOCK
 
 
 if source == "compression.zstd":
@@ -226,11 +196,9 @@ with open(os.path.join(folder, "frames.bin"), "wb") as frames:
         with open(os.path.join(folder, "in_%d" % index), "wb") as f:
             f.write(data)
         for level in levels:
-            written = sized_written(level, len(data))
             for checksum in (0, 1):
-                frame = frame_of(data, level, checksum) if written else b""
-                frames.write(struct.pack("<IiBBBBQ", index, level, checksum, 1 if written else 0, release, 0,
-                                         len(frame)))
+                frame = frame_of(data, level, checksum)
+                frames.write(struct.pack("<IiBBBBQ", index, level, checksum, 1, release, 0, len(frame)))
                 frames.write(frame)
                 count += 1
                 # An empty input gives a stream no call before its end, which then knows the size: no such frame

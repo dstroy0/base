@@ -42,10 +42,12 @@
 // and so does a parquet writer. Each chunk of libtiff goes to a stream that never knows its size. That frame names no
 // size, takes the row of the largest inputs, and codes each block of 128 KiB as it fills.
 //
-// The writer refuses three paths of libzstd, and their requests are errors. A stream of unknown size past its window
-// and one block starts its buffer again. The first parse of btultra2 near the largest input moves the indexes on. Long
-// distance matches join the optimal parse where the window takes 2 to the power 27. That is level 22 on a stream of
-// unknown size, or on an input past 64 MiB
+// Long distance matches join the optimal parse where the window takes 2 to the power 27. That is level 22 on a stream
+// of unknown size, or on an input past 64 MiB. A search of its own finds them in each block, and the parse weighs each
+// of them with the matches of its tree.
+//
+// The writer refuses two paths of libzstd, and their requests are errors. A stream of unknown size past its window
+// and one block starts its buffer again. The first parse of btultra2 near the largest input moves the indexes on
 #include "platform/platform.h"
 #include "memoria_operor/memoria_operor.h"
 #include "codecs/zstd/zstd_internal.h"
@@ -86,6 +88,19 @@
 #define ZSTD_LIBZSTD_SPLIT_WINDOW 17u
 // the least window bits at which libzstd adds long distance matches to the optimal parse
 #define ZSTD_LIBZSTD_LDM_WINDOW 27u
+// The long distance search (zstd_ldm.c). Its key is its least match, 64 bytes. From btultra, 1.5.7 halves it. A gear
+// hash of the bytes cuts the input about once in 2 to the power of the rate. The search takes 64 cuts at a time
+// (LDM_BATCH_SIZE). A bucket of its table holds 2 to the power of the bucket bits of entries. 1.5.7 takes its rate and
+// its bucket bits from the strategy
+#define ZSTD_LIBZSTD_LDM_LEAST 64u
+#define ZSTD_LIBZSTD_LDM_BATCH 64u
+#define ZSTD_LIBZSTD_LDM_RATE 7u
+#define ZSTD_LIBZSTD_LDM_BUCKET 3u
+#define ZSTD_LIBZSTD_LDM_BUCKET_157 4u
+#define ZSTD_LIBZSTD_LDM_BUCKET_MAX 8u
+#define ZSTD_LIBZSTD_HASH_LOG_MAX 30u
+// the place of the parse's long match where it has none (UINT_MAX)
+#define ZSTD_LIBZSTD_LDM_NONE 0xFFFFFFFFu
 #define ZSTD_LIBZSTD_SPLIT_SEQUENCES 300ULL
 #define ZSTD_LIBZSTD_SPLITS_MAX 196u
 #define ZSTD_LIBZSTD_SPLIT_DEPTH 8u
@@ -246,6 +261,21 @@ typedef struct
     unsigned int length;
 } ZstdLibzstdFound;
 
+// An entry of the table of the long distance search (ldmEntry_t): the index of a key, and the high 32 bits of its hash
+typedef struct
+{
+    unsigned int offset;
+    unsigned int checksum;
+} ZstdLibzstdLdmEntry;
+
+// A match of the long distance search (rawSeq): the literals before it, its bytes and its offset
+typedef struct
+{
+    unsigned int literal_length;
+    unsigned int match_length;
+    unsigned int offset;
+} ZstdLibzstdLdmMatch;
+
 // The state of one frame. It holds the parameters, the input, the two hash tables and the window. It also holds the
 // sequences of the block, the two block states, and the output with the frame to match. `savings` is the input's
 // bytes less the coded bytes of the blocks so far, which the 1.5.7 split weighs. `unsized` is 1 for a stream that
@@ -256,7 +286,14 @@ typedef struct
 // `lazy_skipping` is 1 while the search puts only the places it searches.
 //
 // The optimal parse keeps its counts in `prices`, and a table of its places and one of its matches. Where its least
-// match is 3, `hash_small` is its hash of 3 bytes, of `hash3_log` bits
+// match is 3, `hash_small` is its hash of 3 bytes, of `hash3_log` bits.
+//
+// `ldm` is 1 where the long distance search gives the parse more matches (ldmState_t, ldmParams_t). Its key holds
+// `ldm_least` bytes, and its hash cuts where the bits of `ldm_stop` are 0. Its table holds 2 to the power
+// `ldm_hash_log` entries, in buckets of 2 to the power `ldm_bucket_log`. `ldm_buckets` holds the next entry of each
+// bucket. `ldm_low` is the least index it reaches. `ldm_matches` holds the `ldm_count` long matches of the block,
+// `ldm_room` at most. The parse reads them from match `ldm_at`, `ldm_into` bytes on (ZSTD_optLdm_t). The match it
+// tries runs from place `ldm_start` up to `ldm_end` of the block, at offset `ldm_offset`
 typedef struct
 {
     const unsigned char *in;
@@ -283,6 +320,22 @@ typedef struct
     unsigned int lazy_skipping;
     unsigned int dict_limit;
     unsigned int hash3_log;
+    unsigned int ldm;
+    unsigned int ldm_least;
+    unsigned int ldm_hash_log;
+    unsigned int ldm_bucket_log;
+    unsigned long long ldm_stop;
+    unsigned int ldm_low;
+    ZstdLibzstdLdmEntry *ldm_table;
+    unsigned char *ldm_buckets;
+    ZstdLibzstdLdmMatch *ldm_matches;
+    unsigned int ldm_count;
+    unsigned int ldm_room;
+    unsigned int ldm_at;
+    unsigned int ldm_into;
+    unsigned int ldm_start;
+    unsigned int ldm_end;
+    unsigned int ldm_offset;
     ZstdLibzstdPrices prices;
     ZstdLibzstdStretch *stretches;
     ZstdLibzstdFound *found;
@@ -1875,6 +1928,310 @@ static unsigned int zstd_libzstd_matches_found(ZstdLibzstdFrame *f, unsigned int
     return zstd_libzstd_matches_sorted(f, next3, ip, end, rep, ll0, least);
 }
 
+// ZSTD_ldm_gearTab: the value that the gear hash of the long distance search adds for each byte
+static const unsigned long long zstd_libzstd_gear[256] = {
+    0xf5b8f72c5f77775cULL, 0x84935f266b7ac412ULL, 0xb647ada9ca730cccULL, 0xb065bb4b114fb1deULL, 0x34584e7e8c3a9fd0ULL,
+    0x4e97e17c6ae26b05ULL, 0x3a03d743bc99a604ULL, 0xcecd042422c4044fULL, 0x76de76c58524259eULL, 0x9c8528f65badeacaULL,
+    0x86563706e2097529ULL, 0x2902475fa375d889ULL, 0xafb32a9739a5ebe6ULL, 0xce2714da3883e639ULL, 0x21eaf821722e69eULL,
+    0x37b628620b628ULL,    0x49a8d455d88caf5ULL,  0x8556d711e6958140ULL, 0x4f7ae74fc605c1fULL,  0x829f0c3468bd3a20ULL,
+    0x4ffdc885c625179eULL, 0x8473de048a3daf1bULL, 0x51008822b05646b2ULL, 0x69d75d12b2d1cc5fULL, 0x8c9d4a19159154bcULL,
+    0xc3cc10f4abbd4003ULL, 0xd06ddc1cecb97391ULL, 0xbe48e6e7ed80302eULL, 0x3481db31cee03547ULL, 0xacc3f67cdaa1d210ULL,
+    0x65cb771d8c7f96ccULL, 0x8eb27177055723ddULL, 0xc789950d44cd94beULL, 0x934feadc3700b12bULL, 0x5e485f11edbdf182ULL,
+    0x1e2e2a46fd64767aULL, 0x2969ca71d82efa7cULL, 0x9d46e9935ebbba2eULL, 0xe056b67e05e6822bULL, 0x94d73f55739d03a0ULL,
+    0xcd7010bdb69b5a03ULL, 0x455ef9fcd79b82f4ULL, 0x869cb54a8749c161ULL, 0x38d1a4fa6185d225ULL, 0xb475166f94bbe9bbULL,
+    0xa4143548720959f1ULL, 0x7aed4780ba6b26baULL, 0xd0ce264439e02312ULL, 0x84366d746078d508ULL, 0xa8ce973c72ed17beULL,
+    0x21c323a29a430b01ULL, 0x9962d617e3af80eeULL, 0xab0ce91d9c8cf75bULL, 0x530e8ee6d19a4dbcULL, 0x2ef68c0cf53f5d72ULL,
+    0xc03a681640a85506ULL, 0x496e4e9f9c310967ULL, 0x78580472b59b14a0ULL, 0x273824c23b388577ULL, 0x66bf923ad45cb553ULL,
+    0x47ae1a5a2492ba86ULL, 0x35e304569e229659ULL, 0x4765182a46870b6fULL, 0x6cbab625e9099412ULL, 0xddac9a2e598522c1ULL,
+    0x7172086e666624f2ULL, 0xdf5003ca503b7837ULL, 0x88c0c1db78563d09ULL, 0x58d51865acfc289dULL, 0x177671aec65224f1ULL,
+    0xfb79d8a241e967d7ULL, 0x2be1e101cad9a49aULL, 0x6625682f6e29186bULL, 0x399553457ac06e50ULL, 0x35dffb4c23abb74ULL,
+    0x429db2591f54aadeULL, 0xc52802a8037d1009ULL, 0x6acb27381f0b25f3ULL, 0xf45e2551ee4f823bULL, 0x8b0ea2d99580c2f7ULL,
+    0x3bed519cbcb4e1e1ULL, 0xff452823dbb010aULL,  0x9d42ed614f3dd267ULL, 0x5b9313c06257c57bULL, 0xa114b8008b5e1442ULL,
+    0xc1fe311c11c13d4bULL, 0x66e8763ea34c5568ULL, 0x8b982af1c262f05dULL, 0xee8876faaa75fbb7ULL, 0x8a62a4d0d172bb2aULL,
+    0xc13d94a3b7449a97ULL, 0x6dbbba9dc15d037cULL, 0xc786101f1d92e0f1ULL, 0xd78681a907a0b79bULL, 0xf61aaf2962c9abb9ULL,
+    0x2cfd16fcd3cb7ad9ULL, 0x868c5b6744624d21ULL, 0x25e650899c74ddd7ULL, 0xba042af4a7c37463ULL, 0x4eb1a539465a3ecaULL,
+    0xbe09dbf03b05d5caULL, 0x774e5a362b5472baULL, 0x47a1221229d183cdULL, 0x504b0ca18ef5a2dfULL, 0xdffbdfbde2456eb9ULL,
+    0x46cd2b2fbee34634ULL, 0xf2aef8fe819d98c3ULL, 0x357f5276d4599d61ULL, 0x24a5483879c453e3ULL, 0x88026889192b4b9ULL,
+    0x28da96671782dbecULL, 0x4ef37c40588e9aaaULL, 0x8837b90651bc9fb3ULL, 0xc164f741d3f0e5d6ULL, 0xbc135a0a704b70baULL,
+    0x69cd868f7622adaULL,  0xbc37ba89e0b9c0abULL, 0x47c14a01323552f6ULL, 0x4f00794bacee98bbULL, 0x7107de7d637a69d5ULL,
+    0x88af793bb6f2255eULL, 0xf3c6466b8799b598ULL, 0xc288c616aa7f3b59ULL, 0x81ca63cf42fca3fdULL, 0x88d85ace36a2674bULL,
+    0xd056bd3792389e7ULL,  0xe55c396c4e9dd32dULL, 0xbefb504571e6c0a6ULL, 0x96ab32115e91e8ccULL, 0xbf8acb18de8f38d1ULL,
+    0x66dae58801672606ULL, 0x833b6017872317fbULL, 0xb87c16f2d1c92864ULL, 0xdb766a74e58b669cULL, 0x89659f85c61417beULL,
+    0xc8daad856011ea0cULL, 0x76a4b565b6fe7eaeULL, 0xa469d085f6237312ULL, 0xaaf0365683a3e96cULL, 0x4dbb746f8424f7b8ULL,
+    0x638755af4e4acc1ULL,  0x3d7807f5bde64486ULL, 0x17be6d8f5bbb7639ULL, 0x903f0cd44dc35dcULL,  0x67b672eafdf1196cULL,
+    0xa676ff93ed4c82f1ULL, 0x521d1004c5053d9dULL, 0x37ba9ad09ccc9202ULL, 0x84e54d297aacfb51ULL, 0xa0b4b776a143445ULL,
+    0x820d471e20b348eULL,  0x1874383cb83d46dcULL, 0x97edeec7a1efe11cULL, 0xb330e50b1bdc42aaULL, 0x1dd91955ce70e032ULL,
+    0xa514cdb88f2939d5ULL, 0x2791233fd90db9d3ULL, 0x7b670a4cc50f7a9bULL, 0x77c07d2a05c6dfa5ULL, 0xe3778b6646d0a6faULL,
+    0xb39c8eda47b56749ULL, 0x933ed448addbef28ULL, 0xaf846af6ab7d0bf4ULL, 0xe5af208eb666e49ULL,  0x5e6622f73534cd6aULL,
+    0x297daeca42ef5b6eULL, 0x862daef3d35539a6ULL, 0xe68722498f8e1ea9ULL, 0x981c53093dc0d572ULL, 0xfa09b0bfbf86fbf5ULL,
+    0x30b1e96166219f15ULL, 0x70e7d466bdc4fb83ULL, 0x5a66736e35f2a8e9ULL, 0xcddb59d2b7c1baefULL, 0xd6c7d247d26d8996ULL,
+    0xea4e39eac8de1ba3ULL, 0x539c8bb19fa3aff2ULL, 0x9f90e4c5fd508d8ULL,  0xa34e5956fbaf3385ULL, 0x2e2f8e151d3ef375ULL,
+    0x173691e9b83faec1ULL, 0xb85a8d56bf016379ULL, 0x8382381267408ae3ULL, 0xb90f901bbdc0096dULL, 0x7c6ad32933bcec65ULL,
+    0x76bb5e2f2c8ad595ULL, 0x390f851a6cf46d28ULL, 0xc3e6064da1c2da72ULL, 0xc52a0c101cfa5389ULL, 0xd78eaf84a3fbc530ULL,
+    0x3781b9e2288b997eULL, 0x73c2f6dea83d05c4ULL, 0x4228e364c5b5ed7ULL,  0x9d7a3edf0da43911ULL, 0x8edcfeda24686756ULL,
+    0x5e7667a7b7a9b3a1ULL, 0x4c4f389fa143791dULL, 0xb08bc1023da7cddcULL, 0x7ab4be3ae529b1ccULL, 0x754e6132dbe74ff9ULL,
+    0x71635442a839df45ULL, 0x2f6fb1643fbe52deULL, 0x961e0a42cf7a8177ULL, 0xf3b45d83d89ef2eaULL, 0xee3de4cf4a6e3e9bULL,
+    0xcd6848542c3295e7ULL, 0xe4cee1664c78662fULL, 0x9947548b474c68c4ULL, 0x25d73777a5ed8b0bULL, 0xc915b1d636b7fcULL,
+    0x21c2ba75d9b0d2daULL, 0x5f6b5dcf608a64a1ULL, 0xdcf333255ff9570cULL, 0x633b922418ced4eeULL, 0xc136dde0b004b34aULL,
+    0x58cc83b05d4b2f5aULL, 0x5eb424dda28e42d2ULL, 0x62df47369739cd98ULL, 0xb4e0b42485e4ce17ULL, 0x16e1f0c1f9a8d1e7ULL,
+    0x8ec3916707560ebfULL, 0x62ba6e2df2cc9db3ULL, 0xcbf9f4ff77d83a16ULL, 0x78d9d7d07d2bbcc4ULL, 0xef554ce1e02c41f4ULL,
+    0x8d7581127eccf94dULL, 0xa9b53336cb3c8a05ULL, 0x38c42c0bf45c4f91ULL, 0x640893cdf4488863ULL, 0x80ec34bc575ea568ULL,
+    0x39f324f5b48eaa40ULL, 0xe9d9ed1f8eff527fULL, 0x9224fc058cc5a214ULL, 0xbaba00b04cfe7741ULL, 0x309a9f120fcf52afULL,
+    0xa558f3ec65626212ULL, 0x424bec8b7adabe2fULL, 0x41622513a6aea433ULL, 0xb88da2d5324ca798ULL, 0xd287733b245528a4ULL,
+    0x9a44697e6d68aec3ULL, 0x7b1093be2f49bb28ULL, 0x50bbec632e3d8aadULL, 0x6cd90723e1ea8283ULL, 0x897b9e7431b02bf3ULL,
+    0x219efdcb338a7047ULL, 0x3b0311f0a27c0656ULL, 0xdb17bf91c0db96e7ULL, 0x8cd4fd6b4e85a5b2ULL, 0xfab071054ba6409dULL,
+    0x40d6fe831fa9dfd9ULL, 0xaf358debad7d791eULL, 0xeb8d0e25a65e3e58ULL, 0xbbcbd3df14e08580ULL, 0xcf751f27ecdab2bULL,
+    0x2b4da14f2613d8f4ULL};
+
+// ZSTD_ldm_insertEntry: `entry` into the bucket of `hash`, at the next place of the bucket, which then moves on
+static void zstd_libzstd_ldm_put(ZstdLibzstdFrame *f, unsigned int hash, ZstdLibzstdLdmEntry entry)
+{
+    unsigned char *const next = &f->ldm_buckets[hash];
+    const unsigned int place = *next;
+    f->ldm_table[((unsigned long long)hash << f->ldm_bucket_log) + place] = entry;
+    *next = (unsigned char)((place + 1u) & ((1u << f->ldm_bucket_log) - 1u));
+}
+
+// ZSTD_ldm_countBackwardsMatch: the bytes that match back from `at` and `match`, not past `anchor` or `floor`
+static unsigned long long zstd_libzstd_ldm_back(const unsigned char *in, unsigned long long at,
+                                                unsigned long long anchor, unsigned long long match,
+                                                unsigned long long floor)
+{
+    unsigned long long length = 0ULL;
+    while ((at > anchor) && (match > floor) && (in[at - 1ULL] == in[match - 1ULL]))
+    {
+        at -= 1ULL;
+        match -= 1ULL;
+        length += 1ULL;
+    }
+    return length;
+}
+
+// ZSTD_ldm_generateSequences with no dictionary: the long matches of the block from `start` of `size` bytes, into
+// `ldm_matches`. A block of libzstd is one chunk of the search. The window first moves its floor up to the block's end
+// less the window (ZSTD_window_enforceMaxDist).
+//
+// ZSTD_ldm_gear_reset writes no hash back, and so the hash goes on from its seed. Each cut of the hash names a key, the
+// bytes before the cut. The search tries each entry of the key's bucket whose checksum is the key's. The longest match
+// forward and back wins, where its forward part holds a key at least. Each key then goes into the table. A match that
+// ends past the hashed bytes moves the hash to its end
+static void zstd_libzstd_ldm_found(ZstdLibzstdFrame *f, unsigned long long start, unsigned long long size)
+{
+    const unsigned char *const in = f->in;
+    const unsigned long long end = start + size;
+    const unsigned long long reach = 1ULL << f->window_log;
+    if ((end + ZSTD_LIBZSTD_START) > reach)
+    {
+        // Explicit cast takes an index below INPUT_MAX, which 32 bits hold
+        const unsigned int low = (unsigned int)(end + ZSTD_LIBZSTD_START - reach);
+        f->ldm_low = (low > f->ldm_low) ? low : f->ldm_low;
+    }
+    f->ldm_count = 0u;
+    const unsigned int least = f->ldm_least;
+    if (size < least)
+    {
+        return;
+    }
+    const unsigned long long floor = f->ldm_low - ZSTD_LIBZSTD_START;
+    const unsigned long long limit = end - ZSTD_LIBZSTD_HASH_READ;
+    const unsigned int entries = 1u << f->ldm_bucket_log;
+    const unsigned long long hash_mask = (1ULL << (f->ldm_hash_log - f->ldm_bucket_log)) - 1ULL;
+    unsigned long long rolling = 0xFFFFFFFFULL;
+    unsigned long long anchor = start;
+    unsigned long long ip = start + least;
+    while (ip < limit)
+    {
+        // ZSTD_ldm_gear_feed: the cuts in the bytes from `ip`, 64 at most. Each byte is a step of the hash
+        unsigned int cuts[ZSTD_LIBZSTD_LDM_BATCH];
+        unsigned int cut_count = 0u;
+        unsigned long long hashed = 0ULL;
+        while (((ip + hashed) < limit) && (cut_count < ZSTD_LIBZSTD_LDM_BATCH))
+        {
+            rolling = (rolling << 1u) + zstd_libzstd_gear[in[ip + hashed]];
+            hashed += 1ULL;
+            if ((rolling & f->ldm_stop) == 0ULL)
+            {
+                // Explicit cast takes a count of the bytes of one block at most, which 32 bits hold
+                cuts[cut_count] = (unsigned int)hashed;
+                cut_count += 1u;
+            }
+        }
+        for (unsigned int cut = 0u; cut < cut_count; cut += 1u)
+        {
+            const unsigned long long split = ip + cuts[cut] - least;
+            const unsigned long long checked = zstd_xxh64(&in[split], least);
+            // Explicit casts take the low bits of the hash under the table's mask, and its high 32 bits
+            const unsigned int hash = (unsigned int)(checked & hash_mask);
+            const ZstdLibzstdLdmEntry fresh = {(unsigned int)split + ZSTD_LIBZSTD_START,
+                                               (unsigned int)(checked >> 32u)};
+            if (split < anchor)
+            {
+                zstd_libzstd_ldm_put(f, hash, fresh);
+                continue;
+            }
+            const ZstdLibzstdLdmEntry *const bucket = &f->ldm_table[(unsigned long long)hash << f->ldm_bucket_log];
+            unsigned long long best = 0ULL;
+            unsigned long long best_forward = 0ULL;
+            unsigned long long best_back = 0ULL;
+            unsigned int best_offset = 0u;
+            for (unsigned int entry = 0u; entry < entries; entry += 1u)
+            {
+                if ((bucket[entry].checksum != fresh.checksum) || (bucket[entry].offset <= f->ldm_low))
+                {
+                    continue;
+                }
+                const unsigned long long match = bucket[entry].offset - ZSTD_LIBZSTD_START;
+                const unsigned long long forward = zstd_libzstd_count(in, split, match, end);
+                if (forward < least)
+                {
+                    continue;
+                }
+                const unsigned long long back = zstd_libzstd_ldm_back(in, split, anchor, match, floor);
+                if ((forward + back) > best)
+                {
+                    best = forward + back;
+                    best_forward = forward;
+                    best_back = back;
+                    best_offset = bucket[entry].offset;
+                }
+            }
+            // libzstd gives an error where its store is full. Each match holds a key of the block at least. The store
+            // holds the block's bytes over the key's bytes, and so it never fills
+            if ((best == 0ULL) || (f->ldm_count == f->ldm_room))
+            {
+                zstd_libzstd_ldm_put(f, hash, fresh);
+                continue;
+            }
+            ZstdLibzstdLdmMatch *const kept = &f->ldm_matches[f->ldm_count];
+            // Explicit casts take counts of one block at most, which 32 bits hold
+            kept->literal_length = (unsigned int)(split - best_back - anchor);
+            kept->match_length = (unsigned int)best;
+            kept->offset = fresh.offset - best_offset;
+            f->ldm_count += 1u;
+            zstd_libzstd_ldm_put(f, hash, fresh);
+            anchor = split + best_forward;
+            if (anchor > (ip + hashed))
+            {
+                ip = anchor - hashed;
+                break;
+            }
+        }
+        ip += hashed;
+    }
+}
+
+// ZSTD_optLdm_skipRawSeqStoreBytes: the parse's cursor over the long matches, `count` bytes on
+static void zstd_libzstd_ldm_skipped(ZstdLibzstdFrame *f, unsigned int count)
+{
+    unsigned int at = f->ldm_into + count;
+    while ((at != 0u) && (f->ldm_at < f->ldm_count))
+    {
+        const unsigned int whole = f->ldm_matches[f->ldm_at].literal_length + f->ldm_matches[f->ldm_at].match_length;
+        if (at < whole)
+        {
+            f->ldm_into = at;
+            break;
+        }
+        at -= whole;
+        f->ldm_at += 1u;
+    }
+    if ((at == 0u) || (f->ldm_at == f->ldm_count))
+    {
+        f->ldm_into = 0u;
+    }
+}
+
+// ZSTD_opt_getNextMatchAndUpdateSeqStore: the next long match from `current`, with `remaining` bytes of the block
+// left. A match that starts past the block gives none, and one that ends past it stops at the block's end
+static void zstd_libzstd_ldm_next(ZstdLibzstdFrame *f, unsigned int current, unsigned int remaining)
+{
+    if (f->ldm_at >= f->ldm_count)
+    {
+        f->ldm_start = ZSTD_LIBZSTD_LDM_NONE;
+        f->ldm_end = ZSTD_LIBZSTD_LDM_NONE;
+        return;
+    }
+    const ZstdLibzstdLdmMatch next = f->ldm_matches[f->ldm_at];
+    const unsigned int block_end = current + remaining;
+    const unsigned int literals = (f->ldm_into < next.literal_length) ? (next.literal_length - f->ldm_into) : 0u;
+    const unsigned int bytes =
+        (literals == 0u) ? (next.match_length - (f->ldm_into - next.literal_length)) : next.match_length;
+    if (literals >= remaining)
+    {
+        f->ldm_start = ZSTD_LIBZSTD_LDM_NONE;
+        f->ldm_end = ZSTD_LIBZSTD_LDM_NONE;
+        zstd_libzstd_ldm_skipped(f, remaining);
+        return;
+    }
+    f->ldm_start = current + literals;
+    f->ldm_end = f->ldm_start + bytes;
+    f->ldm_offset = next.offset;
+    if (f->ldm_end > block_end)
+    {
+        f->ldm_end = block_end;
+        zstd_libzstd_ldm_skipped(f, block_end - current);
+    }
+    else
+    {
+        zstd_libzstd_ldm_skipped(f, literals + bytes);
+    }
+}
+
+// The parse's cursor at the start of a block of `size` bytes (ZSTD_optLdm_t)
+static void zstd_libzstd_ldm_begun(ZstdLibzstdFrame *f, unsigned int size)
+{
+    f->ldm_at = 0u;
+    f->ldm_into = 0u;
+    f->ldm_start = 0u;
+    f->ldm_end = 0u;
+    f->ldm_offset = 0u;
+    zstd_libzstd_ldm_next(f, 0u, size);
+}
+
+// ZSTD_optLdm_processMatchCandidate, then ZSTD_optLdm_maybeAddMatch: the `count` matches of the parse at place
+// `current` of the block, and the long match there where it holds `least` bytes. It goes last where it is longer than
+// each match. Once the cursor passes the last long match, the parse takes none. The answer is the count of the matches
+static unsigned int zstd_libzstd_ldm_added(ZstdLibzstdFrame *f, unsigned int count, unsigned int current,
+                                           unsigned int remaining, unsigned int least)
+{
+    if (f->ldm_at >= f->ldm_count)
+    {
+        return count;
+    }
+    if (current >= f->ldm_end)
+    {
+        if (current > f->ldm_end)
+        {
+            zstd_libzstd_ldm_skipped(f, current - f->ldm_end);
+        }
+        zstd_libzstd_ldm_next(f, current, remaining);
+    }
+    if ((current < f->ldm_start) || (current >= f->ldm_end) || ((f->ldm_end - current) < least))
+    {
+        return count;
+    }
+    const unsigned int length = f->ldm_end - current;
+    if ((count == 0u) || ((length > f->found[count - 1u].length) && (count < ZSTD_LIBZSTD_OPT_NUM)))
+    {
+        f->found[count].length = length;
+        f->found[count].off_base = f->ldm_offset + ZSTD_REPEATS;
+        return count + 1u;
+    }
+    return count;
+}
+
+// The matches of the parse at `ip` in the block from `start`: those of its tree, then the long match there. 1.5.7 holds
+// the long match to the parse's least match, and each release before it to 3 bytes (MINMATCH)
+static unsigned int zstd_libzstd_matches_taken(ZstdLibzstdFrame *f, unsigned long long start, unsigned int *next3,
+                                               unsigned long long ip, unsigned long long end, const unsigned int *rep,
+                                               unsigned int ll0, unsigned int least)
+{
+    const unsigned int count = zstd_libzstd_matches_found(f, next3, ip, end, rep, ll0, least);
+    const unsigned int long_least = (f->release == ZSTD_LIBZSTD_RELEASE_157) ? least : 3u;
+    // Explicit casts take places of one block at most, which 32 bits hold
+    return zstd_libzstd_ldm_added(f, count, (unsigned int)(ip - start), (unsigned int)(end - ip), long_least);
+}
+
 // The prices of the first matches of a stretch of the parse at `ip`, from place 1 to the end of the longest. The
 // places before the least match take no match. The answer is the last place
 static unsigned int zstd_libzstd_optimal_first(ZstdLibzstdFrame *f, unsigned int count, unsigned int least)
@@ -2058,13 +2415,15 @@ static unsigned long long zstd_libzstd_optimal(ZstdLibzstdFrame *f, unsigned int
     ZstdLibzstdStretch last;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &last, .bytes = EMBED_SIZEOF(last), .val = 0);
     zstd_libzstd_prices_begun(f, start, size);
+    // Explicit cast takes the bytes of one block at most, which 32 bits hold
+    zstd_libzstd_ldm_begun(f, (unsigned int)size);
     // the last match starts 8 bytes before the end of the block at most
     while ((ip + 8ULL) < end)
     {
         // Explicit cast takes literals of one block at most, which 32 bits hold
         const unsigned int literal_length = (unsigned int)(ip - anchor);
         const unsigned int count =
-            zstd_libzstd_matches_found(f, &next3, ip, end, rep, (literal_length == 0u) ? 1u : 0u, least);
+            zstd_libzstd_matches_taken(f, start, &next3, ip, end, rep, (literal_length == 0u) ? 1u : 0u, least);
         if (count == 0u)
         {
             ip += 1ULL;
@@ -2107,7 +2466,7 @@ static unsigned long long zstd_libzstd_optimal(ZstdLibzstdFrame *f, unsigned int
             {
                 continue;
             }
-            const unsigned int more = zstd_libzstd_matches_found(f, &next3, inr, end, opt[cur].rep,
+            const unsigned int more = zstd_libzstd_matches_taken(f, start, &next3, inr, end, opt[cur].rep,
                                                                  (opt[cur].literal_length == 0u) ? 1u : 0u, least);
             if (more == 0u)
             {
@@ -2292,12 +2651,14 @@ static unsigned long long zstd_libzstd_sequences_parsed(ZstdLibzstdFrame *f, uns
     ZstdLibzstdStretch last;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &last, .bytes = EMBED_SIZEOF(last), .val = 0);
     zstd_libzstd_prices_begun(f, start, size);
+    // Explicit cast takes the bytes of one block at most, which 32 bits hold
+    zstd_libzstd_ldm_begun(f, (unsigned int)size);
     while ((ip + 8ULL) < end)
     {
         // Explicit cast takes literals of one block at most, which 32 bits hold
         const unsigned int literal_length = (unsigned int)(ip - anchor);
         const unsigned int count =
-            zstd_libzstd_matches_found(f, &next3, ip, end, rep, (literal_length == 0u) ? 1u : 0u, least);
+            zstd_libzstd_matches_taken(f, start, &next3, ip, end, rep, (literal_length == 0u) ? 1u : 0u, least);
         if (count == 0u)
         {
             ip += 1ULL;
@@ -2340,7 +2701,7 @@ static unsigned long long zstd_libzstd_sequences_parsed(ZstdLibzstdFrame *f, uns
                 continue;
             }
             const unsigned int literals = (opt[cur].match_length == 0u) ? opt[cur].literal_length : 0u;
-            const unsigned int more = zstd_libzstd_matches_found(f, &next3, inr, end, opt[cur].rep,
+            const unsigned int more = zstd_libzstd_matches_taken(f, start, &next3, inr, end, opt[cur].rep,
                                                                  (opt[cur].match_length != 0u) ? 1u : 0u, least);
             if (more == 0u)
             {
@@ -2571,6 +2932,11 @@ static void zstd_libzstd_block_parsed(ZstdLibzstdFrame *f, unsigned long long st
     for (unsigned int at = 0u; at < ZSTD_REPEATS; at += 1u)
     {
         f->next->rep[at] = f->previous->rep[at];
+    }
+    // the long matches of the block, which each parse of the block then weighs
+    if (f->ldm != 0u)
+    {
+        zstd_libzstd_ldm_found(f, start, size);
     }
     unsigned long long last = 0ULL;
     if (f->strategy == ZSTD_LIBZSTD_FAST)
@@ -2947,6 +3313,43 @@ static int zstd_libzstd_blocks(ZstdLibzstdFrame *f)
     return whole;
 }
 
+// ZSTD_resolveEnableLdm, then ZSTD_ldm_adjustParameters: the long distance search from btopt up, where the window
+// takes 2 to the power 27. Up to 1.5.6, the table takes the window's bits less 7, the rate takes the rest, and a
+// bucket holds 8 entries. 1.5.7 takes the rate from the strategy, the table from the window less the rate, and the
+// bucket bits from the strategy, 4 to 8. It halves the key from btultra up.
+//
+// The gear hash cuts where the bits of its mask are 0. The mask holds the rate's bits at the top of the key's bits,
+// 64 at most (ZSTD_ldm_gear_init)
+static void zstd_libzstd_ldm_parameters(ZstdLibzstdFrame *f)
+{
+    f->ldm = ((f->strategy >= ZSTD_LIBZSTD_BTOPT) && (f->window_log >= ZSTD_LIBZSTD_LDM_WINDOW)) ? 1u : 0u;
+    unsigned int rate = 0u;
+    unsigned int hash_log = 0u;
+    unsigned int bucket_log = ZSTD_LIBZSTD_LDM_BUCKET;
+    f->ldm_least = ZSTD_LIBZSTD_LDM_LEAST;
+    if (f->release == ZSTD_LIBZSTD_RELEASE_157)
+    {
+        rate = ZSTD_LIBZSTD_LDM_RATE - (f->strategy / 3u);
+        hash_log = f->window_log - rate;
+        hash_log = (hash_log < ZSTD_LIBZSTD_HASH_LOG_MIN) ? ZSTD_LIBZSTD_HASH_LOG_MIN : hash_log;
+        hash_log = (hash_log > ZSTD_LIBZSTD_HASH_LOG_MAX) ? ZSTD_LIBZSTD_HASH_LOG_MAX : hash_log;
+        f->ldm_least = (f->strategy >= ZSTD_LIBZSTD_BTULTRA) ? (ZSTD_LIBZSTD_LDM_LEAST / 2u) : ZSTD_LIBZSTD_LDM_LEAST;
+        bucket_log = (f->strategy < ZSTD_LIBZSTD_LDM_BUCKET_157) ? ZSTD_LIBZSTD_LDM_BUCKET_157 : f->strategy;
+        bucket_log = (bucket_log > ZSTD_LIBZSTD_LDM_BUCKET_MAX) ? ZSTD_LIBZSTD_LDM_BUCKET_MAX : bucket_log;
+    }
+    else
+    {
+        hash_log = f->window_log - ZSTD_LIBZSTD_LDM_RATE;
+        hash_log = (hash_log < ZSTD_LIBZSTD_HASH_LOG_MIN) ? ZSTD_LIBZSTD_HASH_LOG_MIN : hash_log;
+        rate = (f->window_log < hash_log) ? 0u : (f->window_log - hash_log);
+    }
+    f->ldm_hash_log = hash_log;
+    f->ldm_bucket_log = (bucket_log < hash_log) ? bucket_log : hash_log;
+    const unsigned int width = (f->ldm_least < 64u) ? f->ldm_least : 64u;
+    const unsigned long long rate_mask = (1ULL << rate) - 1ULL;
+    f->ldm_stop = ((rate > 0u) && (rate <= width)) ? (rate_mask << (width - rate)) : rate_mask;
+}
+
 // ZSTD_getCParams_internal and ZSTD_adjustCParams_internal: the row of the level for the size of the input. The
 // window shrinks to the input, and the hash and chain bits to the window. A stream of unknown size takes the row of
 // the largest inputs, and nothing shrinks
@@ -3017,6 +3420,7 @@ static void zstd_libzstd_parameters(ZstdLibzstdFrame *f, int level)
     const unsigned long long fitted = (window < size) ? window : size;
     const unsigned long long block = (fitted == 0ULL) ? 1ULL : fitted;
     f->block_size = (block < ZSTD_BLOCK_MAXIMUM) ? block : ZSTD_BLOCK_MAXIMUM;
+    zstd_libzstd_ldm_parameters(f);
 }
 
 // ZSTD_writeFrameHeader: the magic number, the descriptor, and the window where the frame is not one segment. Then
@@ -3064,6 +3468,9 @@ static void zstd_libzstd_header(ZstdLibzstdFrame *f, unsigned int checksum)
 
 static void zstd_libzstd_released(ZstdLibzstdFrame *f)
 {
+    platform_cell_released(f->ldm_matches, platform_place_g_program_owner);
+    platform_cell_released(f->ldm_buckets, platform_place_g_program_owner);
+    platform_cell_released(f->ldm_table, platform_place_g_program_owner);
     platform_cell_released(f->found, platform_place_g_program_owner);
     platform_cell_released(f->stretches, platform_place_g_program_owner);
     platform_cell_released(f->next, platform_place_g_program_owner);
@@ -3172,6 +3579,24 @@ static int zstd_libzstd_begun(ZstdLibzstdFrame *f)
     {
         return 0;
     }
+    // ZSTD_ldm_getMaxNbSeq: the long matches of a block, one for each key's bytes of the block at most. The search
+    // starts from the window's first index (ZSTD_window_init)
+    f->ldm_room = (unsigned int)(f->block_size / f->ldm_least);
+    f->ldm_low = ZSTD_LIBZSTD_START;
+    if (f->ldm != 0u)
+    {
+        f->ldm_table =
+            (ZstdLibzstdLdmEntry *)platform_cell_cleared(1ULL << f->ldm_hash_log, EMBED_SIZEOF(ZstdLibzstdLdmEntry),
+                                                         platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+        f->ldm_buckets = (unsigned char *)platform_cell_cleared(
+            1ULL << (f->ldm_hash_log - f->ldm_bucket_log), 1u, platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+        f->ldm_matches = (ZstdLibzstdLdmMatch *)platform_cell_taken(
+            f->ldm_room * EMBED_SIZEOF(ZstdLibzstdLdmMatch), platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+        if ((f->ldm_table == EMBED_NULL) || (f->ldm_buckets == EMBED_NULL) || (f->ldm_matches == EMBED_NULL))
+        {
+            return 0;
+        }
+    }
     f->previous->rep[0] = ZSTD_LIBZSTD_REPEAT_ONE;
     f->previous->rep[1] = ZSTD_LIBZSTD_REPEAT_TWO;
     f->previous->rep[2] = ZSTD_LIBZSTD_REPEAT_THREE;
@@ -3186,15 +3611,13 @@ static int zstd_libzstd_begun(ZstdLibzstdFrame *f)
 
 // 1 where the frame takes a path of libzstd that this writer does not keep. A stream of unknown size buffers the
 // window and one block. Past them its buffer starts again from its first byte, and its search then reads two segments.
-// The first parse of btultra2 moves libzstd's indexes on by one block, and so their correction comes that much sooner.
-// ZSTD_resolveEnableLdm adds the long distance matches to the optimal parse where the window takes 2 to the power 27
+// The first parse of btultra2 moves libzstd's indexes on by one block, and so their correction comes that much sooner
 static int zstd_libzstd_refused(const ZstdLibzstdFrame *f)
 {
     const int wrapped = (f->unsized != 0u) && (f->in_bytes > ((1ULL << f->window_log) + f->block_size));
     const int shifted =
         (f->strategy == ZSTD_LIBZSTD_BTULTRA2) && (f->in_bytes > (ZSTD_LIBZSTD_INPUT_MAX - ZSTD_BLOCK_MAXIMUM));
-    const int long_matched = (f->strategy >= ZSTD_LIBZSTD_BTOPT) && (f->window_log >= ZSTD_LIBZSTD_LDM_WINDOW);
-    return wrapped || shifted || long_matched;
+    return wrapped || shifted;
 }
 
 long long zstd_libzstd_encode(const ZstdLibzstdRequest *request)
