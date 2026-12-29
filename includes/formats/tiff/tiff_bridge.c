@@ -414,19 +414,44 @@ static unsigned int tiff_deflate_flags(unsigned int level, unsigned int strategy
     return (level < 6u) ? 1u : ((level == 6u) ? 2u : 3u);
 }
 
+// The memory level of a recipe of libdeflate. zlib takes a memory level of 1 to 9, and thus no recipe of zlib has
+// it. Such a recipe keeps the level of libdeflate, and its release in place of the window bits
+#define TIFF_DEFLATE_LIBDEFLATE 0u
+
+// The stream that `recipe` writes from `in`, into `out` or against `against`. A recipe of libdeflate goes to the
+// writer of libdeflate 1.0 to 1.8, and every other recipe to the writer of zlib 1.3.1
+static long long tiff_deflate_written(const unsigned char *in, unsigned long long in_bytes, unsigned char *out,
+                                      unsigned long long out_bytes, const unsigned char *against,
+                                      unsigned long long against_bytes, const DeflateZlibRecipe *recipe)
+{
+    if (recipe->memory_level == TIFF_DEFLATE_LIBDEFLATE)
+    {
+        const DeflateLibdeflateRequest request = {in,
+                                                  in_bytes,
+                                                  out,
+                                                  out_bytes,
+                                                  against,
+                                                  against_bytes,
+                                                  (DeflateLibdeflateRecipe){recipe->level, recipe->window_bits}};
+        return deflate_libdeflate_encode(&request);
+    }
+    const DeflateZlibRequest request = {in, in_bytes, out, out_bytes, against, against_bytes, *recipe};
+    return deflate_zlib_encode(&request);
+}
+
 // The stream that `recipe` writes from the inflated chunk, against the chunk's own
 static long long tiff_deflate_tried(const TiffScratch *scratch, unsigned long long inflated_bytes,
                                     unsigned long long bytes, const DeflateZlibRecipe *recipe)
 {
-    const DeflateZlibRequest request = {scratch->inflated, inflated_bytes, EMBED_NULL, 0ULL,
-                                        scratch->packed,   bytes,          *recipe};
-    return deflate_zlib_encode(&request);
+    return tiff_deflate_written(scratch->inflated, inflated_bytes, EMBED_NULL, 0ULL, scratch->packed, bytes, recipe);
 }
 
-// The settings under which zlib 1.3.1 writes the chunk's stream, in `scratch->deflate_recipe`, and the stream's
-// bytes. The settings of the chunk before come first, since a file's writer most often keeps one. The rest are those
-// whose window and level flags the stream's header names (RFC 1950, Section 2.2). A level of 1 to 3 takes no account
-// of the filtered strategy, and Huffman-only and RLE no account of the level. The search thus tries one of each twin
+// The settings under which zlib 1.3.1 or libdeflate 1.0 to 1.8 writes the chunk's stream, in
+// `scratch->deflate_recipe`, and the stream's bytes. The settings of the chunk before come first, since a file's
+// writer most often keeps one. Then come the settings of zlib whose window and level flags the stream's header names
+// (RFC 1950, Section 2.2). A level of 1 to 3 takes no account of the filtered strategy. Huffman-only and RLE take no
+// account of the level. The search thus tries one of each twin. libdeflate comes last, as libtiff calls it for a
+// whole chunk
 static long long tiff_deflate_matched(TiffScratch *scratch, unsigned long long inflated_bytes, unsigned long long bytes)
 {
     if (scratch->deflate_recipe.level != 0u)
@@ -478,12 +503,19 @@ static long long tiff_deflate_matched(TiffScratch *scratch, unsigned long long i
             }
         }
     }
-    return DEFLATE_ZLIB_DIFFERS;
+    DeflateLibdeflateRecipe found = {0u, 0u};
+    if (deflate_libdeflate_found(scratch->inflated, inflated_bytes, scratch->packed, bytes, &found) != 1)
+    {
+        return DEFLATE_ZLIB_DIFFERS;
+    }
+    scratch->deflate_recipe = (DeflateZlibRecipe){found.level, TIFF_DEFLATE_LIBDEFLATE, found.release, 0u};
+    // Explicit cast keeps the bytes of a chunk, which a file's offsets bound
+    return (long long)bytes;
 }
 
-// 1 where zlib 1.3.1 writes the whole chunk the last decode gave under some settings, which the scratch then keeps.
-// The chunk's compressed bytes sit in the scratch's packed bytes. The engine's inflate reads no bytes past a stream,
-// and thus a chunk that the stream does not fill never comes here
+// 1 where zlib 1.3.1 or libdeflate 1.0 to 1.8 writes the whole chunk that the last decode gave. The scratch keeps
+// the settings. The chunk's compressed bytes sit in the scratch's packed bytes. The engine's inflate reads no bytes
+// past a stream, and thus a chunk that the stream does not fill never comes here
 static int tiff_deflate_found(TiffFile *file, const TiffPage *page, TiffScratch *scratch, unsigned long long bytes,
                               unsigned long long rows, unsigned long long data_bytes)
 {
@@ -635,24 +667,19 @@ int tiff_chunk_record(TiffFile *file, const TiffPage *page, TiffScratch *scratch
     return tiff_part_put(file, scratch, scratch->recipe, (unsigned long long)recipe);
 }
 
-// The Deflate chunk written again from its samples under the zlib settings its part holds
+// The Deflate chunk written again from its samples under the settings of zlib or libdeflate that its part holds
 static int tiff_deflate_encode(TiffFile *file, const TiffPage *page, TiffScratch *scratch, const unsigned char *other,
                                unsigned long long extra, unsigned char *target, unsigned long long bytes,
                                unsigned long long rows, unsigned long long data_bytes)
 {
     if (extra != TIFF_DEFLATE_SETTINGS)
     {
-        return tiff_fail(file, "a Deflate chunk's part does not hold zlib's settings");
+        return tiff_fail(file, "a Deflate chunk's part does not hold its writer's settings");
     }
     tiff_stored_order(file, page, scratch->chunk, rows);
-    const DeflateZlibRequest request = {scratch->chunk,
-                                        data_bytes,
-                                        target,
-                                        bytes,
-                                        EMBED_NULL,
-                                        0ULL,
-                                        (DeflateZlibRecipe){other[0], other[1], other[2], other[3]}};
-    const long long written = deflate_zlib_encode(&request);
+    const DeflateZlibRecipe recipe = {other[0], other[1], other[2], other[3]};
+    const long long written =
+        tiff_deflate_written(scratch->chunk, data_bytes, target, bytes, EMBED_NULL, 0ULL, &recipe);
     if ((written < 0LL) || ((unsigned long long)written != bytes))
     {
         return tiff_fail(file, "a Deflate chunk writes again to other than its bytes");
