@@ -571,8 +571,7 @@ static int zarr_shard_members(const ZarrShardRequest *request, const char *const
 // The release of libzstd that wrote the zstd chunks of array `array`, put into the record of each of them. The chunks
 // of `sorted` go in order through zstd_decode into `raw`, and the writer codes each again under each release. The first
 // chunk that one release alone writes again names it, and the array's chunks then take it. A store has no release of
-// its own. Where each chunk is the same under both, or under neither, the records keep release 0. The writer
-// then checks each chunk.
+// its own. Where no chunk names one release, the records keep release 0. The writer then checks each chunk.
 //
 // `scratch` holds the largest chunk's file, and `raw` the largest chunk's elements. The answer is 1, or 0 with the
 // error set
@@ -609,16 +608,21 @@ static int zarr_shard_released_by(const ZarrShardRequest *request, const char *c
         {
             continue;
         }
-        unsigned int matched[ZSTD_LIBZSTD_RELEASES];
+        unsigned int matches = 0u;
+        unsigned int last_match = 0u;
         for (unsigned int one = 0u; one < ZSTD_LIBZSTD_RELEASES; one += 1u)
         {
             // Explicit casts narrow the level and the checksum, which zarr_shard_recorded takes from the layout
             const ZstdLibzstdRecipe recipe = {(int)(long long)zarr_shard_word(record, 1ULL),
                                               (unsigned int)zarr_shard_word(record, 2ULL), one, 0u};
             const ZstdLibzstdRequest encode = {raw, raw_bytes, EMBED_NULL, 0ULL, scratch, size, recipe};
-            matched[one] = (zstd_libzstd_encode(&encode) == (long long)size) ? 1u : 0u;
+            if (zstd_libzstd_encode(&encode) == (long long)size)
+            {
+                matches += 1u;
+                last_match = one;
+            }
         }
-        release = (matched[0] != matched[1]) ? matched[1] : release;
+        release = (matches == 1u) ? last_match : release;
     }
     release = (release == ZSTD_LIBZSTD_RELEASES) ? ZSTD_LIBZSTD_RELEASE_156 : release;
     for (unsigned long long member = 0ULL; ok && (release != ZSTD_LIBZSTD_RELEASE_156) && (member < side->leaves);

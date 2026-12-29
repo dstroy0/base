@@ -5,18 +5,17 @@
 #     python3 -I zstd_libzstd_vectors.py <folder> <libzstd.so | compression.zstd> <a text file>
 #
 # The script writes each input to <folder>/in_<n> and every frame to <folder>/frames.bin. A record there holds the
-# index of the input in 4 bytes and the level in 4. Then it holds the checksum flag, and a byte of 1 where libzstd
-# searches that level by fast, double-fast, greedy, lazy, lazy2 or btlazy2. A byte gives the release, 0 for 1.5.2 to
-# 1.5.6 and 1 for 1.5.7. Then a byte of 1 marks a stream of unknown size. The frame's bytes in 8 follow, then the
-# frame.
+# index of the input in 4 bytes and the level in 4. Then it holds the checksum flag, and a byte of 1 where the writer
+# keeps the path of libzstd that writes the frame. A byte gives the release, 0 for 1.5.6, 1 for 1.5.7 and 2 for 1.5.5.
+# Then a byte of 1 marks a stream of unknown size. The frame's bytes in 8 follow, then the frame.
 #
 # Every number is least byte first. libzstd takes the input whole in one call. A zarr writer gives a chunk in the
 # same way, and a parquet writer gives a page. Each input but the empty one also goes through a stream that never
 # knows its size, as libtiff writes each chunk.
 #
 # The expected frames come from outside this tree: the libzstd at <libzstd.so>, or the compression.zstd of this
-# python. Releases 1.5.2 to 1.5.6 write the same frames at these levels, and 1.5.7 writes others. The script refuses
-# any other release.
+# python. Releases 1.5.5, 1.5.6 and 1.5.7 each write frames of their own at some levels. The script refuses any other
+# release.
 import ctypes
 import os
 import random
@@ -34,9 +33,12 @@ STRATEGIES = ((1, 1, 1, 2, 2, 3, 4, 4, 5, 5, 5, 5, 5, 6, 6, 6, 7, 7, 8, 9, 9, 9,
               (1, 1, 1, 2, 3, 4, 5, 5, 5, 6, 6, 7, 7, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9))
 # The window bits of each level in the table of the largest inputs, which a stream of unknown size takes
 WINDOW_LOGS = (19, 19, 20, 21, 21, 21, 21, 21, 21, 22, 22, 22, 22, 22, 22, 22, 22, 23, 23, 23, 25, 26, 27)
+# The window bits of every level in each of the three tables of smaller inputs
+TABLE_WINDOWS = (None, 18, 17, 14)
 LEVEL_DEFAULT = 3
-# the last strategy that the writer has a search for: btlazy2
-STRATEGY_WRITTEN = 6
+BTOPT = 7
+# the least window bits at which libzstd adds long distance matches to the optimal parse, which the writer refuses
+LDM_WINDOW = 27
 BLOCK = 128 * 1024
 
 
@@ -44,16 +46,29 @@ def row_of(level):
     return LEVEL_DEFAULT if level == 0 else max(level, 0)
 
 
-def strategy_of(level, size):
+def table_of(size):
     # ZSTD_getCParams_internal: the table by the input's size, and the row by the level
-    table = (size <= 256 * 1024) + (size <= 128 * 1024) + (size <= 16 * 1024)
-    return STRATEGIES[table][row_of(level)]
+    return (size <= 256 * 1024) + (size <= 128 * 1024) + (size <= 16 * 1024)
+
+
+def window_of(level, size):
+    # ZSTD_adjustCParams_internal: the window no larger than the input needs, and 2 to the power 10 at least
+    table = table_of(size)
+    window = WINDOW_LOGS[row_of(level)] if table == 0 else TABLE_WINDOWS[table]
+    source = 6 if size < 64 else (size - 1).bit_length()
+    return max(min(window, source), 10)
+
+
+def sized_written(level, size):
+    return STRATEGIES[table_of(size)][row_of(level)] < BTOPT or window_of(level, size) < LDM_WINDOW
 
 
 def unsized_written(level, size):
     # A stream of unknown size takes the table of the largest inputs. Past its window and one block, its buffer starts
     # again from its first byte, and the writer refuses that input
-    return STRATEGIES[0][row_of(level)] <= STRATEGY_WRITTEN and size <= (1 << WINDOW_LOGS[row_of(level)]) + BLOCK
+    strategy = STRATEGIES[0][row_of(level)]
+    window = WINDOW_LOGS[row_of(level)]
+    return size <= (1 << window) + BLOCK and (strategy < BTOPT or window < LDM_WINDOW)
 
 
 if source == "compression.zstd":
@@ -145,12 +160,14 @@ else:
             sys.exit(3)
         return out.raw[:target.pos]
 
-if 10502 <= version <= 10506:
+if version == 10505:
+    release = 2
+elif version == 10506:
     release = 0
 elif version == 10507:
     release = 1
 else:
-    print("  FAIL: %s is libzstd %d, and the vectors need 1.5.2 to 1.5.7" % (source, version))
+    print("  FAIL: %s is libzstd %d, and the vectors need 1.5.5 to 1.5.7" % (source, version))
     sys.exit(3)
 
 os.makedirs(folder, exist_ok=True)
@@ -188,16 +205,24 @@ inputs = [
     (text * 8)[:200000],
     # text, then image rows from byte 200000 inside the second full block, then text: 1.5.7 cuts that block near there
     (text * 8)[:200000] + raw_rows[:100000] + (text * 8)[:100000],
+    # inputs under 64 KiB, whose tables start the optimal parse at lower levels than the table of the largest inputs
+    (text * 4)[:60000],
+    diff_rows[:50000],
+    raw_rows[:65536],
+    bytes(50000),
+    b"".join(bytes([rng.choice(b"abc")]) * (1 + rng.getrandbits(6)) for _ in range(1500)),
+    rng.randbytes(3000) + rng.randbytes(20) * 900 + rng.randbytes(3000),
+    bytes(rng.choice(b"ACGT") for _ in range(40000)),
 ]
 
-levels = tuple(range(-1, 17))
+levels = tuple(range(-1, 23))
 count = 0
 with open(os.path.join(folder, "frames.bin"), "wb") as frames:
     for index, data in enumerate(inputs):
         with open(os.path.join(folder, "in_%d" % index), "wb") as f:
             f.write(data)
         for level in levels:
-            written = strategy_of(level, len(data)) <= STRATEGY_WRITTEN
+            written = sized_written(level, len(data))
             for checksum in (0, 1):
                 frame = frame_of(data, level, checksum) if written else b""
                 frames.write(struct.pack("<IiBBBBQ", index, level, checksum, 1 if written else 0, release, 0,

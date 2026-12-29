@@ -1,6 +1,6 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// zstd_libzstd_check.c: zstd_libzstd_encode writes the frames of libzstd 1.5.2 to 1.5.7 byte for byte (zstd_libzstd.c).
+// zstd_libzstd_check.c: zstd_libzstd_encode writes the frames of libzstd 1.5.5 to 1.5.7 byte for byte (zstd_libzstd.c).
 //
 // The expected frames come from libzstd itself, which zstd_libzstd_vectors.py runs outside this tree, and none is in
 // this source. Each record names the release that wrote it. Each input goes through levels -1 to 16, with a checksum
@@ -25,18 +25,18 @@
 #include "platform/platform.h"
 #include "memoria_operor/memoria_operor.h"
 
-// The pool holds the inputs, their frames, and the tables of the writer at level 15 on the input of 2 MiB. Those are
-// a tree of 32 MiB and a hash of 16 MiB
+// The pool holds the inputs, their frames, and the tables of the writer at level 22 on a stream of unknown size. Its
+// hash takes 128 MiB
 unsigned long long program_pool_bytes(int count, char **words)
 {
     (void)count;
     (void)words;
-    return 1ULL << 28;
+    return 1ULL << 29;
 }
 
 #define CHECK_INPUTS_MAX 32u
-// a record's head in frames.bin. It holds the input's index, the level, the checksum, and 1 where the writer has the
-// level's search. The release, 1 for a stream of unknown size, and the frame's bytes follow
+// a record's head in frames.bin. It holds the input's index, the level, the checksum, and 1 where the writer keeps the
+// frame's path. The release, 1 for a stream of unknown size, and the frame's bytes follow
 #define CHECK_RECORD_HEAD 20ULL
 // the input of the frame checks past the vectors: the text
 #define CHECK_TEXT_INPUT 8u
@@ -147,8 +147,8 @@ static unsigned long long check_parted(const unsigned char *left, unsigned long 
     return shorter;
 }
 
-// Every frame of frames.bin written again, and each input's count of frames that match. A record of a level that
-// libzstd searches otherwise holds no frame, and the writer must refuse it
+// Every frame of frames.bin written again, and each input's count of frames that match. A record of a path of libzstd
+// that the writer does not keep holds no frame, and the writer must refuse it
 static void check_vectors(const unsigned char *const *inputs, const unsigned long long *input_bytes,
                           unsigned int input_count, const char *frames_path, unsigned char *out,
                           unsigned char *expected, unsigned long long capacity)
@@ -255,7 +255,7 @@ static void check_vectors(const unsigned char *const *inputs, const unsigned lon
                (streamed_total != 0ULL) && (streamed_same == streamed_total));
     check_line("every frame of a stream of unknown size written again byte for byte: frames", unsized_total,
                (unsized_total != 0ULL) && (unsized_same == unsized_total));
-    check_line("every level that libzstd searches by another strategy is an error: records", refusals,
+    check_line("every frame of a path that the writer does not keep is an error: records", refusals,
                (refusals != 0ULL) && (refused == refusals));
 }
 
@@ -324,15 +324,14 @@ static void check_against(const unsigned char *text, unsigned long long text_byt
 static void check_refusals(const unsigned char *text, unsigned long long text_bytes, unsigned char *out,
                            unsigned long long capacity)
 {
-    const ZstdLibzstdRecipe outside[6] = {{3, 2u, 0u, 0u},
+    const ZstdLibzstdRecipe outside[5] = {{3, 2u, 0u, 0u},
                                           {-131073, 0u, 0u, 0u},
-                                          {19, 0u, 0u, 0u},
                                           {3, 4294967295u, 0u, 0u},
                                           {3, 0u, ZSTD_LIBZSTD_RELEASES, 0u},
                                           {3, 0u, 0u, 2u}};
-    for (unsigned int at = 0u; at < 6u; at += 1u)
+    for (unsigned int at = 0u; at < 5u; at += 1u)
     {
-        check_line("settings out of range, or a search the writer lacks, are an error, case", at,
+        check_line("settings out of range are an error, case", at,
                    check_encode(text, text_bytes, out, capacity, EMBED_NULL, 0ULL, outside[at]) == ENGINE_BYTES_ERROR);
     }
     const ZstdLibzstdRecipe level_3 = {3, 0u, ZSTD_LIBZSTD_RELEASE_156, 0u};

@@ -54,12 +54,12 @@
 // The levels that the zstd record tries, in order, each with the releases of libzstd in order. Arrow writes level 1
 // where the caller names none, and its own libzstd is 1.5.7. The levels from -1 to -7 come last. The record refuses a
 // page of a level below -7
-static const int PARQUET_SHARD_ZSTD_LEVELS[] = {1,  3,  2,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13,
-                                                14, 15, 16, 17, 18, 19, -1, -2, -3, -4, -5, -6, -7};
+static const int PARQUET_SHARD_ZSTD_LEVELS[] = {1,  3,  2,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15,
+                                                16, 17, 18, 19, 20, 21, 22, -1, -2, -3, -4, -5, -6, -7};
 #define PARQUET_SHARD_ZSTD_LEVEL_COUNT                                                                                 \
     (EMBED_SIZEOF(PARQUET_SHARD_ZSTD_LEVELS) / EMBED_SIZEOF(PARQUET_SHARD_ZSTD_LEVELS[0]))
-static const unsigned int PARQUET_SHARD_ZSTD_RELEASES[ZSTD_LIBZSTD_RELEASES] = {ZSTD_LIBZSTD_RELEASE_157,
-                                                                                ZSTD_LIBZSTD_RELEASE_156};
+static const unsigned int PARQUET_SHARD_ZSTD_RELEASES[ZSTD_LIBZSTD_RELEASES] = {
+    ZSTD_LIBZSTD_RELEASE_157, ZSTD_LIBZSTD_RELEASE_156, ZSTD_LIBZSTD_RELEASE_155};
 #define PARQUET_SHARD_ZSTD_TRIES (PARQUET_SHARD_ZSTD_LEVEL_COUNT * ZSTD_LIBZSTD_RELEASES)
 
 // the order in which the side tries the hashes of Snappy, the release of Arrow's own Snappy first

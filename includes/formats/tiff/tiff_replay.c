@@ -637,13 +637,13 @@ long long tiff_packbits_record(const unsigned char *packed, unsigned long long b
 }
 
 // The levels that the zstd record tries, in order, each with the releases of libzstd in order. Where the caller names
-// no level, tifffile writes level 3 through imagecodecs, and libtiff writes level 9. A level that the writer has no
-// search for writes no frame. The levels from -1 to -7 come last
-static const int TIFF_ZSTD_LEVELS[] = {3,  1,  2,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13,
-                                       14, 15, 16, 17, 18, 19, -1, -2, -3, -4, -5, -6, -7};
+// no level, tifffile writes level 3 through imagecodecs, and libtiff writes level 9. A path of libzstd that the writer
+// does not keep writes no frame. The levels from -1 to -7 come last
+static const int TIFF_ZSTD_LEVELS[] = {3,  1,  2,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15,
+                                       16, 17, 18, 19, 20, 21, 22, -1, -2, -3, -4, -5, -6, -7};
 #define TIFF_ZSTD_LEVEL_COUNT (EMBED_SIZEOF(TIFF_ZSTD_LEVELS) / EMBED_SIZEOF(TIFF_ZSTD_LEVELS[0]))
-static const unsigned int TIFF_ZSTD_RELEASES[ZSTD_LIBZSTD_RELEASES] = {ZSTD_LIBZSTD_RELEASE_157,
-                                                                       ZSTD_LIBZSTD_RELEASE_156};
+static const unsigned int TIFF_ZSTD_RELEASES[ZSTD_LIBZSTD_RELEASES] = {
+    ZSTD_LIBZSTD_RELEASE_157, ZSTD_LIBZSTD_RELEASE_156, ZSTD_LIBZSTD_RELEASE_155};
 #define TIFF_ZSTD_TRIES (TIFF_ZSTD_LEVEL_COUNT * ZSTD_LIBZSTD_RELEASES)
 
 // The bytes of a zstd frame's magic number, then the flags of its descriptor (RFC 8878, Section 3.1.1.1.1). A frame

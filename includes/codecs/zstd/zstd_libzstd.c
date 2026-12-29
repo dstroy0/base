@@ -4,26 +4,36 @@
 //
 // A file's zstd data comes back byte for byte only where the writer makes the same choices as the one that wrote it.
 // RFC 8878 leaves those choices open. This writer therefore follows libzstd (zstd_compress.c, clevels.h, zstd_fast.c,
-// zstd_double_fast.c, zstd_lazy.c and zstd_preSplit.c, Meta Platforms, BSD license) step for step. It takes the
-// level's parameters from libzstd's tables and fits them to the input's size. It keeps the hash tables of the fast and
-// the double-fast search, their steps, their repeat offsets and the blocks of 128 KiB. Each block goes compressed, raw
-// or as one repeated byte by libzstd's tests, and zstd_libzstd_entropy.c codes its literals and sequences.
+// zstd_double_fast.c, zstd_lazy.c, zstd_opt.c and zstd_preSplit.c, Meta Platforms, BSD license) step for step. It takes
+// the level's parameters from libzstd's tables and fits them to the input's size. It keeps the hash tables of the fast
+// and the double-fast search, their steps, their repeat offsets and the blocks of 128 KiB. Each block goes compressed,
+// raw or as one repeated byte by libzstd's tests, and zstd_libzstd_entropy.c codes its literals and sequences.
 //
 // The lazy strategies, greedy, lazy, lazy2 and btlazy2, take levels 4 to 15 by the input's size. Greedy, lazy and
 // lazy2 search rows of places with a salted tag past a window of 16 KiB, and a chain of places otherwise. Btlazy2
 // searches a binary tree of the places of each key. A new context of libzstd takes the same salt.
 //
-// Releases 1.5.2 to 1.5.6 write the same frames, and the recipe's release 0 names them. Release 1.5.7 differs in two
-// ways. Its double-fast search takes a match at the lowest index of the window too. It takes a long match a byte on
-// only where it is longer than the short match. Each full block after the first can also split before the search, by
-// the counts of its bytes. The fast search and the lazy searches are the same in each release.
+// The optimal parse, btopt, btultra and btultra2, takes the levels past the lazy strategies. It finds the matches of
+// each place in a binary tree, and it prices them by the counts of the blocks before. Btultra and btultra2 also try
+// each depth of the Huffman table of the literals. Btultra2 parses the first block twice. Where the window holds 128
+// KiB, the parsed block can split into parts, and each part goes as a block of its own.
+//
+// Releases 1.5.5, 1.5.6 and 1.5.7 write frames of their own. The recipe's release 0 names 1.5.6, 1 names 1.5.7 and 2
+// names 1.5.5. Below btopt, 1.5.5 and 1.5.6 write the same frames. From btopt up, 1.5.5 parses by sequences, a match
+// and the literals before it. Releases 1.5.6 and 1.5.7 parse by stretches, a match and the literals after it.
+//
+// Release 1.5.7 differs from 1.5.6 in two more ways. Its double-fast search takes a match at the lowest index of the
+// window too. It takes a long match a byte on only where it is longer than the short match. Each full block after the
+// first can also split before the search, by the counts of its bytes.
 //
 // The input is whole at the call. A zarr or numcodecs writer gives ZSTD_compress one chunk at a time, in the same way,
 // and so does a parquet writer. Each chunk of libtiff goes to a stream that never knows its size. That frame names no
 // size, takes the row of the largest inputs, and codes each block of 128 KiB as it fills.
 //
-// A level that libzstd searches by an optimal parse, btopt and past it, has no writer here yet, and its request is an
-// error
+// The writer refuses three paths of libzstd, and their requests are errors. A stream of unknown size past its window
+// and one block starts its buffer again. The first parse of btultra2 near the largest input moves the indexes on. Long
+// distance matches join the optimal parse where the window takes 2 to the power 27. That is level 22 on a stream of
+// unknown size, or on an input past 64 MiB
 #include "platform/platform.h"
 #include "memoria_operor/memoria_operor.h"
 #include "codecs/zstd/zstd_internal.h"
@@ -58,6 +68,17 @@
 #define ZSTD_LIBZSTD_SPLIT_RATE 16ULL
 #define ZSTD_LIBZSTD_SPLIT_BASE 14ULL
 #define ZSTD_LIBZSTD_SPLIT_PENALTY 3ULL
+// The split of a parsed block, which btopt and the strategies past it take where the window holds 128 KiB. A part of
+// fewer sequences than this does not split again. The splits stop at 196, and a block of 128 KiB halves 8 times at
+// most before its parts take fewer sequences
+#define ZSTD_LIBZSTD_SPLIT_WINDOW 17u
+// the least window bits at which libzstd adds long distance matches to the optimal parse
+#define ZSTD_LIBZSTD_LDM_WINDOW 27u
+#define ZSTD_LIBZSTD_SPLIT_SEQUENCES 300ULL
+#define ZSTD_LIBZSTD_SPLITS_MAX 196u
+#define ZSTD_LIBZSTD_SPLIT_DEPTH 8u
+// MINMATCH: the least match of a sequence, which its match length takes off
+#define ZSTD_LIBZSTD_MATCH_LEAST 3ULL
 // a block shorter than this goes raw untried. A compressed block shorter than the other takes a test for one byte
 #define ZSTD_LIBZSTD_BLOCK_LEAST 7ULL
 #define ZSTD_LIBZSTD_RLE_MAX 25ULL
@@ -72,6 +93,24 @@
 #define ZSTD_LIBZSTD_GREEDY 3u
 #define ZSTD_LIBZSTD_LAZY2 5u
 #define ZSTD_LIBZSTD_BTLAZY2 6u
+// the strategies of the optimal parse: btopt, then btultra2, which parses the first block twice
+#define ZSTD_LIBZSTD_BTOPT 7u
+#define ZSTD_LIBZSTD_BTULTRA2 9u
+// The optimal parse (zstd_opt.c) weighs 4096 places past its start at most, and its table holds 3 more. A price
+// counts 256ths of a bit. No path takes the price 2 to the power 30. A block of 8 bytes or fewer takes fixed prices
+#define ZSTD_LIBZSTD_OPT_NUM 4096u
+#define ZSTD_LIBZSTD_OPT_SIZE (ZSTD_LIBZSTD_OPT_NUM + 3u)
+#define ZSTD_LIBZSTD_BIT_ACCURACY 8u
+#define ZSTD_LIBZSTD_BIT_COST (1u << ZSTD_LIBZSTD_BIT_ACCURACY)
+#define ZSTD_LIBZSTD_PRICE_MAX (1 << 30)
+#define ZSTD_LIBZSTD_PREDEFINED_MOST 8ULL
+// each literal of a sequence adds 2 to its count (ZSTD_LITFREQ_ADD)
+#define ZSTD_LIBZSTD_LITERAL_ADD 2u
+// The parse with a least match of 3 keeps a hash of 3 bytes, of 17 bits at most. A match that it finds is nearer than
+// 2 to the power 18
+#define ZSTD_LIBZSTD_HASH3_LOG_MAX 17u
+#define ZSTD_LIBZSTD_HASH3_PRIME 506832829u
+#define ZSTD_LIBZSTD_HASH3_REACH (1u << 18u)
 // The lazy search steps over bytes that match nothing faster each 256 bytes past the anchor (kSearchStrength). Past a
 // step of 8 it puts only the places it searches in its tables (kLazySkippingStep)
 #define ZSTD_LIBZSTD_SEARCH_STRENGTH 8u
@@ -150,6 +189,45 @@ typedef struct
     ZstdLibzstdEntropy entropy;
 } ZstdLibzstdBlockState;
 
+// The counts of the optimal parse (optState_t), one table for each code, each with its sum. A base is the weight of a
+// sum, and the price of a symbol is its base less the symbol's own weight. `level` is libzstd's optLevel: 0 for btopt
+// with whole bits, 2 for btultra with fractions of a bit. `predefined` is 1 where the block takes fixed prices
+typedef struct
+{
+    unsigned int literals[ZSTD_HUFFMAN_WEIGHTS];
+    unsigned int literal_lengths[ZSTD_LITERAL_LENGTH_SYMBOLS];
+    unsigned int match_lengths[ZSTD_MATCH_LENGTH_SYMBOLS];
+    unsigned int offsets[ZSTD_OFFSET_SYMBOLS];
+    unsigned int literal_sum;
+    unsigned int literal_length_sum;
+    unsigned int match_length_sum;
+    unsigned int offset_sum;
+    unsigned int literal_base;
+    unsigned int literal_length_base;
+    unsigned int match_length_base;
+    unsigned int offset_base;
+    unsigned int level;
+    unsigned int predefined;
+} ZstdLibzstdPrices;
+
+// A place of the optimal parse (ZSTD_optimal_t): the price of the path to it, and its stretch. A stretch is a match
+// of `match_length` and `off_base`, then `literal_length` literals. `rep` holds the repeat offsets at the place
+typedef struct
+{
+    int price;
+    unsigned int off_base;
+    unsigned int match_length;
+    unsigned int literal_length;
+    unsigned int rep[ZSTD_REPEATS];
+} ZstdLibzstdStretch;
+
+// A match that the search of the parse finds (ZSTD_match_t)
+typedef struct
+{
+    unsigned int off_base;
+    unsigned int length;
+} ZstdLibzstdFound;
+
 // The state of one frame. It holds the parameters, the input, the two hash tables and the window. It also holds the
 // sequences of the block, the two block states, and the output with the frame to match. `savings` is the input's
 // bytes less the coded bytes of the blocks so far, which the 1.5.7 split weighs. `unsized` is 1 for a stream that
@@ -157,7 +235,10 @@ typedef struct
 //
 // The lazy search keeps a chain of the places of each key, or rows of places with a tag for each. `row` is 1 for
 // the rows, and `salt` mixes their hash. `next_to_update` is the next place to put in the tables, and
-// `lazy_skipping` is 1 while the search puts only the places it searches
+// `lazy_skipping` is 1 while the search puts only the places it searches.
+//
+// The optimal parse keeps its counts in `prices`, and a table of its places and one of its matches. Where its least
+// match is 3, `hash_small` is its hash of 3 bytes, of `hash3_log` bits
 typedef struct
 {
     const unsigned char *in;
@@ -183,6 +264,10 @@ typedef struct
     unsigned int next_to_update;
     unsigned int lazy_skipping;
     unsigned int dict_limit;
+    unsigned int hash3_log;
+    ZstdLibzstdPrices prices;
+    ZstdLibzstdStretch *stretches;
+    ZstdLibzstdFound *found;
     ZstdLibzstdSequence *sequences;
     unsigned long long sequence_count;
     unsigned long long sequence_room;
@@ -1267,6 +1352,988 @@ static unsigned long long zstd_libzstd_lazy(ZstdLibzstdFrame *f, unsigned int *r
     return end - anchor;
 }
 
+// ZSTD_bitWeight and ZSTD_fracWeight: the cost of a count `stat` in 256ths of a bit. Level 0 takes whole bits. Level 2
+// adds a fraction between two whole bits
+static unsigned int zstd_libzstd_weight(unsigned int stat, unsigned int level)
+{
+    const unsigned int value = stat + 1u;
+    const unsigned int high = zstd_high_bit(value);
+    if (level == 0u)
+    {
+        return high * ZSTD_LIBZSTD_BIT_COST;
+    }
+    return (high * ZSTD_LIBZSTD_BIT_COST) + ((value << ZSTD_LIBZSTD_BIT_ACCURACY) >> high);
+}
+
+// ZSTD_setBasePrices
+static void zstd_libzstd_prices_based(ZstdLibzstdPrices *p)
+{
+    p->literal_base = zstd_libzstd_weight(p->literal_sum, p->level);
+    p->literal_length_base = zstd_libzstd_weight(p->literal_length_sum, p->level);
+    p->match_length_base = zstd_libzstd_weight(p->match_length_sum, p->level);
+    p->offset_base = zstd_libzstd_weight(p->offset_sum, p->level);
+}
+
+// ZSTD_downscaleStats: each of the `count` counts of `table` shifted down by `shift`. A count keeps 1 at least where
+// `least` is 1, and where it is not 0. The answer is the sum of the counts
+static unsigned int zstd_libzstd_scaled_down(unsigned int *table, unsigned int count, unsigned int shift,
+                                             unsigned int least)
+{
+    unsigned int sum = 0u;
+    for (unsigned int at = 0u; at < count; at += 1u)
+    {
+        const unsigned int floor = ((least != 0u) || (table[at] != 0u)) ? 1u : 0u;
+        table[at] = floor + (table[at] >> shift);
+        sum += table[at];
+    }
+    return sum;
+}
+
+// ZSTD_scaleStats: the counts shifted down where their sum is 2 to the power `log_target` times 2 or more. The answer
+// is the sum of the counts
+static unsigned int zstd_libzstd_scaled(unsigned int *table, unsigned int count, unsigned int log_target)
+{
+    unsigned int sum = 0u;
+    for (unsigned int at = 0u; at < count; at += 1u)
+    {
+        sum += table[at];
+    }
+    const unsigned int factor = sum >> log_target;
+    if (factor <= 1u)
+    {
+        return sum;
+    }
+    return zstd_libzstd_scaled_down(table, count, zstd_high_bit(factor), 1u);
+}
+
+// ZSTD_rescaleFreqs with no dictionary: the counts of the block from `start` of `size` bytes. The first block counts
+// its own bytes for the literals, and takes libzstd's base counts for the lengths and the offsets. Each later block
+// takes the counts of the blocks before it, scaled down
+static void zstd_libzstd_prices_begun(ZstdLibzstdFrame *f, unsigned long long start, unsigned long long size)
+{
+    static const unsigned int literal_lengths[ZSTD_LITERAL_LENGTH_SYMBOLS] = {
+        4u, 2u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u,
+        1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u};
+    static const unsigned int offsets[ZSTD_OFFSET_SYMBOLS] = {6u, 2u, 1u, 1u, 2u, 3u, 4u, 4u, 4u, 3u, 2u,
+                                                              1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u,
+                                                              1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u};
+    ZstdLibzstdPrices *const p = &f->prices;
+    p->predefined = 0u;
+    if (p->literal_length_sum == 0u)
+    {
+        p->predefined = (size <= ZSTD_LIBZSTD_PREDEFINED_MOST) ? 1u : 0u;
+        EMBED_CALL(memor.set, MemoriaCfg, .dst = p->literals, .bytes = EMBED_SIZEOF(p->literals), .val = 0);
+        // HIST_count_simple: each byte of the block is a step of the count
+        for (unsigned long long at = start; at < (start + size); at += 1ULL)
+        {
+            p->literals[f->in[at]] += 1u;
+        }
+        p->literal_sum = zstd_libzstd_scaled_down(p->literals, ZSTD_HUFFMAN_WEIGHTS, 8u, 0u);
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = p->literal_lengths, .src = literal_lengths,
+                   .bytes = EMBED_SIZEOF(literal_lengths));
+        p->literal_length_sum = 0u;
+        for (unsigned int at = 0u; at < ZSTD_LITERAL_LENGTH_SYMBOLS; at += 1u)
+        {
+            p->literal_length_sum += literal_lengths[at];
+        }
+        for (unsigned int at = 0u; at < ZSTD_MATCH_LENGTH_SYMBOLS; at += 1u)
+        {
+            p->match_lengths[at] = 1u;
+        }
+        p->match_length_sum = ZSTD_MATCH_LENGTH_SYMBOLS;
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = p->offsets, .src = offsets, .bytes = EMBED_SIZEOF(offsets));
+        p->offset_sum = 0u;
+        for (unsigned int at = 0u; at < ZSTD_OFFSET_SYMBOLS; at += 1u)
+        {
+            p->offset_sum += offsets[at];
+        }
+    }
+    else
+    {
+        p->literal_sum = zstd_libzstd_scaled(p->literals, ZSTD_HUFFMAN_WEIGHTS, 12u);
+        p->literal_length_sum = zstd_libzstd_scaled(p->literal_lengths, ZSTD_LITERAL_LENGTH_SYMBOLS, 11u);
+        p->match_length_sum = zstd_libzstd_scaled(p->match_lengths, ZSTD_MATCH_LENGTH_SYMBOLS, 11u);
+        p->offset_sum = zstd_libzstd_scaled(p->offsets, ZSTD_OFFSET_SYMBOLS, 11u);
+    }
+    zstd_libzstd_prices_based(p);
+}
+
+// ZSTD_rawLiteralsCost of the one literal `byte`. Fixed prices take 6 bits for it
+static int zstd_libzstd_literal_price(const ZstdLibzstdPrices *p, unsigned char byte)
+{
+    if (p->predefined != 0u)
+    {
+        // Explicit cast takes the cost of 6 bits, which int holds
+        return (int)(6u * ZSTD_LIBZSTD_BIT_COST);
+    }
+    const unsigned int most = p->literal_base - ZSTD_LIBZSTD_BIT_COST;
+    const unsigned int weight = zstd_libzstd_weight(p->literals[byte], p->level);
+    // Explicit cast takes a price below 2 to the power 16, which int holds
+    return (int)(p->literal_base - ((weight > most) ? most : weight));
+}
+
+// ZSTD_litLengthPrice. A length of a full block has no code, and it costs a bit more than the length before it
+static int zstd_libzstd_literal_length_price(const ZstdLibzstdPrices *p, unsigned int length)
+{
+    if (p->predefined != 0u)
+    {
+        // Explicit cast takes a weight below 2 to the power 16, which int holds
+        return (int)zstd_libzstd_weight(length, p->level);
+    }
+    if ((unsigned long long)length == ZSTD_BLOCK_MAXIMUM)
+    {
+        // Explicit cast takes the cost of a bit, 256, which int holds
+        return (int)ZSTD_LIBZSTD_BIT_COST + zstd_libzstd_literal_length_price(p, length - 1u);
+    }
+    const unsigned int code = zstd_libzstd_literal_code(length);
+    // Explicit cast takes a price below 2 to the power 16, which int holds
+    return (int)((zstd_literal_length_extra[code] * ZSTD_LIBZSTD_BIT_COST) + p->literal_length_base -
+                 zstd_libzstd_weight(p->literal_lengths[code], p->level));
+}
+
+// LL_INCPRICE: the price of `length` literals less the price of one literal fewer
+static int zstd_libzstd_literal_length_step(const ZstdLibzstdPrices *p, unsigned int length)
+{
+    return zstd_libzstd_literal_length_price(p, length) - zstd_libzstd_literal_length_price(p, length - 1u);
+}
+
+// ZSTD_getMatchPrice: the price of the offset and the length of a match. Level 0 costs a far offset more, as that
+// slows the decoder. Each match costs a fifth of a bit more, so that the parse takes fewer of them
+static int zstd_libzstd_match_price(const ZstdLibzstdPrices *p, unsigned int off_base, unsigned int length)
+{
+    const unsigned int offset_code = zstd_high_bit(off_base);
+    const unsigned int match_base = length - 3u;
+    if (p->predefined != 0u)
+    {
+        // Explicit cast takes a price below 2 to the power 16, which int holds
+        return (int)(zstd_libzstd_weight(match_base, p->level) + ((16u + offset_code) * ZSTD_LIBZSTD_BIT_COST));
+    }
+    unsigned int price = (offset_code * ZSTD_LIBZSTD_BIT_COST) +
+                         (p->offset_base - zstd_libzstd_weight(p->offsets[offset_code], p->level));
+    if ((p->level < 2u) && (offset_code >= 20u))
+    {
+        price += (offset_code - 19u) * 2u * ZSTD_LIBZSTD_BIT_COST;
+    }
+    const unsigned int match_code = zstd_libzstd_match_code(match_base);
+    price += (zstd_match_length_extra[match_code] * ZSTD_LIBZSTD_BIT_COST) +
+             (p->match_length_base - zstd_libzstd_weight(p->match_lengths[match_code], p->level));
+    // Explicit cast takes a price below 2 to the power 16, which int holds
+    return (int)(price + (ZSTD_LIBZSTD_BIT_COST / 5u));
+}
+
+// ZSTD_updateStats: the counts of a sequence of `literal_length` literals from `anchor`, then its match
+static void zstd_libzstd_prices_counted(ZstdLibzstdFrame *f, unsigned int literal_length, unsigned long long anchor,
+                                        unsigned int off_base, unsigned int match_length)
+{
+    ZstdLibzstdPrices *const p = &f->prices;
+    for (unsigned int at = 0u; at < literal_length; at += 1u)
+    {
+        p->literals[f->in[anchor + at]] += ZSTD_LIBZSTD_LITERAL_ADD;
+    }
+    p->literal_sum += literal_length * ZSTD_LIBZSTD_LITERAL_ADD;
+    p->literal_lengths[zstd_libzstd_literal_code(literal_length)] += 1u;
+    p->literal_length_sum += 1u;
+    p->offsets[zstd_high_bit(off_base)] += 1u;
+    p->offset_sum += 1u;
+    p->match_lengths[zstd_libzstd_match_code(match_length - 3u)] += 1u;
+    p->match_length_sum += 1u;
+}
+
+// ZSTD_updateRep: the repeat offsets `rep` after a match of `off_base`. `ll0` is 1 where no literal comes before the
+// match, and then each repeat code names the offset one place on
+static void zstd_libzstd_repeats_moved(unsigned int *rep, unsigned int off_base, unsigned int ll0)
+{
+    if (off_base > ZSTD_REPEATS)
+    {
+        rep[2] = rep[1];
+        rep[1] = rep[0];
+        rep[0] = off_base - ZSTD_REPEATS;
+        return;
+    }
+    const unsigned int code = off_base - 1u + ll0;
+    if (code == 0u)
+    {
+        return;
+    }
+    const unsigned int offset = (code == ZSTD_REPEATS) ? (rep[0] - 1u) : rep[code];
+    rep[2] = (code >= 2u) ? rep[1] : rep[2];
+    rep[1] = rep[0];
+    rep[0] = offset;
+}
+
+// ZSTD_hash3Ptr: the hash of 3 bytes, the top `bits` bits
+static unsigned int zstd_libzstd_hash3(const unsigned char *at, unsigned int bits)
+{
+    const unsigned int word =
+        (unsigned int)EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = at, .width = MMGR_ENDIAN_32);
+    return ((word << 8u) * ZSTD_LIBZSTD_HASH3_PRIME) >> (32u - bits);
+}
+
+// ZSTD_insertAndFindFirstIndexHash3: each place from `*next3` to `ip` put in the hash of 3 bytes. The answer is the
+// latest place of the key at `ip`
+static unsigned int zstd_libzstd_hash3_first(ZstdLibzstdFrame *f, unsigned int *next3, unsigned long long ip)
+{
+    const unsigned int target = (unsigned int)ip + ZSTD_LIBZSTD_START;
+    for (unsigned int index = *next3; index < target; index += 1u)
+    {
+        f->hash_small[zstd_libzstd_hash3(&f->in[index - ZSTD_LIBZSTD_START], f->hash3_log)] = index;
+    }
+    *next3 = target;
+    return f->hash_small[zstd_libzstd_hash3(&f->in[ip], f->hash3_log)];
+}
+
+// ZSTD_insertBt1: the place at index `current` sorted into the binary tree of its key, which the tree updates to
+// `target`. The walk compares 2 to the power of the search bits candidates at most. The answer is the count of places
+// to step on: past the longest match, less 8, or part of a match past 384 bytes
+static unsigned int zstd_libzstd_tree_inserted(ZstdLibzstdFrame *f, unsigned int current, unsigned long long end,
+                                               unsigned int target)
+{
+    const unsigned char *const in = f->in;
+    const unsigned long long ip = current - ZSTD_LIBZSTD_START;
+    const unsigned int key = zstd_libzstd_hash(&in[ip], f->hash_log, zstd_libzstd_search_match(f));
+    const unsigned int mask = (1u << (f->chain_log - 1u)) - 1u;
+    const unsigned int low = (mask >= current) ? 0u : (current - mask);
+    const unsigned int floor = zstd_libzstd_lowest(f, target);
+    unsigned int *const tree = f->chain;
+    unsigned int index = f->hash_long[key];
+    unsigned int dropped = 0u;
+    unsigned int *smaller = &tree[2u * (current & mask)];
+    unsigned int *larger = smaller + 1;
+    unsigned int match_end = current + 9u;
+    unsigned long long best = 8ULL;
+    unsigned long long common_smaller = 0ULL;
+    unsigned long long common_larger = 0ULL;
+    f->hash_long[key] = current;
+    for (unsigned int compares = 1u << f->search_log; (compares > 0u) && (index >= floor); compares -= 1u)
+    {
+        unsigned int *const next = &tree[2u * (index & mask)];
+        const unsigned long long match = index - ZSTD_LIBZSTD_START;
+        unsigned long long length = (common_smaller < common_larger) ? common_smaller : common_larger;
+        length += zstd_libzstd_count(in, ip + length, match + length, end);
+        if (length > best)
+        {
+            best = length;
+            // Explicit cast takes a match of one block at most, which 32 bits hold
+            match_end = (length > (match_end - index)) ? (index + (unsigned int)length) : match_end;
+        }
+        // a match to the end of the block has no next byte to order it by
+        if ((ip + length) == end)
+        {
+            break;
+        }
+        if (in[match + length] < in[ip + length])
+        {
+            *smaller = index;
+            common_smaller = length;
+            if (index <= low)
+            {
+                smaller = &dropped;
+                break;
+            }
+            smaller = next + 1;
+            index = next[1];
+        }
+        else
+        {
+            *larger = index;
+            common_larger = length;
+            if (index <= low)
+            {
+                larger = &dropped;
+                break;
+            }
+            larger = next;
+            index = next[0];
+        }
+    }
+    *smaller = 0u;
+    *larger = 0u;
+    // Explicit cast takes a part of a match of one block at most, which 32 bits hold
+    const unsigned int part =
+        (best > 384ULL) ? (unsigned int)(((best - 384ULL) < 192ULL) ? (best - 384ULL) : 192ULL) : 0u;
+    const unsigned int reach = match_end - (current + 8u);
+    return (part > reach) ? part : reach;
+}
+
+// ZSTD_insertBtAndGetAllMatches with no dictionary: the matches at `ip`, each longer than the one before, into
+// `f->found`. The repeat offsets go first, from `rep`, then the hash of 3 bytes, then the walk down the tree. `ll0` is
+// 1 where no literal comes before the place, and a match must be `least` bytes at least. The answer is the count of
+// matches. The walk puts `ip` in the tree
+static unsigned int zstd_libzstd_matches_sorted(ZstdLibzstdFrame *f, unsigned int *next3, unsigned long long ip,
+                                                unsigned long long end, const unsigned int *rep, unsigned int ll0,
+                                                unsigned int least)
+{
+    const unsigned char *const in = f->in;
+    ZstdLibzstdFound *const found = f->found;
+    const unsigned int sufficient =
+        (f->target_length < (ZSTD_LIBZSTD_OPT_NUM - 1u)) ? f->target_length : (ZSTD_LIBZSTD_OPT_NUM - 1u);
+    const unsigned int current = (unsigned int)ip + ZSTD_LIBZSTD_START;
+    const unsigned int floor = zstd_libzstd_lowest(f, current);
+    unsigned int count = 0u;
+    unsigned long long best = least - 1u;
+    for (unsigned int code = ll0; code < (ZSTD_REPEATS + ll0); code += 1u)
+    {
+        const unsigned int offset = (code == ZSTD_REPEATS) ? (rep[0] - 1u) : rep[code];
+        unsigned long long length = 0ULL;
+        // an offset of 0 wraps past the test, as an offset outside the prefix does
+        if (((offset - 1u) < (current - f->dict_limit)) && ((current - offset) >= floor) &&
+            (EMBED_CALL(memor.cmp, MemoriaCfg, .src = &in[ip], .other = &in[ip - offset], .bytes = least) == 0))
+        {
+            length = zstd_libzstd_count(in, ip + least, ip + least - offset, end) + least;
+        }
+        if (length > best)
+        {
+            best = length;
+            found[count].off_base = code - ll0 + 1u;
+            // Explicit cast takes a match of one block at most, which 32 bits hold
+            found[count].length = (unsigned int)length;
+            count += 1u;
+            if ((length > sufficient) || ((ip + length) == end))
+            {
+                return count;
+            }
+        }
+    }
+    if ((least == 3u) && (best < 3ULL))
+    {
+        const unsigned int index3 = zstd_libzstd_hash3_first(f, next3, ip);
+        if ((index3 >= floor) && ((current - index3) < ZSTD_LIBZSTD_HASH3_REACH))
+        {
+            const unsigned long long length = zstd_libzstd_count(in, ip, index3 - ZSTD_LIBZSTD_START, end);
+            if (length >= 3ULL)
+            {
+                best = length;
+                found[0].off_base = (current - index3) + ZSTD_REPEATS;
+                // Explicit cast takes a match of one block at most, which 32 bits hold
+                found[0].length = (unsigned int)length;
+                count = 1u;
+                // the longest match there can be: the tree takes no place at `ip`
+                if ((length > sufficient) || ((ip + length) == end))
+                {
+                    f->next_to_update = current + 1u;
+                    return 1u;
+                }
+            }
+        }
+    }
+    const unsigned int key = zstd_libzstd_hash(&in[ip], f->hash_log, zstd_libzstd_search_match(f));
+    const unsigned int mask = (1u << (f->chain_log - 1u)) - 1u;
+    const unsigned int low = (mask >= current) ? 0u : (current - mask);
+    unsigned int *const tree = f->chain;
+    unsigned int index = f->hash_long[key];
+    unsigned int dropped = 0u;
+    unsigned int *smaller = &tree[2u * (current & mask)];
+    unsigned int *larger = smaller + 1;
+    unsigned int match_end = current + 9u;
+    unsigned long long common_smaller = 0ULL;
+    unsigned long long common_larger = 0ULL;
+    f->hash_long[key] = current;
+    for (unsigned int compares = 1u << f->search_log; (compares > 0u) && (index >= floor); compares -= 1u)
+    {
+        unsigned int *const next = &tree[2u * (index & mask)];
+        const unsigned long long match = index - ZSTD_LIBZSTD_START;
+        unsigned long long length = (common_smaller < common_larger) ? common_smaller : common_larger;
+        length += zstd_libzstd_count(in, ip + length, match + length, end);
+        if (length > best)
+        {
+            // Explicit casts take a match of one block at most, which 32 bits hold
+            match_end = (length > (match_end - index)) ? (index + (unsigned int)length) : match_end;
+            best = length;
+            found[count].off_base = (current - index) + ZSTD_REPEATS;
+            found[count].length = (unsigned int)length;
+            count += 1u;
+            // a match past the table of the parse, or to the end of the block, ends the walk
+            if ((length > ZSTD_LIBZSTD_OPT_NUM) || ((ip + length) == end))
+            {
+                break;
+            }
+        }
+        if (in[match + length] < in[ip + length])
+        {
+            *smaller = index;
+            common_smaller = length;
+            if (index <= low)
+            {
+                smaller = &dropped;
+                break;
+            }
+            smaller = next + 1;
+            index = next[1];
+        }
+        else
+        {
+            *larger = index;
+            common_larger = length;
+            if (index <= low)
+            {
+                larger = &dropped;
+                break;
+            }
+            larger = next;
+            index = next[0];
+        }
+    }
+    *smaller = 0u;
+    *larger = 0u;
+    // the tables skip the places of a long match
+    f->next_to_update = match_end - 8u;
+    return count;
+}
+
+// ZSTD_btGetAllMatches: the matches at `ip`, after each place before it goes in the tree. A place that the tree
+// skipped finds none
+static unsigned int zstd_libzstd_matches_found(ZstdLibzstdFrame *f, unsigned int *next3, unsigned long long ip,
+                                               unsigned long long end, const unsigned int *rep, unsigned int ll0,
+                                               unsigned int least)
+{
+    const unsigned int current = (unsigned int)ip + ZSTD_LIBZSTD_START;
+    if (current < f->next_to_update)
+    {
+        return 0u;
+    }
+    // ZSTD_updateTree_internal
+    for (unsigned int index = f->next_to_update; index < current;)
+    {
+        index += zstd_libzstd_tree_inserted(f, index, end, current);
+    }
+    f->next_to_update = current;
+    return zstd_libzstd_matches_sorted(f, next3, ip, end, rep, ll0, least);
+}
+
+// The prices of the first matches of a stretch of the parse at `ip`, from place 1 to the end of the longest. The
+// places before the least match take no match. The answer is the last place
+static unsigned int zstd_libzstd_optimal_first(ZstdLibzstdFrame *f, unsigned int count, unsigned int least)
+{
+    ZstdLibzstdStretch *const opt = f->stretches;
+    const ZstdLibzstdFound *const found = f->found;
+    const ZstdLibzstdPrices *const p = &f->prices;
+    unsigned int pos = 1u;
+    for (; pos < least; pos += 1u)
+    {
+        opt[pos].price = ZSTD_LIBZSTD_PRICE_MAX;
+        opt[pos].match_length = 0u;
+        opt[pos].literal_length = opt[0].literal_length + pos;
+    }
+    for (unsigned int at = 0u; at < count; at += 1u)
+    {
+        for (; pos <= found[at].length; pos += 1u)
+        {
+            opt[pos].match_length = pos;
+            opt[pos].off_base = found[at].off_base;
+            opt[pos].literal_length = 0u;
+            opt[pos].price = opt[0].price + zstd_libzstd_match_price(p, found[at].off_base, pos) +
+                             zstd_libzstd_literal_length_price(p, 0u);
+        }
+    }
+    opt[pos].price = ZSTD_LIBZSTD_PRICE_MAX;
+    return pos - 1u;
+}
+
+// The place `cur` takes one literal more where that costs no more than its own path. Where a match ended there, at
+// level 2 the next place may take that match and one literal. Then a match that ends at `cur` moves the repeat
+// offsets. The answer is the last place
+static unsigned int zstd_libzstd_optimal_literal(ZstdLibzstdFrame *f, unsigned long long ip, unsigned long long end,
+                                                 unsigned int cur, unsigned int last_pos)
+{
+    ZstdLibzstdStretch *const opt = f->stretches;
+    const ZstdLibzstdPrices *const p = &f->prices;
+    const unsigned char *const in = f->in;
+    const unsigned int literal_length = opt[cur - 1u].literal_length + 1u;
+    const int price = opt[cur - 1u].price + zstd_libzstd_literal_price(p, in[ip + cur - 1u]) +
+                      zstd_libzstd_literal_length_step(p, literal_length);
+    if (price <= opt[cur].price)
+    {
+        const ZstdLibzstdStretch previous = opt[cur];
+        opt[cur] = opt[cur - 1u];
+        opt[cur].literal_length = literal_length;
+        opt[cur].price = price;
+        if ((p->level >= 1u) && (previous.literal_length == 0u) && (zstd_libzstd_literal_length_step(p, 1u) < 0) &&
+            ((ip + cur) < end))
+        {
+            const int next_literal = zstd_libzstd_literal_price(p, in[ip + cur]);
+            const int with_one = previous.price + next_literal + zstd_libzstd_literal_length_step(p, 1u);
+            const int with_more = price + next_literal + zstd_libzstd_literal_length_step(p, literal_length + 1u);
+            if ((with_one < with_more) && (with_one < opt[cur + 1u].price))
+            {
+                const unsigned int before = cur - previous.match_length;
+                opt[cur + 1u] = previous;
+                EMBED_CALL(memor.cpy, MemoriaCfg, .dst = opt[cur + 1u].rep, .src = opt[before].rep,
+                           .bytes = EMBED_SIZEOF(opt[before].rep));
+                zstd_libzstd_repeats_moved(opt[cur + 1u].rep, previous.off_base,
+                                           (opt[before].literal_length == 0u) ? 1u : 0u);
+                opt[cur + 1u].literal_length = 1u;
+                opt[cur + 1u].price = with_one;
+                last_pos = (last_pos < (cur + 1u)) ? (cur + 1u) : last_pos;
+            }
+        }
+    }
+    if (opt[cur].literal_length == 0u)
+    {
+        const unsigned int before = cur - opt[cur].match_length;
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = opt[cur].rep, .src = opt[before].rep,
+                   .bytes = EMBED_SIZEOF(opt[before].rep));
+        zstd_libzstd_repeats_moved(opt[cur].rep, opt[cur].off_base, (opt[before].literal_length == 0u) ? 1u : 0u);
+    }
+    return last_pos;
+}
+
+// The prices of the matches at place `cur` of the stretch at `ip`, each length from the longest down. A place past
+// the last one before takes the match, and so does one where the match costs less. Level 0 stops at the first match
+// that costs no less. The answer is the last place
+static unsigned int zstd_libzstd_optimal_matched(ZstdLibzstdFrame *f, unsigned int count, unsigned int cur,
+                                                 unsigned int last_pos, unsigned int least)
+{
+    ZstdLibzstdStretch *const opt = f->stretches;
+    const ZstdLibzstdFound *const found = f->found;
+    const ZstdLibzstdPrices *const p = &f->prices;
+    const int base_price = opt[cur].price + zstd_libzstd_literal_length_price(p, 0u);
+    for (unsigned int at = 0u; at < count; at += 1u)
+    {
+        const unsigned int first = (at > 0u) ? (found[at - 1u].length + 1u) : least;
+        for (unsigned int length = found[at].length; length >= first; length -= 1u)
+        {
+            const unsigned int pos = cur + length;
+            const int price = base_price + zstd_libzstd_match_price(p, found[at].off_base, length);
+            if ((pos > last_pos) || (price < opt[pos].price))
+            {
+                // each empty place before the match takes the price of no path, and no match ends there
+                while (last_pos < pos)
+                {
+                    last_pos += 1u;
+                    opt[last_pos].price = ZSTD_LIBZSTD_PRICE_MAX;
+                    opt[last_pos].literal_length = 1u;
+                }
+                opt[pos].match_length = length;
+                opt[pos].off_base = found[at].off_base;
+                opt[pos].literal_length = 0u;
+                opt[pos].price = price;
+            }
+            else if (p->level == 0u)
+            {
+                break;
+            }
+        }
+    }
+    opt[last_pos + 1u].price = ZSTD_LIBZSTD_PRICE_MAX;
+    return last_pos;
+}
+
+// The shortest path of the stretch at `ip` into the sequences, from its last match `last` back to its start. The
+// match starts at place `cur`. `rep` takes the repeat offsets at the end of the path. The answer is the new anchor
+static unsigned long long zstd_libzstd_optimal_stored(ZstdLibzstdFrame *f, unsigned int *rep, ZstdLibzstdStretch last,
+                                                      unsigned int cur, unsigned long long anchor)
+{
+    ZstdLibzstdStretch *const opt = f->stretches;
+    if (last.literal_length == 0u)
+    {
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = rep, .src = opt[cur].rep, .bytes = EMBED_SIZEOF(last.rep));
+        zstd_libzstd_repeats_moved(rep, last.off_base, (opt[cur].literal_length == 0u) ? 1u : 0u);
+    }
+    else
+    {
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = rep, .src = last.rep, .bytes = EMBED_SIZEOF(last.rep));
+        cur -= last.literal_length;
+    }
+    // The path goes into the table back from place `cur` + 2, over the places that it read. Each stretch becomes a
+    // sequence: the literals before a match, then the match. The literals after the last match stay for the next
+    // stretch
+    const unsigned int store_end = cur + 2u;
+    unsigned int store_start = store_end;
+    unsigned int stretch_pos = cur;
+    opt[store_end] = last;
+    ZstdLibzstdStretch next = opt[stretch_pos];
+    opt[store_start].literal_length = next.literal_length;
+    while (next.match_length != 0u)
+    {
+        store_start -= 1u;
+        opt[store_start] = next;
+        stretch_pos -= next.literal_length + next.match_length;
+        next = opt[stretch_pos];
+        opt[store_start].literal_length = next.literal_length;
+    }
+    for (unsigned int at = store_start; at <= store_end; at += 1u)
+    {
+        const ZstdLibzstdStretch one = opt[at];
+        zstd_libzstd_prices_counted(f, one.literal_length, anchor, one.off_base, one.match_length);
+        zstd_libzstd_stored(f, one.literal_length, anchor, one.off_base, one.match_length);
+        anchor += (unsigned long long)one.literal_length + one.match_length;
+    }
+    zstd_libzstd_prices_based(&f->prices);
+    return anchor;
+}
+
+// ZSTD_compressBlock_opt_generic with no dictionary: the sequences of the block from `start` of `size` bytes, its
+// repeat offsets in `rep`. From each place with a match, the parse weighs the prices of the paths to each place past
+// it. A match past the target length, or past the table, ends the stretch. The shortest path to its end becomes
+// sequences. The answer is the literals the block ends with
+static unsigned long long zstd_libzstd_optimal(ZstdLibzstdFrame *f, unsigned int *rep, unsigned long long start,
+                                               unsigned long long size)
+{
+    ZstdLibzstdStretch *const opt = f->stretches;
+    const ZstdLibzstdFound *const found = f->found;
+    const ZstdLibzstdPrices *const p = &f->prices;
+    const unsigned long long end = start + size;
+    const unsigned int sufficient =
+        (f->target_length < (ZSTD_LIBZSTD_OPT_NUM - 1u)) ? f->target_length : (ZSTD_LIBZSTD_OPT_NUM - 1u);
+    const unsigned int least = (f->min_match == 3u) ? 3u : 4u;
+    const unsigned long long prefix = f->dict_limit - ZSTD_LIBZSTD_START;
+    unsigned int next3 = f->next_to_update;
+    unsigned long long anchor = start;
+    unsigned long long ip = start + ((start == prefix) ? 1ULL : 0ULL);
+    ZstdLibzstdStretch last;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &last, .bytes = EMBED_SIZEOF(last), .val = 0);
+    zstd_libzstd_prices_begun(f, start, size);
+    // the last match starts 8 bytes before the end of the block at most
+    while ((ip + 8ULL) < end)
+    {
+        // Explicit cast takes literals of one block at most, which 32 bits hold
+        const unsigned int literal_length = (unsigned int)(ip - anchor);
+        const unsigned int count =
+            zstd_libzstd_matches_found(f, &next3, ip, end, rep, (literal_length == 0u) ? 1u : 0u, least);
+        if (count == 0u)
+        {
+            ip += 1ULL;
+            continue;
+        }
+        opt[0].match_length = 0u;
+        opt[0].literal_length = literal_length;
+        opt[0].price = zstd_libzstd_literal_length_price(p, literal_length);
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = opt[0].rep, .src = rep, .bytes = EMBED_SIZEOF(opt[0].rep));
+        unsigned int cur = 0u;
+        unsigned int last_pos = 0u;
+        unsigned int ended = 0u;
+        if (found[count - 1u].length > sufficient)
+        {
+            last.literal_length = 0u;
+            last.match_length = found[count - 1u].length;
+            last.off_base = found[count - 1u].off_base;
+            last_pos = last.match_length;
+            ended = 1u;
+        }
+        else
+        {
+            last_pos = zstd_libzstd_optimal_first(f, count, least);
+        }
+        for (cur = (ended != 0u) ? 0u : 1u; (ended == 0u) && (cur <= last_pos); cur += 1u)
+        {
+            const unsigned long long inr = ip + cur;
+            last_pos = zstd_libzstd_optimal_literal(f, ip, end, cur, last_pos);
+            if ((inr + 8ULL) > end)
+            {
+                continue;
+            }
+            if (cur == last_pos)
+            {
+                break;
+            }
+            // Level 0 skips a place whose next place costs no more than half a bit past it. Explicit cast takes half
+            // the cost of a bit, which int holds
+            if ((p->level == 0u) && (opt[cur + 1u].price <= (opt[cur].price + (int)(ZSTD_LIBZSTD_BIT_COST / 2u))))
+            {
+                continue;
+            }
+            const unsigned int more = zstd_libzstd_matches_found(f, &next3, inr, end, opt[cur].rep,
+                                                                 (opt[cur].literal_length == 0u) ? 1u : 0u, least);
+            if (more == 0u)
+            {
+                continue;
+            }
+            const unsigned int longest = found[more - 1u].length;
+            if ((longest > sufficient) || ((cur + longest) >= ZSTD_LIBZSTD_OPT_NUM) || ((inr + longest) >= end))
+            {
+                last.match_length = longest;
+                last.off_base = found[more - 1u].off_base;
+                last.literal_length = 0u;
+                last_pos = cur + longest;
+                ended = 1u;
+                break;
+            }
+            last_pos = zstd_libzstd_optimal_matched(f, more, cur, last_pos, least);
+        }
+        if (ended == 0u)
+        {
+            last = opt[last_pos];
+            cur = last_pos - last.match_length;
+        }
+        // all matches became literals: the parse goes on past them
+        if (last.match_length == 0u)
+        {
+            ip += last_pos;
+            continue;
+        }
+        anchor = zstd_libzstd_optimal_stored(f, rep, last, cur, anchor);
+        ip = anchor;
+    }
+    return end - anchor;
+}
+
+// The prices of the first matches of the parse of 1.5.5 at `ip`, each place a sequence of the literals before `ip` and
+// one match. The places before the least match take no price. The answer is the last place
+static unsigned int zstd_libzstd_sequences_first(ZstdLibzstdFrame *f, unsigned int count, unsigned int least)
+{
+    ZstdLibzstdStretch *const opt = f->stretches;
+    const ZstdLibzstdFound *const found = f->found;
+    const ZstdLibzstdPrices *const p = &f->prices;
+    const int literals_price = opt[0].price + zstd_libzstd_literal_length_price(p, 0u);
+    unsigned int pos = 1u;
+    for (; pos < least; pos += 1u)
+    {
+        opt[pos].price = ZSTD_LIBZSTD_PRICE_MAX;
+    }
+    for (unsigned int at = 0u; at < count; at += 1u)
+    {
+        for (; pos <= found[at].length; pos += 1u)
+        {
+            opt[pos].match_length = pos;
+            opt[pos].off_base = found[at].off_base;
+            opt[pos].literal_length = opt[0].literal_length;
+            opt[pos].price = literals_price + zstd_libzstd_match_price(p, found[at].off_base, pos);
+        }
+    }
+    return pos - 1u;
+}
+
+// The place `cur` of the parse of 1.5.5 takes one literal more where that costs no more than its own sequence. Then
+// it takes its repeat offsets: after its match, or as the place before it
+static void zstd_libzstd_sequences_literal(ZstdLibzstdFrame *f, unsigned long long ip, unsigned int cur)
+{
+    ZstdLibzstdStretch *const opt = f->stretches;
+    const ZstdLibzstdPrices *const p = &f->prices;
+    const unsigned int literal_length = (opt[cur - 1u].match_length == 0u) ? (opt[cur - 1u].literal_length + 1u) : 1u;
+    const int price = opt[cur - 1u].price + zstd_libzstd_literal_price(p, f->in[ip + cur - 1u]) +
+                      zstd_libzstd_literal_length_step(p, literal_length);
+    if (price <= opt[cur].price)
+    {
+        opt[cur].match_length = 0u;
+        opt[cur].off_base = 0u;
+        opt[cur].literal_length = literal_length;
+        opt[cur].price = price;
+    }
+    const unsigned int before = cur - ((opt[cur].match_length != 0u) ? opt[cur].match_length : 1u);
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = opt[cur].rep, .src = opt[before].rep, .bytes = EMBED_SIZEOF(opt[cur].rep));
+    if (opt[cur].match_length != 0u)
+    {
+        zstd_libzstd_repeats_moved(opt[cur].rep, opt[cur].off_base, (opt[cur].literal_length == 0u) ? 1u : 0u);
+    }
+}
+
+// The prices of the matches at place `cur` of the parse of 1.5.5, after `literals` literals. Each length goes from
+// the longest down, as in zstd_libzstd_optimal_matched. The answer is the last place
+static unsigned int zstd_libzstd_sequences_matched(ZstdLibzstdFrame *f, unsigned int count, unsigned int cur,
+                                                   unsigned int last_pos, unsigned int least, unsigned int literals)
+{
+    ZstdLibzstdStretch *const opt = f->stretches;
+    const ZstdLibzstdFound *const found = f->found;
+    const ZstdLibzstdPrices *const p = &f->prices;
+    const int base_price = opt[cur].price + zstd_libzstd_literal_length_price(p, 0u);
+    for (unsigned int at = 0u; at < count; at += 1u)
+    {
+        const unsigned int first = (at > 0u) ? (found[at - 1u].length + 1u) : least;
+        for (unsigned int length = found[at].length; length >= first; length -= 1u)
+        {
+            const unsigned int pos = cur + length;
+            const int price = base_price + zstd_libzstd_match_price(p, found[at].off_base, length);
+            if ((pos > last_pos) || (price < opt[pos].price))
+            {
+                while (last_pos < pos)
+                {
+                    opt[last_pos + 1u].price = ZSTD_LIBZSTD_PRICE_MAX;
+                    last_pos += 1u;
+                }
+                opt[pos].match_length = length;
+                opt[pos].off_base = found[at].off_base;
+                opt[pos].literal_length = literals;
+                opt[pos].price = price;
+            }
+            else if (p->level == 0u)
+            {
+                break;
+            }
+        }
+    }
+    return last_pos;
+}
+
+// The shortest path of the parse of 1.5.5 into the sequences, from its last sequence `last` back to place 0. The last
+// sequence starts at place `cur`, and it can hold literals alone. `rep` takes the repeat offsets at its end. `*ip`
+// takes the next place to parse. The answer is the new anchor
+static unsigned long long zstd_libzstd_sequences_stored(ZstdLibzstdFrame *f, unsigned int *rep, ZstdLibzstdStretch last,
+                                                        unsigned int cur, unsigned long long anchor,
+                                                        unsigned long long *ip)
+{
+    ZstdLibzstdStretch *const opt = f->stretches;
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = rep, .src = opt[cur].rep, .bytes = EMBED_SIZEOF(last.rep));
+    if (last.match_length != 0u)
+    {
+        zstd_libzstd_repeats_moved(rep, last.off_base, (last.literal_length == 0u) ? 1u : 0u);
+    }
+    // the path goes into the table back from place `cur` + 1, over the places that it read
+    const unsigned int store_end = cur + 1u;
+    unsigned int store_start = store_end;
+    unsigned int sequence_pos = cur;
+    opt[store_end] = last;
+    while (sequence_pos > 0u)
+    {
+        const unsigned int back = opt[sequence_pos].literal_length + opt[sequence_pos].match_length;
+        store_start -= 1u;
+        opt[store_start] = opt[sequence_pos];
+        sequence_pos = (sequence_pos > back) ? (sequence_pos - back) : 0u;
+    }
+    for (unsigned int at = store_start; at <= store_end; at += 1u)
+    {
+        const ZstdLibzstdStretch one = opt[at];
+        // literals alone end the path: the next parse starts past them, and the anchor stays
+        if (one.match_length == 0u)
+        {
+            *ip = anchor + one.literal_length;
+            continue;
+        }
+        zstd_libzstd_prices_counted(f, one.literal_length, anchor, one.off_base, one.match_length);
+        zstd_libzstd_stored(f, one.literal_length, anchor, one.off_base, one.match_length);
+        anchor += (unsigned long long)one.literal_length + one.match_length;
+        *ip = anchor;
+    }
+    zstd_libzstd_prices_based(&f->prices);
+    return anchor;
+}
+
+// ZSTD_compressBlock_opt_generic of 1.5.5 with no dictionary. Each place holds a sequence, the literals
+// before a match and then the match, or literals alone. The parse ends a stretch only at a match past the target
+// length or past the table. The answer is the literals the block ends with
+static unsigned long long zstd_libzstd_sequences_parsed(ZstdLibzstdFrame *f, unsigned int *rep,
+                                                        unsigned long long start, unsigned long long size)
+{
+    ZstdLibzstdStretch *const opt = f->stretches;
+    const ZstdLibzstdFound *const found = f->found;
+    const ZstdLibzstdPrices *const p = &f->prices;
+    const unsigned long long end = start + size;
+    const unsigned int sufficient =
+        (f->target_length < (ZSTD_LIBZSTD_OPT_NUM - 1u)) ? f->target_length : (ZSTD_LIBZSTD_OPT_NUM - 1u);
+    const unsigned int least = (f->min_match == 3u) ? 3u : 4u;
+    const unsigned long long prefix = f->dict_limit - ZSTD_LIBZSTD_START;
+    unsigned int next3 = f->next_to_update;
+    unsigned long long anchor = start;
+    unsigned long long ip = start + ((start == prefix) ? 1ULL : 0ULL);
+    ZstdLibzstdStretch last;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &last, .bytes = EMBED_SIZEOF(last), .val = 0);
+    zstd_libzstd_prices_begun(f, start, size);
+    while ((ip + 8ULL) < end)
+    {
+        // Explicit cast takes literals of one block at most, which 32 bits hold
+        const unsigned int literal_length = (unsigned int)(ip - anchor);
+        const unsigned int count =
+            zstd_libzstd_matches_found(f, &next3, ip, end, rep, (literal_length == 0u) ? 1u : 0u, least);
+        if (count == 0u)
+        {
+            ip += 1ULL;
+            continue;
+        }
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = opt[0].rep, .src = rep, .bytes = EMBED_SIZEOF(opt[0].rep));
+        opt[0].match_length = 0u;
+        opt[0].literal_length = literal_length;
+        opt[0].price = zstd_libzstd_literal_length_price(p, literal_length);
+        unsigned int cur = 0u;
+        unsigned int last_pos = 0u;
+        unsigned int ended = 0u;
+        if (found[count - 1u].length > sufficient)
+        {
+            last.literal_length = literal_length;
+            last.match_length = found[count - 1u].length;
+            last.off_base = found[count - 1u].off_base;
+            ended = 1u;
+        }
+        else
+        {
+            last_pos = zstd_libzstd_sequences_first(f, count, least);
+        }
+        for (cur = (ended != 0u) ? 0u : 1u; (ended == 0u) && (cur <= last_pos); cur += 1u)
+        {
+            const unsigned long long inr = ip + cur;
+            zstd_libzstd_sequences_literal(f, ip, cur);
+            if ((inr + 8ULL) > end)
+            {
+                continue;
+            }
+            if (cur == last_pos)
+            {
+                break;
+            }
+            // Level 0 skips a place whose next place costs no more than half a bit past it. Explicit cast takes half
+            // the cost of a bit, which int holds
+            if ((p->level == 0u) && (opt[cur + 1u].price <= (opt[cur].price + (int)(ZSTD_LIBZSTD_BIT_COST / 2u))))
+            {
+                continue;
+            }
+            const unsigned int literals = (opt[cur].match_length == 0u) ? opt[cur].literal_length : 0u;
+            const unsigned int more = zstd_libzstd_matches_found(f, &next3, inr, end, opt[cur].rep,
+                                                                 (opt[cur].match_length != 0u) ? 1u : 0u, least);
+            if (more == 0u)
+            {
+                continue;
+            }
+            const unsigned int longest = found[more - 1u].length;
+            if ((longest > sufficient) || ((cur + longest) >= ZSTD_LIBZSTD_OPT_NUM))
+            {
+                last.match_length = longest;
+                last.off_base = found[more - 1u].off_base;
+                last.literal_length = literals;
+                // The last sequence starts where its literals start. Where they start before `ip`, the place wraps
+                // past 0, and the sequence starts at place 0
+                cur -= (opt[cur].match_length == 0u) ? opt[cur].literal_length : 0u;
+                cur = (cur > ZSTD_LIBZSTD_OPT_NUM) ? 0u : cur;
+                ended = 1u;
+                break;
+            }
+            last_pos = zstd_libzstd_sequences_matched(f, more, cur, last_pos, least, literals);
+        }
+        if (ended == 0u)
+        {
+            last = opt[last_pos];
+            const unsigned int total = last.literal_length + last.match_length;
+            cur = (last_pos > total) ? (last_pos - total) : 0u;
+        }
+        anchor = zstd_libzstd_sequences_stored(f, rep, last, cur, anchor, &ip);
+    }
+    return end - anchor;
+}
+
+// The optimal parse of the frame's release: by stretches from 1.5.6, and by sequences in 1.5.5
+static unsigned long long zstd_libzstd_parsed(ZstdLibzstdFrame *f, unsigned int *rep, unsigned long long start,
+                                              unsigned long long size)
+{
+    if (f->release == ZSTD_LIBZSTD_RELEASE_155)
+    {
+        return zstd_libzstd_sequences_parsed(f, rep, start, size);
+    }
+    return zstd_libzstd_optimal(f, rep, start, size);
+}
+
+// ZSTD_compressBlock_btultra2: the first block of a frame with more than 8 bytes, parsed twice. The first parse only
+// gives the counts. It keeps no sequence and no repeat offset, and its places leave the tables. Each later block, and
+// each block of btopt and btultra, takes one parse
+static unsigned long long zstd_libzstd_optimal_twice(ZstdLibzstdFrame *f, unsigned int *rep, unsigned long long start,
+                                                     unsigned long long size)
+{
+    if ((f->prices.literal_length_sum == 0u) && ((start + ZSTD_LIBZSTD_START) == f->dict_limit) &&
+        (size > ZSTD_LIBZSTD_PREDEFINED_MOST))
+    {
+        unsigned int sink[ZSTD_REPEATS] = {rep[0], rep[1], rep[2]};
+        (void)zstd_libzstd_parsed(f, sink, start, size);
+        f->sequence_count = 0ULL;
+        f->literal_count = 0ULL;
+        // libzstd moves the window past the first parse. Its places then fall below the window, as 0 does here
+        EMBED_CALL(memor.set, MemoriaCfg, .dst = f->hash_long,
+                   .bytes = (1ULL << f->hash_log) * EMBED_SIZEOF(unsigned int), .val = 0);
+        if (f->hash3_log != 0u)
+        {
+            EMBED_CALL(memor.set, MemoriaCfg, .dst = f->hash_small,
+                       .bytes = (1ULL << f->hash3_log) * EMBED_SIZEOF(unsigned int), .val = 0);
+        }
+        f->next_to_update = f->dict_limit;
+    }
+    return zstd_libzstd_parsed(f, rep, start, size);
+}
+
 // fpDistance: the sum over the `slots` slots of |left[n] * right_count - right[n] * left_count|
 static unsigned long long zstd_libzstd_split_distance(const unsigned int *left, unsigned long long left_count,
                                                       const unsigned int *right, unsigned long long right_count,
@@ -1390,7 +2457,7 @@ static unsigned long long zstd_libzstd_split_borders(const unsigned char *block)
 static unsigned long long zstd_libzstd_block_sized(const ZstdLibzstdFrame *f, unsigned long long start,
                                                    unsigned long long remaining)
 {
-    static const unsigned int levels[ZSTD_LIBZSTD_BTLAZY2 + 1u] = {0u, 0u, 0u, 1u, 1u, 2u, 2u};
+    static const unsigned int levels[ZSTD_LIBZSTD_BTULTRA2 + 1u] = {0u, 0u, 0u, 1u, 1u, 2u, 2u, 3u, 3u, 3u};
     const unsigned long long fits = (remaining < f->block_size) ? remaining : f->block_size;
     if ((f->release != ZSTD_LIBZSTD_RELEASE_157) || (remaining < ZSTD_LIBZSTD_SPLIT_BLOCK) ||
         (f->block_size < ZSTD_LIBZSTD_SPLIT_BLOCK) || (f->savings < ZSTD_LIBZSTD_SPLIT_SAVINGS))
@@ -1414,14 +2481,9 @@ static int zstd_libzstd_one_byte(const unsigned char *bytes, unsigned long long 
     return 1;
 }
 
-// ZSTD_compressBlock_internal: the block from `start` coded into `f->block`. The answer is its coded bytes, 1 where it
-// goes as one repeated byte, 0 where it goes raw, or -1 where libzstd gives an error
-static long long zstd_libzstd_block_coded(ZstdLibzstdFrame *f, unsigned long long start, unsigned long long size)
+// ZSTD_buildSeqStore: the sequences and the literals of the block from `start`, and its repeat offsets at its end
+static void zstd_libzstd_block_parsed(ZstdLibzstdFrame *f, unsigned long long start, unsigned long long size)
 {
-    if (size < ZSTD_LIBZSTD_BLOCK_LEAST)
-    {
-        return 0LL;
-    }
     f->sequence_count = 0ULL;
     f->literal_count = 0ULL;
     // ZSTD_buildSeqStore: after a long match, the tables take 192 places before the block at most
@@ -1444,9 +2506,17 @@ static long long zstd_libzstd_block_coded(ZstdLibzstdFrame *f, unsigned long lon
     {
         last = zstd_libzstd_dfast(f, f->next->rep, start, size);
     }
-    else
+    else if (f->strategy < ZSTD_LIBZSTD_BTOPT)
     {
         last = zstd_libzstd_lazy(f, f->next->rep, start, size);
+    }
+    else if (f->strategy < ZSTD_LIBZSTD_BTULTRA2)
+    {
+        last = zstd_libzstd_parsed(f, f->next->rep, start, size);
+    }
+    else
+    {
+        last = zstd_libzstd_optimal_twice(f, f->next->rep, start, size);
     }
     if (last != 0ULL)
     {
@@ -1454,17 +2524,58 @@ static long long zstd_libzstd_block_coded(ZstdLibzstdFrame *f, unsigned long lon
                    .bytes = last);
     }
     f->literal_count += last;
+}
+
+// The sequences of the block from sequence `first` up to sequence `end`, with the room of their codes
+static ZstdLibzstdSequences zstd_libzstd_part_sequences(const ZstdLibzstdFrame *f, unsigned long long first,
+                                                        unsigned long long end)
+{
+    const ZstdLibzstdSequences part = {f->sequences + first, end - first, f->codes + first,
+                                       f->codes + f->sequence_room + first,
+                                       f->codes + (2ULL * f->sequence_room) + first};
+    return part;
+}
+
+// ZSTD_countSeqStoreLiteralsBytes: the literals of the block's sequences before sequence `index`
+static unsigned long long zstd_libzstd_literals_before(const ZstdLibzstdFrame *f, unsigned long long index)
+{
+    unsigned long long count = 0ULL;
+    for (unsigned long long n = 0ULL; n < index; n += 1ULL)
+    {
+        count += f->sequences[n].literal_length;
+    }
+    return count;
+}
+
+// ZSTD_deriveSeqStoreChunk: the literals of the sequences from `first` up to `end`. The part that ends the block also
+// takes the literals after its last sequence. `*before` takes the literals before the part
+static unsigned long long zstd_libzstd_part_literals(const ZstdLibzstdFrame *f, unsigned long long first,
+                                                     unsigned long long end, unsigned long long *before)
+{
+    *before = zstd_libzstd_literals_before(f, first);
+    if (end == f->sequence_count)
+    {
+        return f->literal_count - *before;
+    }
+    return zstd_libzstd_literals_before(f, end) - *before;
+}
+
+// ZSTD_entropyCompressSeqStore, then the end of ZSTD_compressBlock_internal: `count` literals and the sequences of
+// `part` coded into `f->block`, for the `size` bytes of the input from `start`. The answer is the coded bytes. It is 1
+// where they go as one repeated byte, 0 where they go raw, and -1 where libzstd gives an error. Coded bytes take the
+// tables for the next block
+static long long zstd_libzstd_part_coded(ZstdLibzstdFrame *f, const unsigned char *literals, unsigned long long count,
+                                         const ZstdLibzstdSequences *part, unsigned long long start,
+                                         unsigned long long size)
+{
     ZstdWriter writer = {f->block, ZSTD_LIBZSTD_BLOCK_ROOM, 0ULL, 0ULL, 0u, 0};
-    const unsigned int suspect =
-        ((f->sequence_count == 0ULL) || ((f->literal_count / f->sequence_count) >= 20ULL)) ? 1u : 0u;
+    const unsigned int suspect = ((part->count == 0ULL) || ((count / part->count) >= 20ULL)) ? 1u : 0u;
     // ZSTD_literalsCompressionIsDisabled: a fast search with a target length sends its literals raw
     const unsigned int raw = ((f->strategy == ZSTD_LIBZSTD_FAST) && (f->target_length > 0u)) ? 1u : 0u;
-    (void)zstd_libzstd_literals_put(&writer, f->literals, f->literal_count, &f->previous->entropy, &f->next->entropy,
-                                    f->strategy, suspect, raw);
-    const ZstdLibzstdSequences block = {f->sequences, f->sequence_count, f->codes, f->codes + f->sequence_room,
-                                        f->codes + (2ULL * f->sequence_room)};
+    (void)zstd_libzstd_literals_put(&writer, literals, count, &f->previous->entropy, &f->next->entropy, f->strategy,
+                                    suspect, raw);
     const int coded = (writer.overflow != 0) ? 0
-                                             : zstd_libzstd_sequences_put(&writer, &block, &f->previous->entropy,
+                                             : zstd_libzstd_sequences_put(&writer, part, &f->previous->entropy,
                                                                           &f->next->entropy, f->strategy);
     if (coded < 0)
     {
@@ -1473,7 +2584,7 @@ static long long zstd_libzstd_block_coded(ZstdLibzstdFrame *f, unsigned long lon
     // the room is more than the bytes of the block. A block that overflows it saves nothing and goes raw. libzstd
     // also sends a block raw where its room runs short
     unsigned long long bytes = ((coded == 0) || (writer.overflow != 0)) ? 0ULL : writer.written;
-    if ((bytes != 0ULL) && (bytes >= (size - ((size >> 6u) + 2ULL))))
+    if ((bytes != 0ULL) && (bytes >= (size - zstd_libzstd_gain(size, f->strategy))))
     {
         bytes = 0ULL;
     }
@@ -1491,6 +2602,179 @@ static long long zstd_libzstd_block_coded(ZstdLibzstdFrame *f, unsigned long lon
     return (long long)bytes;
 }
 
+// The `size` bytes of the input from `start` as one block with its header, the last where `last` is 1. `coded` is the
+// answer of zstd_libzstd_part_coded, and the coded bytes wait in `f->block`. The answer is the bytes with the header
+static unsigned long long zstd_libzstd_block_emitted(ZstdLibzstdFrame *f, unsigned long long start,
+                                                     unsigned long long size, long long coded, unsigned int last)
+{
+    if (coded == 0LL)
+    {
+        zstd_libzstd_emitted_word(f, last + (size << 3u), 3u);
+        zstd_libzstd_emitted(f, &f->in[start], size);
+        return size + ZSTD_BLOCK_HEADER;
+    }
+    if (coded == 1LL)
+    {
+        zstd_libzstd_emitted_word(f, last + (1ULL << 1u) + (size << 3u), 3u);
+        zstd_libzstd_emitted(f, &f->in[start], 1ULL);
+        return 1ULL + ZSTD_BLOCK_HEADER;
+    }
+    // Explicit cast widens the coded bytes, which the tests above hold above 1
+    const unsigned long long written = (unsigned long long)coded;
+    zstd_libzstd_emitted_word(f, last + (2ULL << 1u) + (written << 3u), 3u);
+    zstd_libzstd_emitted(f, f->block, written);
+    return written + ZSTD_BLOCK_HEADER;
+}
+
+// The sequences that end each part of a block that libzstd splits, in order. The last is the count of the block's
+// sequences. ZSTD_MAX_NB_BLOCK_SPLITS stops the search at 196 splits. Each search above the one that reaches it can
+// add one more, and a block of 128 KiB has no more than 8 such searches
+typedef struct
+{
+    unsigned long long at[ZSTD_LIBZSTD_SPLITS_MAX + ZSTD_LIBZSTD_SPLIT_DEPTH + 1u];
+    unsigned int count;
+} ZstdLibzstdSplits;
+
+// The bytes that libzstd estimates for the sequences from `first` up to `end` as one block
+static unsigned long long zstd_libzstd_part_estimated(const ZstdLibzstdFrame *f, unsigned long long first,
+                                                      unsigned long long end)
+{
+    unsigned long long before = 0ULL;
+    const unsigned long long count = zstd_libzstd_part_literals(f, first, end, &before);
+    const ZstdLibzstdSequences part = zstd_libzstd_part_sequences(f, first, end);
+    return zstd_libzstd_block_estimated(&f->literals[before], count, &part, &f->previous->entropy, f->strategy);
+}
+
+// ZSTD_deriveBlockSplitsHelper: the sequences from `first` up to `end` split in two halves. They split where the two
+// halves take fewer bytes by their estimates than the whole. Each half then splits in turn, until a part has fewer
+// than 300 sequences
+static void zstd_libzstd_splits_derived(const ZstdLibzstdFrame *f, ZstdLibzstdSplits *splits, unsigned long long first,
+                                        unsigned long long end)
+{
+    if (((end - first) < ZSTD_LIBZSTD_SPLIT_SEQUENCES) || (splits->count >= ZSTD_LIBZSTD_SPLITS_MAX))
+    {
+        return;
+    }
+    const unsigned long long middle = (first + end) / 2ULL;
+    const unsigned long long whole = zstd_libzstd_part_estimated(f, first, end);
+    const unsigned long long head = zstd_libzstd_part_estimated(f, first, middle);
+    const unsigned long long tail = zstd_libzstd_part_estimated(f, middle, end);
+    if ((whole == ZSTD_LIBZSTD_ESTIMATE_FAILED) || (head == ZSTD_LIBZSTD_ESTIMATE_FAILED) ||
+        (tail == ZSTD_LIBZSTD_ESTIMATE_FAILED))
+    {
+        return;
+    }
+    if ((head + tail) < whole)
+    {
+        zstd_libzstd_splits_derived(f, splits, first, middle);
+        splits->at[splits->count] = middle;
+        splits->count += 1u;
+        zstd_libzstd_splits_derived(f, splits, middle, end);
+    }
+}
+
+// ZSTD_deriveBlockSplits: the splits of the parsed block. A block of 4 sequences or fewer takes none
+static void zstd_libzstd_splits_found(ZstdLibzstdFrame *f, ZstdLibzstdSplits *splits)
+{
+    splits->count = 0u;
+    if (f->sequence_count <= 4ULL)
+    {
+        return;
+    }
+    const ZstdLibzstdSequences whole = zstd_libzstd_part_sequences(f, 0ULL, f->sequence_count);
+    zstd_libzstd_codes_made(&whole);
+    zstd_libzstd_splits_derived(f, splits, 0ULL, f->sequence_count);
+    splits->at[splits->count] = f->sequence_count;
+}
+
+// ZSTD_countSeqStoreMatchBytes: the bytes of the matches of the sequences from `first` up to `end`
+static unsigned long long zstd_libzstd_matches_between(const ZstdLibzstdFrame *f, unsigned long long first,
+                                                       unsigned long long end)
+{
+    unsigned long long bytes = 0ULL;
+    for (unsigned long long n = first; n < end; n += 1ULL)
+    {
+        bytes += (unsigned long long)f->sequences[n].match_base + ZSTD_LIBZSTD_MATCH_LEAST;
+    }
+    return bytes;
+}
+
+// ZSTD_resolveRepcodeToRawOffset: the offset that the repeat code of `off_base` names in `rep`
+static unsigned int zstd_libzstd_repeat_offset(const unsigned int *rep, unsigned int off_base, unsigned int ll0)
+{
+    const unsigned int code = off_base - 1u + ll0;
+    return (code == ZSTD_REPEATS) ? (rep[0] - 1u) : rep[code];
+}
+
+// ZSTD_seqStore_resolveOffCodes: the repeat offsets of the decoder in `decoded`, and of the parse in `parsed`, moved
+// over `count` sequences. A part that goes raw sets the decoder's offsets back, and so the two can differ. A repeat
+// code that names another offset for the decoder then takes the parse's offset in full
+static void zstd_libzstd_offsets_resolved(ZstdLibzstdSequence *sequences, unsigned long long count,
+                                          unsigned int *decoded, unsigned int *parsed)
+{
+    for (unsigned long long n = 0ULL; n < count; n += 1ULL)
+    {
+        ZstdLibzstdSequence *const one = &sequences[n];
+        const unsigned int ll0 = (one->literal_length == 0u) ? 1u : 0u;
+        const unsigned int off_base = one->off_base;
+        if (off_base <= ZSTD_REPEATS)
+        {
+            const unsigned int decoder_offset = zstd_libzstd_repeat_offset(decoded, off_base, ll0);
+            const unsigned int parse_offset = zstd_libzstd_repeat_offset(parsed, off_base, ll0);
+            if (decoder_offset != parse_offset)
+            {
+                one->off_base = parse_offset + ZSTD_REPEATS;
+            }
+        }
+        zstd_libzstd_repeats_moved(decoded, one->off_base, ll0);
+        zstd_libzstd_repeats_moved(parsed, off_base, ll0);
+    }
+}
+
+// ZSTD_compressBlock_splitBlock_internal: each part of the parsed block from `start` as its own block with its header.
+// The last part ends the frame where `last` is 1. The next block takes the decoder's repeat offsets. The answer is the
+// bytes written, or 0 where libzstd gives an error
+static unsigned long long zstd_libzstd_parts_put(ZstdLibzstdFrame *f, const ZstdLibzstdSplits *splits,
+                                                 unsigned long long start, unsigned long long size, unsigned int last)
+{
+    unsigned int decoded[ZSTD_REPEATS];
+    unsigned int parsed[ZSTD_REPEATS];
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = decoded, .src = f->previous->rep, .bytes = EMBED_SIZEOF(decoded));
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = parsed, .src = f->previous->rep, .bytes = EMBED_SIZEOF(parsed));
+    unsigned long long written = 0ULL;
+    unsigned long long used = 0ULL;
+    unsigned long long first = 0ULL;
+    for (unsigned int n = 0u; n <= splits->count; n += 1u)
+    {
+        const unsigned long long end = splits->at[n];
+        const unsigned int final = (n == splits->count) ? 1u : 0u;
+        unsigned long long before = 0ULL;
+        const unsigned long long count = zstd_libzstd_part_literals(f, first, end, &before);
+        // the last part takes the bytes of the block that the parts before it leave
+        const unsigned long long bytes =
+            (final != 0u) ? (size - used) : (count + zstd_libzstd_matches_between(f, first, end));
+        unsigned int kept[ZSTD_REPEATS];
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = kept, .src = decoded, .bytes = EMBED_SIZEOF(kept));
+        zstd_libzstd_offsets_resolved(&f->sequences[first], end - first, decoded, parsed);
+        const ZstdLibzstdSequences part = zstd_libzstd_part_sequences(f, first, end);
+        const long long coded = zstd_libzstd_part_coded(f, &f->literals[before], count, &part, start + used, bytes);
+        if (coded < 0LL)
+        {
+            return 0ULL;
+        }
+        // the decoder reads no sequence of a raw part or of a part of one repeated byte
+        if (coded <= 1LL)
+        {
+            EMBED_CALL(memor.cpy, MemoriaCfg, .dst = decoded, .src = kept, .bytes = EMBED_SIZEOF(kept));
+        }
+        written += zstd_libzstd_block_emitted(f, start + used, bytes, coded, (final != 0u) ? last : 0u);
+        used += bytes;
+        first = end;
+    }
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = f->previous->rep, .src = decoded, .bytes = EMBED_SIZEOF(decoded));
+    return written;
+}
+
 // One pass of ZSTD_compress_frameChunk's loop: the block from `start` of `size` bytes with its header, the last where
 // `last` is 1. The frame's savings take the block's bytes less the bytes it writes. 0 where libzstd gives an error
 static int zstd_libzstd_block_put(ZstdLibzstdFrame *f, unsigned long long start, unsigned long long size,
@@ -1505,33 +2789,42 @@ static int zstd_libzstd_block_put(ZstdLibzstdFrame *f, unsigned long long start,
     }
     // the tables take no place below the window
     f->next_to_update = (f->next_to_update < f->dict_limit) ? f->dict_limit : f->next_to_update;
-    const long long coded = zstd_libzstd_block_coded(f, start, size);
-    if (coded < 0LL)
-    {
-        return 0;
-    }
     unsigned long long written = 0ULL;
-    if (coded == 0LL)
+    // ZSTD_buildSeqStore sends a block of fewer bytes than this raw, with no parse
+    if (size < ZSTD_LIBZSTD_BLOCK_LEAST)
     {
-        zstd_libzstd_emitted_word(f, last + (size << 3u), 3u);
-        zstd_libzstd_emitted(f, &f->in[start], size);
-        written = size;
-    }
-    else if (coded == 1LL)
-    {
-        zstd_libzstd_emitted_word(f, last + (1ULL << 1u) + (size << 3u), 3u);
-        zstd_libzstd_emitted(f, &f->in[start], 1ULL);
-        written = 1ULL;
+        written = zstd_libzstd_block_emitted(f, start, size, 0LL, last);
     }
     else
     {
-        // Explicit cast widens the coded bytes, which the test above holds above 1
-        written = (unsigned long long)coded;
-        zstd_libzstd_emitted_word(f, last + (2ULL << 1u) + (written << 3u), 3u);
-        zstd_libzstd_emitted(f, f->block, written);
+        zstd_libzstd_block_parsed(f, start, size);
+        ZstdLibzstdSplits splits;
+        splits.count = 0u;
+        if ((f->strategy >= ZSTD_LIBZSTD_BTOPT) && (f->window_log >= ZSTD_LIBZSTD_SPLIT_WINDOW))
+        {
+            zstd_libzstd_splits_found(f, &splits);
+        }
+        if (splits.count == 0u)
+        {
+            const ZstdLibzstdSequences whole = zstd_libzstd_part_sequences(f, 0ULL, f->sequence_count);
+            const long long coded = zstd_libzstd_part_coded(f, f->literals, f->literal_count, &whole, start, size);
+            if (coded < 0LL)
+            {
+                return 0;
+            }
+            written = zstd_libzstd_block_emitted(f, start, size, coded, last);
+        }
+        else
+        {
+            written = zstd_libzstd_parts_put(f, &splits, start, size, last);
+            if (written == 0ULL)
+            {
+                return 0;
+            }
+        }
     }
     // Explicit casts take two counts of one block of 128 KiB at most as signed, which holds them
-    f->savings += (long long)size - (long long)(written + 3ULL);
+    f->savings += (long long)size - (long long)written;
     f->first_block = 0u;
     return 1;
 }
@@ -1634,6 +2927,14 @@ static void zstd_libzstd_parameters(ZstdLibzstdFrame *f, int level)
                  : 0u;
     f->row_log = (f->search_log < ZSTD_LIBZSTD_ROW_LOG_MIN) ? ZSTD_LIBZSTD_ROW_LOG_MIN : f->search_log;
     f->row_log = (f->row_log > ZSTD_LIBZSTD_ROW_LOG_MAX) ? ZSTD_LIBZSTD_ROW_LOG_MAX : f->row_log;
+    // ZSTD_reset_matchState: the optimal parse with a least match of 3 hashes 3 bytes too, in the window's bits up to
+    // 17
+    f->hash3_log = 0u;
+    if ((f->strategy >= ZSTD_LIBZSTD_BTOPT) && (f->min_match == 3u))
+    {
+        f->hash3_log = (f->window_log < ZSTD_LIBZSTD_HASH3_LOG_MAX) ? f->window_log : ZSTD_LIBZSTD_HASH3_LOG_MAX;
+    }
+    f->prices.level = (f->strategy >= ZSTD_LIBZSTD_BTULTRA) ? 2u : 0u;
     const unsigned long long window = 1ULL << f->window_log;
     const unsigned long long fitted = (window < size) ? window : size;
     const unsigned long long block = (fitted == 0ULL) ? 1ULL : fitted;
@@ -1685,6 +2986,8 @@ static void zstd_libzstd_header(ZstdLibzstdFrame *f, unsigned int checksum)
 
 static void zstd_libzstd_released(ZstdLibzstdFrame *f)
 {
+    platform_cell_released(f->found, platform_place_g_program_owner);
+    platform_cell_released(f->stretches, platform_place_g_program_owner);
     platform_cell_released(f->next, platform_place_g_program_owner);
     platform_cell_released(f->previous, platform_place_g_program_owner);
     platform_cell_released(f->block, platform_place_g_program_owner);
@@ -1697,17 +3000,41 @@ static void zstd_libzstd_released(ZstdLibzstdFrame *f)
     platform_cell_released(f->hash_long, platform_place_g_program_owner);
 }
 
-// The entries of the second hash of the double-fast search. Each other search takes a cell of one for it
+// The entries of the second hash of the double-fast search, or of the hash of 3 bytes of the optimal parse. Each other
+// search takes a cell of one for it
 static unsigned long long zstd_libzstd_smalls(const ZstdLibzstdFrame *f)
 {
-    return (f->strategy >= ZSTD_LIBZSTD_GREEDY) ? 1ULL : (1ULL << f->chain_log);
+    if (f->strategy < ZSTD_LIBZSTD_GREEDY)
+    {
+        return 1ULL << f->chain_log;
+    }
+    return (f->hash3_log != 0u) ? (1ULL << f->hash3_log) : 1ULL;
 }
 
-// The entries of the chain of the lazy search, or of the tree of btlazy2, two for each place. The row search and the
-// fast searches take a cell of one for it
+// The places of the optimal parse, its table of places and its table of matches. Each other search takes one of each
+static unsigned long long zstd_libzstd_stretch_count(const ZstdLibzstdFrame *f)
+{
+    return (f->strategy >= ZSTD_LIBZSTD_BTOPT) ? ZSTD_LIBZSTD_OPT_SIZE : 1ULL;
+}
+
+// ZSTD_maxNbSeq: the most sequences of a block. Each match takes 3 bytes at least where the least match is 3, and 4
+// otherwise
+static unsigned long long zstd_libzstd_sequence_room(const ZstdLibzstdFrame *f)
+{
+    return (f->block_size / ((f->min_match == 3u) ? 3ULL : 4ULL)) + 1ULL;
+}
+
+// The entries of the chain of the lazy search, or of the tree of btlazy2 and of the optimal parse, two for each place.
+// The searches mask a place by the chain's bits, and no place passes the input's end. An input shorter than the chain
+// thus reads no entry past two for each of its places. The row search and the fast searches take a cell of one
 static unsigned long long zstd_libzstd_links(const ZstdLibzstdFrame *f)
 {
-    return ((f->strategy >= ZSTD_LIBZSTD_GREEDY) && (f->row == 0u)) ? (1ULL << f->chain_log) : 1ULL;
+    if ((f->strategy < ZSTD_LIBZSTD_GREEDY) || (f->row != 0u))
+    {
+        return 1ULL;
+    }
+    const unsigned long long reached = 2ULL * (ZSTD_LIBZSTD_START + f->in_bytes);
+    return (reached < (1ULL << f->chain_log)) ? reached : (1ULL << f->chain_log);
 }
 
 // The tags of the row search, one for each entry of its hash. Each other search takes a cell of one for them
@@ -1727,11 +3054,11 @@ static unsigned long long zstd_libzstd_mixed(unsigned long long value, unsigned 
 }
 
 // The cells of the frame: the hash tables, empty, and the room of the sequences, literals, codes and coded bytes of a
-// block. Then the two block states, the first as ZSTD_reset_compressedBlockState leaves it. The chain of the lazy
-// search and the tags of its rows take a cell only where the search uses them. 0 where the pool has no room
+// block. Then the two block states, the first as ZSTD_reset_compressedBlockState leaves it. The lazy chain, the row
+// tags and the tables of the optimal parse take a cell only where the search uses them. 0 where the pool has no room
 static int zstd_libzstd_begun(ZstdLibzstdFrame *f)
 {
-    f->sequence_room = (f->block_size / 4ULL) + 1ULL;
+    f->sequence_room = zstd_libzstd_sequence_room(f);
     // the frame's tables end with the encode that begins them: cells of the temporary tier
     f->hash_long = (unsigned int *)platform_cell_cleared(1ULL << f->hash_log, EMBED_SIZEOF(unsigned int),
                                                          platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
@@ -1753,9 +3080,15 @@ static int zstd_libzstd_begun(ZstdLibzstdFrame *f)
         1u, EMBED_SIZEOF(ZstdLibzstdBlockState), platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
     f->next = (ZstdLibzstdBlockState *)platform_cell_cleared(1u, EMBED_SIZEOF(ZstdLibzstdBlockState),
                                                              platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+    f->stretches =
+        (ZstdLibzstdStretch *)platform_cell_cleared(zstd_libzstd_stretch_count(f), EMBED_SIZEOF(ZstdLibzstdStretch),
+                                                    platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+    f->found = (ZstdLibzstdFound *)platform_cell_cleared(zstd_libzstd_stretch_count(f), EMBED_SIZEOF(ZstdLibzstdFound),
+                                                         platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
     if ((f->hash_long == EMBED_NULL) || (f->hash_small == EMBED_NULL) || (f->chain == EMBED_NULL) ||
         (f->tags == EMBED_NULL) || (f->sequences == EMBED_NULL) || (f->literals == EMBED_NULL) ||
-        (f->codes == EMBED_NULL) || (f->block == EMBED_NULL) || (f->previous == EMBED_NULL) || (f->next == EMBED_NULL))
+        (f->codes == EMBED_NULL) || (f->block == EMBED_NULL) || (f->previous == EMBED_NULL) ||
+        (f->next == EMBED_NULL) || (f->stretches == EMBED_NULL) || (f->found == EMBED_NULL))
     {
         return 0;
     }
@@ -1768,6 +3101,19 @@ static int zstd_libzstd_begun(ZstdLibzstdFrame *f)
     f->salt = zstd_libzstd_mixed(0ULL, 8ULL) ^ zstd_libzstd_mixed(0ULL, 4ULL);
     f->first_block = 1u;
     return 1;
+}
+
+// 1 where the frame takes a path of libzstd that this writer does not keep. A stream of unknown size buffers the
+// window and one block. Past them its buffer starts again from its first byte, and its search then reads two segments.
+// The first parse of btultra2 moves libzstd's indexes on by one block, and so their correction comes that much sooner.
+// ZSTD_resolveEnableLdm adds the long distance matches to the optimal parse where the window takes 2 to the power 27
+static int zstd_libzstd_refused(const ZstdLibzstdFrame *f)
+{
+    const int wrapped = (f->unsized != 0u) && (f->in_bytes > ((1ULL << f->window_log) + f->block_size));
+    const int shifted =
+        (f->strategy == ZSTD_LIBZSTD_BTULTRA2) && (f->in_bytes > (ZSTD_LIBZSTD_INPUT_MAX - ZSTD_BLOCK_MAXIMUM));
+    const int long_matched = (f->strategy >= ZSTD_LIBZSTD_BTOPT) && (f->window_log >= ZSTD_LIBZSTD_LDM_WINDOW);
+    return wrapped || shifted || long_matched;
 }
 
 long long zstd_libzstd_encode(const ZstdLibzstdRequest *request)
@@ -1791,10 +3137,7 @@ long long zstd_libzstd_encode(const ZstdLibzstdRequest *request)
     f.against = request->against;
     f.against_bytes = request->against_bytes;
     zstd_libzstd_parameters(&f, request->recipe.level);
-    // A stream of unknown size buffers the window and one block. Past them its buffer starts again from its first
-    // byte, and its search then reads two segments, which this writer does not keep
-    const int wrapped = (f.unsized != 0u) && (f.in_bytes > ((1ULL << f.window_log) + f.block_size));
-    if ((f.strategy > ZSTD_LIBZSTD_BTLAZY2) || wrapped)
+    if (zstd_libzstd_refused(&f))
     {
         return ENGINE_BYTES_ERROR;
     }
@@ -1925,7 +3268,7 @@ long zstd_libzstd_stream_begun(ZstdLibzstdStream *stream, unsigned long long in_
     zstd_libzstd_parameters(f, recipe.level);
     s->capacity = zstd_libzstd_stream_room(f);
     s->total = in_bytes;
-    s->held = (f->strategy <= ZSTD_LIBZSTD_BTLAZY2)
+    s->held = !zstd_libzstd_refused(f)
                   ? (unsigned char *)platform_cell_taken((embed_word)s->capacity, platform_place_g_program_owner,
                                                          PLATFORM_TIER_PERSISTENT)
                   : EMBED_NULL;
@@ -2004,12 +3347,14 @@ unsigned long long zstd_libzstd_stream_held(unsigned long long in_bytes, int lev
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &f, .bytes = EMBED_SIZEOF(f), .val = 0);
     f.in_bytes = in_bytes;
     zstd_libzstd_parameters(&f, level);
-    const unsigned long long room = (f.block_size / 4ULL) + 1ULL;
+    const unsigned long long room = zstd_libzstd_sequence_room(&f);
     const unsigned long long tables =
         ((1ULL << f.hash_log) + zstd_libzstd_smalls(&f) + zstd_libzstd_links(&f)) * EMBED_SIZEOF(unsigned int);
+    const unsigned long long parse =
+        zstd_libzstd_stretch_count(&f) * (EMBED_SIZEOF(ZstdLibzstdStretch) + EMBED_SIZEOF(ZstdLibzstdFound));
     return EMBED_SIZEOF(ZstdLibzstdStreamState) + zstd_libzstd_stream_room(&f) + tables + zstd_libzstd_tag_count(&f) +
            (room * EMBED_SIZEOF(ZstdLibzstdSequence)) + f.block_size + (3ULL * room) + ZSTD_LIBZSTD_BLOCK_ROOM +
-           (2ULL * EMBED_SIZEOF(ZstdLibzstdBlockState));
+           (2ULL * EMBED_SIZEOF(ZstdLibzstdBlockState)) + parse;
 }
 
 void zstd_libzstd_stream_released(ZstdLibzstdStream *stream)

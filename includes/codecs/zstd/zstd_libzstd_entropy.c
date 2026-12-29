@@ -1,6 +1,6 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// zstd_libzstd_entropy.c: the literals and the sequences of a block coded as libzstd 1.5.2 to 1.5.7 code them, byte for
+// zstd_libzstd_entropy.c: the literals and the sequences of a block coded as libzstd 1.5.5 to 1.5.7 code them, byte for
 // byte
 //
 // RFC 8878 fixes how a decoder reads a Huffman table and a table of a code's states, and leaves the writer free to
@@ -987,6 +987,52 @@ static unsigned long long zstd_libzstd_huffman_written(unsigned char *out, const
     return ((max_symbol + 1u) / 2u) + 1ULL;
 }
 
+// HUF_optimalTableLog with HUF_flags_optimalDepth, which btultra and btultra2 set. Each try builds the table at a most
+// bits from the fewest that hold the symbols up to 11. The answer is the most bits whose table and description take the
+// fewest bytes. A table that takes fewer bits than its try, or bytes that grow past the best by 2, end the search
+static unsigned int zstd_libzstd_huffman_depth(const unsigned int *count, unsigned int max_symbol)
+{
+    unsigned int symbols = 0u;
+    for (unsigned int s = 0u; s <= max_symbol; s += 1u)
+    {
+        symbols += (count[s] != 0u) ? 1u : 0u;
+    }
+    const unsigned int least = zstd_libzstd_high(symbols) + 1u;
+    unsigned long long best = ~0ULL - 1ULL;
+    unsigned int chosen = ZSTD_LIBZSTD_HUFFMAN_LOG;
+    for (unsigned int log = least; log <= ZSTD_LIBZSTD_HUFFMAN_LOG; log += 1u)
+    {
+        ZstdLibzstdHuffman probe;
+        EMBED_CALL(memor.set, MemoriaCfg, .dst = &probe, .bytes = EMBED_SIZEOF(probe), .val = 0);
+        const unsigned int most = zstd_libzstd_huffman_built(&probe, count, max_symbol, log);
+        if (most == 0u)
+        {
+            continue;
+        }
+        if ((most < log) && (log > least))
+        {
+            break;
+        }
+        unsigned char description[ZSTD_HUFFMAN_WEIGHTS];
+        const unsigned long long described = zstd_libzstd_huffman_written(description, &probe);
+        if (described == ZSTD_LIBZSTD_HUF_FAILED)
+        {
+            continue;
+        }
+        const unsigned long long size = zstd_libzstd_huffman_cost(&probe, count, max_symbol) + described;
+        if (size > (best + 1ULL))
+        {
+            break;
+        }
+        if (size < best)
+        {
+            best = size;
+            chosen = log;
+        }
+    }
+    return chosen;
+}
+
 // one Huffman stream: the codes from the last byte back to the first, then the end mark. Its bytes, or 0 where it
 // does not fit
 static unsigned long long zstd_libzstd_huffman_stream(ZstdWriter *writer, const unsigned char *bytes,
@@ -1046,12 +1092,13 @@ static unsigned long long zstd_libzstd_huffman_streams(ZstdWriter *writer, unsig
 }
 
 // HUF_compress_internal: the literals coded behind a new table, or behind the one before where that is no longer. The
-// writer stands past the literals' header. The answer is the bytes written, 1 where one byte fills the literals, 0
-// where coding saves too little, or ZSTD_LIBZSTD_HUF_FAILED
+// writer stands past the literals' header. A new table tries each depth where `deep` is 1. The answer is the bytes
+// written, 1 where one byte fills the literals, 0 where coding saves too little, or ZSTD_LIBZSTD_HUF_FAILED
 static unsigned long long zstd_libzstd_huffman_coded(ZstdWriter *writer, const unsigned char *bytes,
                                                      unsigned long long length, unsigned int four,
                                                      ZstdLibzstdHuffman *table, unsigned int *repeat,
-                                                     unsigned int prefer_repeat, unsigned int suspect)
+                                                     unsigned int prefer_repeat, unsigned int suspect,
+                                                     unsigned int deep)
 {
     if ((prefer_repeat != 0u) && (*repeat == ZSTD_LIBZSTD_REPEAT_VALID))
     {
@@ -1090,7 +1137,8 @@ static unsigned long long zstd_libzstd_huffman_coded(ZstdWriter *writer, const u
     {
         return zstd_libzstd_huffman_streams(writer, 0ULL, bytes, length, four, table);
     }
-    const unsigned int log = zstd_libzstd_fse_log(ZSTD_LIBZSTD_HUFFMAN_LOG, length, max_symbol, 1u);
+    const unsigned int log = (deep != 0u) ? zstd_libzstd_huffman_depth(count, max_symbol)
+                                          : zstd_libzstd_fse_log(ZSTD_LIBZSTD_HUFFMAN_LOG, length, max_symbol, 1u);
     // the new table's codes past its largest symbol stay 0, which libzstd's leaves as they fell
     ZstdLibzstdHuffman fresh;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &fresh, .bytes = EMBED_SIZEOF(fresh), .val = 0);
@@ -1182,10 +1230,10 @@ static int zstd_libzstd_all_same(const unsigned char *bytes, unsigned long long 
     return 1;
 }
 
-// ZSTD_minGain: the bytes a section or a block must save to go compressed
-static unsigned long long zstd_libzstd_gain(unsigned long long size)
+unsigned long long zstd_libzstd_gain(unsigned long long size, unsigned int strategy)
 {
-    return (size >> 6u) + 2ULL;
+    const unsigned int shift = (strategy >= ZSTD_LIBZSTD_BTULTRA) ? (strategy - 1u) : 6u;
+    return (size >> shift) + 2ULL;
 }
 
 // ZSTD_compressLiterals: the literals' section, raw, one repeated byte, or coded by Huffman. `next` takes the table
@@ -1219,12 +1267,14 @@ int zstd_libzstd_literals_put(ZstdWriter *writer, const unsigned char *literals,
         writer->overflow = 1;
         return 0;
     }
-    const unsigned long long coded = zstd_libzstd_huffman_coded(writer, literals, count, (single != 0u) ? 0u : 1u,
-                                                                &next->huffman, &repeat, prefer_repeat, suspect);
+    const unsigned long long coded =
+        zstd_libzstd_huffman_coded(writer, literals, count, (single != 0u) ? 0u : 1u, &next->huffman, &repeat,
+                                   prefer_repeat, suspect, (strategy >= ZSTD_LIBZSTD_BTULTRA) ? 1u : 0u);
     const unsigned int type =
         (repeat != ZSTD_LIBZSTD_REPEAT_NONE) ? ZSTD_LIBZSTD_SET_REPEAT : ZSTD_LIBZSTD_SET_COMPRESSED;
     writer->written = start;
-    if ((coded == 0ULL) || (coded == ZSTD_LIBZSTD_HUF_FAILED) || (coded >= (count - zstd_libzstd_gain(count))))
+    if ((coded == 0ULL) || (coded == ZSTD_LIBZSTD_HUF_FAILED) ||
+        (coded >= (count - zstd_libzstd_gain(count, strategy))))
     {
         next->huffman = previous->huffman;
         zstd_libzstd_literals_raw(writer, literals, count);
@@ -1258,8 +1308,7 @@ int zstd_libzstd_literals_put(ZstdWriter *writer, const unsigned char *literals,
     return writer->overflow == 0;
 }
 
-// ZSTD_LLcode
-static unsigned int zstd_libzstd_literal_code(unsigned int length)
+unsigned int zstd_libzstd_literal_code(unsigned int length)
 {
     static const unsigned char codes[64] = {
         0u,  1u,  2u,  3u,  4u,  5u,  6u,  7u,  8u,  9u,  10u, 11u, 12u, 13u, 14u, 15u, 16u, 16u, 17u, 17u, 18u, 18u,
@@ -1268,8 +1317,7 @@ static unsigned int zstd_libzstd_literal_code(unsigned int length)
     return (length > 63u) ? (zstd_libzstd_high(length) + 19u) : codes[length];
 }
 
-// ZSTD_MLcode
-static unsigned int zstd_libzstd_match_code(unsigned int base)
+unsigned int zstd_libzstd_match_code(unsigned int base)
 {
     if (base > 127u)
     {
@@ -1334,8 +1382,30 @@ typedef struct
     unsigned int default_max;
 } ZstdLibzstdCode;
 
+// the shapes of the tables of the literal lengths, the offsets and the match lengths
+static const ZstdLibzstdCode zstd_libzstd_literal_table = {ZSTD_LIBZSTD_LL_LOG, ZSTD_LIBZSTD_LL_MAX,
+                                                           zstd_literal_length_predefined, ZSTD_LIBZSTD_LL_DEFAULT_LOG,
+                                                           ZSTD_LIBZSTD_LL_MAX};
+static const ZstdLibzstdCode zstd_libzstd_offset_table = {ZSTD_LIBZSTD_OF_LOG, ZSTD_LIBZSTD_OF_MAX,
+                                                          zstd_offset_predefined, ZSTD_LIBZSTD_OF_DEFAULT_LOG,
+                                                          ZSTD_LIBZSTD_OF_DEFAULT_MAX};
+static const ZstdLibzstdCode zstd_libzstd_match_table = {ZSTD_LIBZSTD_ML_LOG, ZSTD_LIBZSTD_ML_MAX,
+                                                         zstd_match_length_predefined, ZSTD_LIBZSTD_ML_DEFAULT_LOG,
+                                                         ZSTD_LIBZSTD_ML_MAX};
+
 // the cost that libzstd gives a table it cannot use (ERROR(GENERIC)), more than any cost it can use
 #define ZSTD_LIBZSTD_COST_FAILED (~0ULL)
+
+void zstd_libzstd_codes_made(const ZstdLibzstdSequences *block)
+{
+    for (unsigned long long n = 0ULL; n < block->count; n += 1ULL)
+    {
+        // Explicit casts take codes of 52 at most, which a byte holds
+        block->literal_codes[n] = (unsigned char)zstd_libzstd_literal_code(block->sequences[n].literal_length);
+        block->offset_codes[n] = (unsigned char)zstd_libzstd_high(block->sequences[n].off_base);
+        block->match_codes[n] = (unsigned char)zstd_libzstd_match_code(block->sequences[n].match_base);
+    }
+}
 
 // ZSTD_crossEntropyCost: the bits of the counts under the predefined distribution of `code`
 static unsigned long long zstd_libzstd_cost_basic(const ZstdLibzstdCode *code, const unsigned int *count,
@@ -1554,6 +1624,24 @@ static int zstd_libzstd_code_put(ZstdWriter *writer, const unsigned char *codes,
     return 1;
 }
 
+// ZSTD_buildSequencesStatistics: the three tables of the sequences chosen, built and described in turn. `modes`
+// takes the mode of each. 0 where libzstd gives an error
+static int zstd_libzstd_tables_put(ZstdWriter *writer, const ZstdLibzstdSequences *block,
+                                   const ZstdLibzstdEntropy *previous, ZstdLibzstdEntropy *next, unsigned int strategy,
+                                   unsigned int *modes, unsigned long long *last_count)
+{
+    const unsigned long long count = block->count;
+    return zstd_libzstd_code_put(writer, block->literal_codes, count, &zstd_libzstd_literal_table,
+                                 &previous->literal_lengths, previous->literal_lengths_repeat, &next->literal_lengths,
+                                 &next->literal_lengths_repeat, strategy, &modes[0], last_count) &&
+           zstd_libzstd_code_put(writer, block->offset_codes, count, &zstd_libzstd_offset_table, &previous->offsets,
+                                 previous->offsets_repeat, &next->offsets, &next->offsets_repeat, strategy, &modes[1],
+                                 last_count) &&
+           zstd_libzstd_code_put(writer, block->match_codes, count, &zstd_libzstd_match_table, &previous->match_lengths,
+                                 previous->match_lengths_repeat, &next->match_lengths, &next->match_lengths_repeat,
+                                 strategy, &modes[2], last_count);
+}
+
 // ZSTD_entropyCompressSeqStore_internal past the literals: the count of the sequences, their tables and their stream.
 // The answer is 1, 0 where the block must go raw instead, or -1 where libzstd gives an error
 int zstd_libzstd_sequences_put(ZstdWriter *writer, const ZstdLibzstdSequences *block,
@@ -1584,33 +1672,12 @@ int zstd_libzstd_sequences_put(ZstdWriter *writer, const ZstdLibzstdSequences *b
         next->match_lengths_repeat = previous->match_lengths_repeat;
         return 1;
     }
-    for (unsigned long long n = 0ULL; n < count; n += 1ULL)
-    {
-        block->literal_codes[n] = (unsigned char)zstd_libzstd_literal_code(block->sequences[n].literal_length);
-        block->offset_codes[n] = (unsigned char)zstd_libzstd_high(block->sequences[n].off_base);
-        block->match_codes[n] = (unsigned char)zstd_libzstd_match_code(block->sequences[n].match_base);
-    }
+    zstd_libzstd_codes_made(block);
     const unsigned long long head = writer->written;
     zstd_bytes_put(writer, 0ULL, 1u);
-    const ZstdLibzstdCode literal_code = {ZSTD_LIBZSTD_LL_LOG, ZSTD_LIBZSTD_LL_MAX, zstd_literal_length_predefined,
-                                          ZSTD_LIBZSTD_LL_DEFAULT_LOG, ZSTD_LIBZSTD_LL_MAX};
-    const ZstdLibzstdCode offset_code = {ZSTD_LIBZSTD_OF_LOG, ZSTD_LIBZSTD_OF_MAX, zstd_offset_predefined,
-                                         ZSTD_LIBZSTD_OF_DEFAULT_LOG, ZSTD_LIBZSTD_OF_DEFAULT_MAX};
-    const ZstdLibzstdCode match_code = {ZSTD_LIBZSTD_ML_LOG, ZSTD_LIBZSTD_ML_MAX, zstd_match_length_predefined,
-                                        ZSTD_LIBZSTD_ML_DEFAULT_LOG, ZSTD_LIBZSTD_ML_MAX};
     unsigned int modes[3] = {0u, 0u, 0u};
     unsigned long long last_count = 0ULL;
-    const int built =
-        zstd_libzstd_code_put(writer, block->literal_codes, count, &literal_code, &previous->literal_lengths,
-                              previous->literal_lengths_repeat, &next->literal_lengths, &next->literal_lengths_repeat,
-                              strategy, &modes[0], &last_count) &&
-        zstd_libzstd_code_put(writer, block->offset_codes, count, &offset_code, &previous->offsets,
-                              previous->offsets_repeat, &next->offsets, &next->offsets_repeat, strategy, &modes[1],
-                              &last_count) &&
-        zstd_libzstd_code_put(writer, block->match_codes, count, &match_code, &previous->match_lengths,
-                              previous->match_lengths_repeat, &next->match_lengths, &next->match_lengths_repeat,
-                              strategy, &modes[2], &last_count);
-    if (!built)
+    if (!zstd_libzstd_tables_put(writer, block, previous, next, strategy, modes, &last_count))
     {
         return -1;
     }
@@ -1626,4 +1693,133 @@ int zstd_libzstd_sequences_put(ZstdWriter *writer, const ZstdLibzstdSequences *b
         return 0;
     }
     return 1;
+}
+
+// ZSTD_buildBlockEntropyStats_literals, then ZSTD_estimateBlockSize_literal: the bytes of the literals' section as
+// libzstd estimates them. Raw literals take no header in the estimate. ZSTD_LIBZSTD_COST_FAILED where libzstd gives an
+// error
+static unsigned long long zstd_libzstd_literals_estimated(const unsigned char *literals, unsigned long long count,
+                                                          const ZstdLibzstdEntropy *previous, unsigned int strategy)
+{
+    // COMPRESS_LITERALS_SIZE_MIN, and not ZSTD_minLiteralsToCompress of the coder
+    const unsigned long long least = (previous->huffman_repeat == ZSTD_LIBZSTD_REPEAT_VALID) ? 6ULL : 63ULL;
+    if (count <= least)
+    {
+        return count;
+    }
+    unsigned int histogram[ZSTD_HUFFMAN_WEIGHTS];
+    unsigned int max_symbol = ZSTD_LIBZSTD_SYMBOL_MAX;
+    const unsigned int largest = zstd_libzstd_histogram(histogram, &max_symbol, literals, count);
+    if (largest == count)
+    {
+        return 1ULL;
+    }
+    if (largest <= ((count >> 7u) + 4ULL))
+    {
+        return count;
+    }
+    unsigned int repeat = previous->huffman_repeat;
+    if ((repeat == ZSTD_LIBZSTD_REPEAT_CHECK) && !zstd_libzstd_huffman_valid(&previous->huffman, histogram, max_symbol))
+    {
+        repeat = ZSTD_LIBZSTD_REPEAT_NONE;
+    }
+    const unsigned int log = (strategy >= ZSTD_LIBZSTD_BTULTRA)
+                                 ? zstd_libzstd_huffman_depth(histogram, max_symbol)
+                                 : zstd_libzstd_fse_log(ZSTD_LIBZSTD_HUFFMAN_LOG, count, max_symbol, 1u);
+    ZstdLibzstdHuffman fresh;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &fresh, .bytes = EMBED_SIZEOF(fresh), .val = 0);
+    if (zstd_libzstd_huffman_built(&fresh, histogram, max_symbol, log) == 0u)
+    {
+        return ZSTD_LIBZSTD_COST_FAILED;
+    }
+    unsigned char description[ZSTD_HUFFMAN_WEIGHTS];
+    const unsigned long long described = zstd_libzstd_huffman_written(description, &fresh);
+    if (described == ZSTD_LIBZSTD_HUF_FAILED)
+    {
+        return ZSTD_LIBZSTD_COST_FAILED;
+    }
+    const unsigned long long fresh_cost = zstd_libzstd_huffman_cost(&fresh, histogram, max_symbol);
+    const unsigned long long head = 3ULL + ((count >= 1024ULL) ? 1ULL : 0ULL) + ((count >= 16384ULL) ? 1ULL : 0ULL);
+    // four streams take a table of jumps of 6 bytes
+    const unsigned long long jumps = (count < 256ULL) ? 0ULL : 6ULL;
+    if (repeat != ZSTD_LIBZSTD_REPEAT_NONE)
+    {
+        const unsigned long long old_cost = zstd_libzstd_huffman_cost(&previous->huffman, histogram, max_symbol);
+        if ((old_cost < count) && ((old_cost <= (described + fresh_cost)) || ((described + 12ULL) >= count)))
+        {
+            return old_cost + jumps + head;
+        }
+    }
+    if ((fresh_cost + described) >= count)
+    {
+        return count;
+    }
+    return fresh_cost + described + jumps + head;
+}
+
+// ZSTD_estimateBlockSize_symbolType: the bytes of one code of the sequences under the table of mode `mode`, with
+// their extra bits. The extra bits of an offset are its code, where `extra` is EMBED_NULL
+static unsigned long long zstd_libzstd_code_estimated(const unsigned char *codes, unsigned long long sequences,
+                                                      const ZstdLibzstdCode *code, unsigned int mode,
+                                                      const ZstdLibzstdFse *table, const unsigned int *extra)
+{
+    unsigned int count[ZSTD_LIBZSTD_FSE_SYMBOLS];
+    unsigned int max = code->max;
+    (void)zstd_libzstd_codes_counted(count, &max, codes, sequences);
+    unsigned long long bits = 0ULL;
+    if (mode == ZSTD_LIBZSTD_SET_BASIC)
+    {
+        bits = zstd_libzstd_cost_basic(code, count, max);
+    }
+    else if (mode != ZSTD_LIBZSTD_SET_RLE)
+    {
+        bits = zstd_libzstd_cost_repeat(table, count, max);
+    }
+    // libzstd takes 10 bytes for each sequence where it cannot cost the table
+    if (bits == ZSTD_LIBZSTD_COST_FAILED)
+    {
+        return sequences * 10ULL;
+    }
+    for (unsigned long long n = 0ULL; n < sequences; n += 1ULL)
+    {
+        bits += (extra != EMBED_NULL) ? extra[codes[n]] : codes[n];
+    }
+    return bits >> 3u;
+}
+
+unsigned long long zstd_libzstd_block_estimated(const unsigned char *literals, unsigned long long literal_count,
+                                                const ZstdLibzstdSequences *block, const ZstdLibzstdEntropy *previous,
+                                                unsigned int strategy)
+{
+    const unsigned long long literal_bytes =
+        zstd_libzstd_literals_estimated(literals, literal_count, previous, strategy);
+    if (literal_bytes == ZSTD_LIBZSTD_COST_FAILED)
+    {
+        return ZSTD_LIBZSTD_ESTIMATE_FAILED;
+    }
+    const unsigned long long count = block->count;
+    // the byte of the modes, and the count of the sequences in one byte at least
+    const unsigned long long head = 2ULL + ((count >= 128ULL) ? 1ULL : 0ULL) + ((count >= 0x7F00ULL) ? 1ULL : 0ULL);
+    if (count == 0ULL)
+    {
+        return head + literal_bytes + ZSTD_BLOCK_HEADER;
+    }
+    // the descriptions of the three tables, each 80 bytes at most
+    unsigned char described[256];
+    ZstdWriter writer = {described, EMBED_SIZEOF(described), 0ULL, 0ULL, 0u, 0};
+    ZstdLibzstdEntropy next;
+    unsigned int modes[3] = {0u, 0u, 0u};
+    unsigned long long last_count = 0ULL;
+    if (!zstd_libzstd_tables_put(&writer, block, previous, &next, strategy, modes, &last_count))
+    {
+        return ZSTD_LIBZSTD_ESTIMATE_FAILED;
+    }
+    const unsigned long long sequence_bytes =
+        zstd_libzstd_code_estimated(block->offset_codes, count, &zstd_libzstd_offset_table, modes[1], &next.offsets,
+                                    EMBED_NULL) +
+        zstd_libzstd_code_estimated(block->literal_codes, count, &zstd_libzstd_literal_table, modes[0],
+                                    &next.literal_lengths, zstd_literal_length_extra) +
+        zstd_libzstd_code_estimated(block->match_codes, count, &zstd_libzstd_match_table, modes[2], &next.match_lengths,
+                                    zstd_match_length_extra);
+    return sequence_bytes + writer.written + head + literal_bytes + ZSTD_BLOCK_HEADER;
 }
