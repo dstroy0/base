@@ -17,7 +17,9 @@ source "$TOP/includes/build_sources.sh"
 cc -std=c11 "${FILE_DEFS_LTO_CC[@]}" "${PLATFORM_LINUX_WORDS[@]+"${PLATFORM_LINUX_WORDS[@]}"}" -O2 -Wall -Wextra \
     "${EXACT_TYPES_FLAGS[@]}" -o "$OUT/zarr_shard_check" "$HERE/zarr_shard_check.c" \
     "$TOP/includes/formats/zarr/zarr_shard.c" "$TOP/includes/formats/zarr/zarr_chunks.c" \
-    "$TOP"/includes/codecs/zstd/zstd_*.c "$TOP"/deps/export/includes/codecs/zstd/zstd_*.c "$TOP/deps/export/includes/codecs/zip/zip_crc.c" "$TOP/includes/codecs/blosc/blosc.c" \
+    "$TOP"/includes/codecs/zstd/zstd_*.c "$TOP"/deps/export/includes/codecs/zstd/zstd_*.c \
+    "$TOP/deps/export/includes/codecs/zip/zip_crc.c" "$TOP/includes/codecs/blosc/blosc.c" \
+    "$TOP/deps/export/includes/codecs/deflate/deflate_zlib.c" "$TOP/deps/export/includes/codecs/inflate"/inflate_*.c \
     "$TOP/includes/codecs/lz4/lz4.c" "${EXACT_TYPES_PLATFORM_PROGRAM[@]}" ||
     { echo "  build failed: zarr_shard_check did not compile"; exit 2; }
 "$OUT/zarr_shard_check" "$OUT/files"

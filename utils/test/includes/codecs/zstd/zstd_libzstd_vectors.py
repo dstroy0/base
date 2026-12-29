@@ -6,9 +6,11 @@
 #
 # The script writes each input to <folder>/in_<n> and every frame to <folder>/frames.bin. A record there holds the
 # index of the input in 4 bytes and the level in 4. Then it holds the checksum flag, and a byte of 1 where libzstd
-# searches that level by fast or double-fast. A byte gives the release, 0 for 1.5.2 to 1.5.6 and 1 for 1.5.7, and a
-# byte of 0 follows it. The frame's bytes in 8 follow, then the frame. Every number is least byte first. libzstd takes
-# the input whole in one call, as a zarr writer gives a chunk and a parquet writer gives a page.
+# searches that level by fast, double-fast, greedy, lazy, lazy2 or btlazy2. A byte gives the release, 0 for 1.5.2 to
+# 1.5.6 and 1 for 1.5.7, and a byte of 0 follows it. The frame's bytes in 8 follow, then the frame.
+#
+# Every number is least byte first. libzstd takes the input whole in one call. A zarr writer gives a chunk in the
+# same way, and a parquet writer gives a page.
 #
 # The expected frames come from outside this tree: the libzstd at <libzstd.so>, or the compression.zstd of this
 # python. Releases 1.5.2 to 1.5.6 write the same frames at these levels, and 1.5.7 writes others. The script refuses
@@ -21,10 +23,16 @@ import sys
 
 folder, source, text_path = sys.argv[1], sys.argv[2], sys.argv[3]
 
-# The strategy of each level of clevels.h, from the base row for the levels below 0 to level 5, in the four tables:
-# inputs past 256 KiB, to 256 KiB, to 128 KiB and to 16 KiB. 1 is fast, 2 double-fast, and 3 a search past them
-STRATEGIES = ((1, 1, 1, 2, 2, 3), (1, 1, 2, 2, 3, 3), (1, 1, 1, 2, 2, 3), (1, 1, 1, 2, 3, 3))
+# The strategy of each level of clevels.h, from the base row for the levels below 0 to level 22, in four tables. The
+# tables take inputs past 256 KiB, to 256 KiB, to 128 KiB and to 16 KiB. 1 is fast, 2 double-fast, 3 greedy, 4 lazy,
+# 5 lazy2, and 6 to 9 the searches by a binary tree
+STRATEGIES = ((1, 1, 1, 2, 2, 3, 4, 4, 5, 5, 5, 5, 5, 6, 6, 6, 7, 7, 8, 9, 9, 9, 9),
+              (1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 7, 7, 7, 8, 8, 9, 9, 9, 9, 9),
+              (1, 1, 1, 2, 2, 3, 4, 5, 5, 5, 5, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 9),
+              (1, 1, 1, 2, 3, 4, 5, 5, 5, 6, 6, 7, 7, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9))
 LEVEL_DEFAULT = 3
+# the last strategy that the writer has a search for: btlazy2
+STRATEGY_WRITTEN = 6
 
 
 def strategy_of(level, size):
@@ -129,14 +137,14 @@ inputs = [
     (text * 8)[:200000] + raw_rows[:100000] + (text * 8)[:100000],
 ]
 
-levels = (-1, 0, 1, 2, 3, 4, 5)
+levels = tuple(range(-1, 17))
 count = 0
 with open(os.path.join(folder, "frames.bin"), "wb") as frames:
     for index, data in enumerate(inputs):
         with open(os.path.join(folder, "in_%d" % index), "wb") as f:
             f.write(data)
         for level in levels:
-            written = strategy_of(level, len(data)) <= 2
+            written = strategy_of(level, len(data)) <= STRATEGY_WRITTEN
             for checksum in (0, 1):
                 frame = frame_of(data, level, checksum) if written else b""
                 frames.write(struct.pack("<IiBBBBQ", index, level, checksum, 1 if written else 0, release, 0,

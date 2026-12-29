@@ -3,14 +3,16 @@
 // zstd_libzstd_check.c: zstd_libzstd_encode writes the frames of libzstd 1.5.2 to 1.5.7 byte for byte (zstd_libzstd.c).
 //
 // The expected frames come from libzstd itself, which zstd_libzstd_vectors.py runs outside this tree, and none is in
-// this source. Each record names the release that wrote it. Each input goes through levels -1 to 5, with a checksum
-// and without. A level that libzstd searches by a strategy past double-fast must be an error, since the writer has no
-// search for it. Some inputs are empty or tiny, and some are one repeated byte over several blocks. Others are random
-// bytes, text, and image rows raw and under Predictor 2. Then come long runs of two bytes, and a repeat past the window
-// of 2 MiB. The last input changes from text to image rows inside a full block, which 1.5.7 then cuts.
+// this source. Each record names the release that wrote it. Each input goes through levels -1 to 16, with a checksum
+// and without. A level that libzstd parses by btopt or past it must be an error, since the writer has no parse for it.
 //
-// A frame to match gives its bytes where it matches, and also where bytes follow it. A changed byte, a cut frame
-// and a frame past the room for it each give their result. Settings out of libzstd's range give an error.
+// Some inputs are empty or tiny, and some are one repeated byte over several blocks. Others are random bytes, text,
+// and image rows raw and under Predictor 2. Then come long runs of two bytes, and a repeat past the window of 2 MiB.
+// The last input changes from text to image rows inside a full block, which 1.5.7 then cuts.
+//
+// Each frame with no checksum also comes again through the stream, which takes the input in pieces. A frame to match
+// gives its bytes where it matches, and also where bytes follow it. A changed byte, a cut frame and a frame past the
+// room for it each give their result. Settings out of libzstd's range give an error.
 //
 //     utils/test/includes/codecs/zstd/zstd_libzstd_check.sh <libzstd.so>
 //
@@ -21,6 +23,15 @@
 #include "codecs/zstd/zstd.h"
 #include "platform/platform.h"
 #include "memoria_operor/memoria_operor.h"
+
+// The pool holds the inputs, their frames, and the tables of the writer at level 15 on the input of 2 MiB. Those are
+// a tree of 32 MiB and a hash of 16 MiB
+unsigned long long program_pool_bytes(int count, char **words)
+{
+    (void)count;
+    (void)words;
+    return 1ULL << 28;
+}
 
 #define CHECK_INPUTS_MAX 32u
 // a record's head in frames.bin. It holds the input's index, the level, the checksum, and 1 where the writer has the
@@ -84,6 +95,30 @@ static long long check_encode(const unsigned char *in, unsigned long long in_byt
     return zstd_libzstd_encode(&request);
 }
 
+// the input through the stream in pieces of 10007 bytes, as a zarr chunk comes a tile at a time. The frame's bytes,
+// or ENGINE_BYTES_ERROR
+static long long check_streamed(const unsigned char *in, unsigned long long in_bytes, unsigned char *out,
+                                unsigned long long capacity, ZstdLibzstdRecipe recipe)
+{
+    ZstdLibzstdStream stream = {EMBED_NULL};
+    if (zstd_libzstd_stream_begun(&stream, in_bytes, recipe, out, capacity) != 0L)
+    {
+        return ENGINE_BYTES_ERROR;
+    }
+    int whole = 1;
+    for (unsigned long long at = 0ULL; whole && (at < in_bytes); at += 10007ULL)
+    {
+        const unsigned long long piece = ((in_bytes - at) < 10007ULL) ? (in_bytes - at) : 10007ULL;
+        whole = zstd_libzstd_stream_put(&stream, &in[at], piece) == 0L;
+    }
+    if (!whole)
+    {
+        zstd_libzstd_stream_released(&stream);
+        return ENGINE_BYTES_ERROR;
+    }
+    return zstd_libzstd_stream_ended(&stream);
+}
+
 static int check_same(const unsigned char *left, const unsigned char *right, unsigned long long bytes)
 {
     for (unsigned long long at = 0ULL; at < bytes; at += 1ULL)
@@ -123,6 +158,8 @@ static void check_vectors(const unsigned char *const *inputs, const unsigned lon
     unsigned long long refusals = 0ULL;
     unsigned long long decoded_same = 0ULL;
     unsigned long long decoded_total = 0ULL;
+    unsigned long long streamed_same = 0ULL;
+    unsigned long long streamed_total = 0ULL;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = matched, .bytes = EMBED_SIZEOF(matched), .val = 0);
     EMBED_CALL(memor.set, MemoriaCfg, .dst = total, .bytes = EMBED_SIZEOF(total), .val = 0);
     unsigned long long frames_bytes = 0ULL;
@@ -155,6 +192,16 @@ static void check_vectors(const unsigned char *const *inputs, const unsigned lon
         }
         const unsigned int same =
             (written >= 0LL) && ((unsigned long long)written == length) && check_same(out, expected, length);
+        // a frame with no checksum through the stream gives the same frame
+        if (recipe.checksum == 0u)
+        {
+            const long long streamed = check_streamed(inputs[index], input_bytes[index], out, capacity, recipe);
+            streamed_same +=
+                ((streamed >= 0LL) && ((unsigned long long)streamed == length) && check_same(out, expected, length))
+                    ? 1ULL
+                    : 0ULL;
+            streamed_total += 1ULL;
+        }
         // libzstd's frame read back by the program's own reader gives the input again
         const EngineBytesRequest decode = {expected, length, out, capacity};
         const long long decoded = zstd_decode(&decode);
@@ -197,6 +244,8 @@ static void check_vectors(const unsigned char *const *inputs, const unsigned lon
     }
     check_line("every frame of libzstd read back by zstd_decode gives its input: frames", decoded_total,
                (decoded_total != 0ULL) && (decoded_same == decoded_total));
+    check_line("every frame with no checksum written again through the stream in pieces: frames", streamed_total,
+               (streamed_total != 0ULL) && (streamed_same == streamed_total));
     check_line("every level that libzstd searches by another strategy is an error: records", refusals,
                (refusals != 0ULL) && (refused == refusals));
 }

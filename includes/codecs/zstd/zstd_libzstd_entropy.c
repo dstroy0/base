@@ -76,6 +76,25 @@ typedef struct
 static const unsigned int zstd_libzstd_rest_to_beat[8] = {0u,      473195u, 504333u, 520860u,
                                                           550000u, 700000u, 750000u, 830000u};
 
+// kInverseProbabilityLog256: for a share of n in 256, the bits of a symbol of that share times 256, 0 where n is 0
+static const unsigned int zstd_libzstd_inverse_log[256] = {
+    0u,    2048u, 1792u, 1642u, 1536u, 1453u, 1386u, 1329u, 1280u, 1236u, 1197u, 1162u, 1130u, 1100u, 1073u, 1047u,
+    1024u, 1001u, 980u,  960u,  941u,  923u,  906u,  889u,  874u,  859u,  844u,  830u,  817u,  804u,  791u,  779u,
+    768u,  756u,  745u,  734u,  724u,  714u,  704u,  694u,  685u,  676u,  667u,  658u,  650u,  642u,  633u,  626u,
+    618u,  610u,  603u,  595u,  588u,  581u,  574u,  567u,  561u,  554u,  548u,  542u,  535u,  529u,  523u,  517u,
+    512u,  506u,  500u,  495u,  489u,  484u,  478u,  473u,  468u,  463u,  458u,  453u,  448u,  443u,  438u,  434u,
+    429u,  424u,  420u,  415u,  411u,  407u,  402u,  398u,  394u,  390u,  386u,  382u,  377u,  373u,  370u,  366u,
+    362u,  358u,  354u,  350u,  347u,  343u,  339u,  336u,  332u,  329u,  325u,  322u,  318u,  315u,  311u,  308u,
+    305u,  302u,  298u,  295u,  292u,  289u,  286u,  282u,  279u,  276u,  273u,  270u,  267u,  264u,  261u,  258u,
+    256u,  253u,  250u,  247u,  244u,  241u,  239u,  236u,  233u,  230u,  228u,  225u,  222u,  220u,  217u,  215u,
+    212u,  209u,  207u,  204u,  202u,  199u,  197u,  194u,  192u,  190u,  187u,  185u,  182u,  180u,  178u,  175u,
+    173u,  171u,  168u,  166u,  164u,  162u,  159u,  157u,  155u,  153u,  151u,  149u,  146u,  144u,  142u,  140u,
+    138u,  136u,  134u,  132u,  130u,  128u,  126u,  123u,  121u,  119u,  117u,  115u,  114u,  112u,  110u,  108u,
+    106u,  104u,  102u,  100u,  98u,   96u,   94u,   93u,   91u,   89u,   87u,   85u,   83u,   82u,   80u,   78u,
+    76u,   74u,   73u,   71u,   69u,   67u,   66u,   64u,   62u,   61u,   59u,   57u,   55u,   54u,   52u,   50u,
+    49u,   47u,   46u,   44u,   42u,   41u,   39u,   37u,   36u,   34u,   33u,   31u,   30u,   28u,   26u,   25u,
+    23u,   22u,   20u,   19u,   17u,   16u,   14u,   13u,   11u,   10u,   8u,    7u,    5u,    4u,    2u,    1u};
+
 // ZSTD_highbit32: the place of the highest set bit
 static unsigned int zstd_libzstd_high(unsigned int value)
 {
@@ -1277,7 +1296,8 @@ static unsigned int zstd_libzstd_codes_counted(unsigned int *count, unsigned int
     return zstd_libzstd_histogram(count, max_symbol, codes, length);
 }
 
-// ZSTD_selectEncodingType for the strategies below lazy, which choose by counts alone and never weigh costs
+// ZSTD_selectEncodingType for the strategies below lazy, which choose by counts alone and never weigh costs. Each
+// strategy takes this choice for a code of one symbol
 static unsigned int zstd_libzstd_table_chosen(unsigned int *repeat, unsigned long long most,
                                               unsigned long long sequences, unsigned int default_log,
                                               unsigned int default_allowed, unsigned int strategy)
@@ -1313,6 +1333,109 @@ typedef struct
     unsigned int default_log;
     unsigned int default_max;
 } ZstdLibzstdCode;
+
+// the cost that libzstd gives a table it cannot use (ERROR(GENERIC)), more than any cost it can use
+#define ZSTD_LIBZSTD_COST_FAILED (~0ULL)
+
+// ZSTD_crossEntropyCost: the bits of the counts under the predefined distribution of `code`
+static unsigned long long zstd_libzstd_cost_basic(const ZstdLibzstdCode *code, const unsigned int *count,
+                                                  unsigned int max)
+{
+    const unsigned int shift = 8u - code->default_log;
+    unsigned long long cost = 0ULL;
+    for (unsigned int s = 0u; s <= max; s += 1u)
+    {
+        // Explicit cast takes a share of the predefined table, from -1 to 2 to the power 6, as unsigned
+        const unsigned int share = (code->default_norm[s] != -1L) ? (unsigned int)code->default_norm[s] : 1u;
+        cost += (unsigned long long)count[s] * zstd_libzstd_inverse_log[share << shift];
+    }
+    return cost >> 8u;
+}
+
+// ZSTD_fseBitCost: the bits of the counts under the table of the block before. A table with no state for a symbol
+// that occurs fails
+static unsigned long long zstd_libzstd_cost_repeat(const ZstdLibzstdFse *table, const unsigned int *count,
+                                                   unsigned int max)
+{
+    if (table->max_symbol < max)
+    {
+        return ZSTD_LIBZSTD_COST_FAILED;
+    }
+    const unsigned int log = table->table_log;
+    const unsigned int failing = (log + 1u) << 8u;
+    unsigned long long cost = 0ULL;
+    for (unsigned int s = 0u; s <= max; s += 1u)
+    {
+        // FSE_bitCost: the bits of the symbol's state, and the fraction of a bit by its place between two counts
+        const unsigned int least = table->delta_bits[s] >> 16u;
+        const unsigned int threshold = (least + 1u) << 16u;
+        const unsigned int below = threshold - (table->delta_bits[s] + (1u << log));
+        const unsigned int bits = ((least + 1u) << 8u) - ((below << 8u) >> log);
+        if (count[s] == 0u)
+        {
+            continue;
+        }
+        if (bits >= failing)
+        {
+            return ZSTD_LIBZSTD_COST_FAILED;
+        }
+        cost += (unsigned long long)count[s] * bits;
+    }
+    return cost >> 8u;
+}
+
+// ZSTD_NCountCost, then ZSTD_entropyCost: the bits of the description of a table of the counts, and of the counts
+// under that table by their shares alone
+static unsigned long long zstd_libzstd_cost_compressed(const ZstdLibzstdCode *code, const unsigned int *count,
+                                                       unsigned int max, unsigned long long sequences)
+{
+    short norm[ZSTD_LIBZSTD_FSE_SYMBOLS] = {0};
+    const unsigned int log = zstd_libzstd_fse_log(code->log, sequences, max, 2u);
+    if (zstd_libzstd_normalized(norm, log, count, sequences, max, (sequences >= 2048ULL) ? 1u : 0u) != 0)
+    {
+        return ZSTD_LIBZSTD_COST_FAILED;
+    }
+    unsigned char described[80];
+    const unsigned long long size = zstd_libzstd_counts_written(described, norm, max, log);
+    if (size == 0ULL)
+    {
+        return ZSTD_LIBZSTD_COST_FAILED;
+    }
+    unsigned int cost = 0u;
+    for (unsigned int s = 0u; s <= max; s += 1u)
+    {
+        // Explicit cast takes a share of 256 or less, since no count equals the total here
+        unsigned int share = (unsigned int)((256ULL * count[s]) / sequences);
+        share += ((count[s] != 0u) && (share == 0u)) ? 1u : 0u;
+        cost += count[s] * zstd_libzstd_inverse_log[share];
+    }
+    return (size << 3u) + (cost >> 8u);
+}
+
+// ZSTD_selectEncodingType for lazy and the strategies past it, which weigh the cost of each table. The least of the
+// predefined table, the table before and a new table wins, in that order where two cost the same
+static unsigned int zstd_libzstd_table_weighed(unsigned int *repeat, const unsigned int *count, unsigned int max,
+                                               unsigned long long sequences, const ZstdLibzstdCode *code,
+                                               unsigned int default_allowed, const ZstdLibzstdFse *previous)
+{
+    const unsigned long long basic =
+        (default_allowed != 0u) ? zstd_libzstd_cost_basic(code, count, max) : ZSTD_LIBZSTD_COST_FAILED;
+    const unsigned long long again = (*repeat != ZSTD_LIBZSTD_REPEAT_NONE)
+                                         ? zstd_libzstd_cost_repeat(previous, count, max)
+                                         : ZSTD_LIBZSTD_COST_FAILED;
+    const unsigned long long fresh = zstd_libzstd_cost_compressed(code, count, max, sequences);
+    if ((basic <= again) && (basic <= fresh))
+    {
+        *repeat = ZSTD_LIBZSTD_REPEAT_NONE;
+        return ZSTD_LIBZSTD_SET_BASIC;
+    }
+    if (again <= fresh)
+    {
+        return ZSTD_LIBZSTD_SET_REPEAT;
+    }
+    *repeat = ZSTD_LIBZSTD_REPEAT_CHECK;
+    return ZSTD_LIBZSTD_SET_COMPRESSED;
+}
 
 // ZSTD_buildCTable: the table of one code built and its description written. The answer is the description's bytes,
 // or -1 where libzstd gives an error
@@ -1416,7 +1539,9 @@ static int zstd_libzstd_code_put(ZstdWriter *writer, const unsigned char *codes,
     const unsigned int most = zstd_libzstd_codes_counted(count, &max, codes, sequences);
     const unsigned int default_allowed = (max <= code->default_max) ? 1u : 0u;
     *repeat = previous_repeat;
-    *mode = zstd_libzstd_table_chosen(repeat, most, sequences, code->default_log, default_allowed, strategy);
+    *mode = ((strategy < ZSTD_LIBZSTD_LAZY) || (most == sequences))
+                ? zstd_libzstd_table_chosen(repeat, most, sequences, code->default_log, default_allowed, strategy)
+                : zstd_libzstd_table_weighed(repeat, count, max, sequences, code, default_allowed, previous);
     const long long size = zstd_libzstd_code_table(writer, table, *mode, count, max, codes, sequences, code, previous);
     if (size < 0LL)
     {

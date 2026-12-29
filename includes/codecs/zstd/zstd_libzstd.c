@@ -4,19 +4,23 @@
 //
 // A file's zstd data comes back byte for byte only where the writer makes the same choices as the one that wrote it.
 // RFC 8878 leaves those choices open. This writer therefore follows libzstd (zstd_compress.c, clevels.h, zstd_fast.c,
-// zstd_double_fast.c and zstd_preSplit.c, Meta Platforms, BSD license) step for step. It takes the level's parameters
-// from libzstd's tables and fits them to the input's size. It keeps the hash tables of the fast and the double-fast
-// search, their steps, their repeat offsets and the blocks of 128 KiB. Each block goes compressed, raw or as one
-// repeated byte by libzstd's tests, and zstd_libzstd_entropy.c codes its literals and sequences.
+// zstd_double_fast.c, zstd_lazy.c and zstd_preSplit.c, Meta Platforms, BSD license) step for step. It takes the
+// level's parameters from libzstd's tables and fits them to the input's size. It keeps the hash tables of the fast and
+// the double-fast search, their steps, their repeat offsets and the blocks of 128 KiB. Each block goes compressed, raw
+// or as one repeated byte by libzstd's tests, and zstd_libzstd_entropy.c codes its literals and sequences.
+//
+// The lazy strategies, greedy, lazy, lazy2 and btlazy2, take levels 4 to 15 by the input's size. Greedy, lazy and
+// lazy2 search rows of places with a salted tag past a window of 16 KiB, and a chain of places otherwise. Btlazy2
+// searches a binary tree of the places of each key. A new context of libzstd takes the same salt.
 //
 // Releases 1.5.2 to 1.5.6 write the same frames, and the recipe's release 0 names them. Release 1.5.7 differs in two
 // ways. Its double-fast search takes a match at the lowest index of the window too. It takes a long match a byte on
 // only where it is longer than the short match. Each full block after the first can also split before the search, by
-// the counts of its bytes. The fast search is the same in each release.
+// the counts of its bytes. The fast search and the lazy searches are the same in each release.
 //
 // The input is whole at the call. A zarr or numcodecs writer gives ZSTD_compress one chunk at a time, in the same way,
-// and so does a parquet writer. A level that libzstd searches by a strategy past double-fast has no writer here yet,
-// and its request is an error
+// and so does a parquet writer. A level that libzstd searches by an optimal parse, btopt and past it, has no writer
+// here yet, and its request is an error
 #include "platform/platform.h"
 #include "memoria_operor/memoria_operor.h"
 #include "codecs/zstd/zstd_internal.h"
@@ -42,10 +46,12 @@
 #define ZSTD_LIBZSTD_SPLIT_CHUNK 8192ULL
 #define ZSTD_LIBZSTD_SPLIT_SEGMENT 512ULL
 // The split of a double-fast block counts each 43rd byte of a chunk. The split of a fast block counts each byte of a
-// border. The counts have a slot for each byte's value. The threshold is 14 sixteenths of the product of two counts.
-// It is 3 sixteenths more at the first chunk, and 1 less at each chunk after it
+// border. Those counts have a slot for each byte's value. The splits of the other strategies count more places by keys
+// of 2 bytes, in 1024 slots at most. The threshold is 14 sixteenths of the product of two counts. It is 3 sixteenths
+// more at the first chunk, and 1 less at each chunk after it
 #define ZSTD_LIBZSTD_SPLIT_SLOTS 256u
-#define ZSTD_LIBZSTD_SPLIT_SAMPLE 43ULL
+#define ZSTD_LIBZSTD_SPLIT_KEYS 1024u
+#define ZSTD_LIBZSTD_SPLIT_SAMPLE 43u
 #define ZSTD_LIBZSTD_SPLIT_RATE 16ULL
 #define ZSTD_LIBZSTD_SPLIT_BASE 14ULL
 #define ZSTD_LIBZSTD_SPLIT_PENALTY 3ULL
@@ -58,8 +64,41 @@
 #define ZSTD_LIBZSTD_WINDOW_LOG_MIN 10u
 #define ZSTD_LIBZSTD_WINDOW_RESIZE (1ULL << 30u)
 #define ZSTD_LIBZSTD_HASH_LOG_MIN 6u
-// the strategy from which libzstd's cycle of a chain is one bit shorter
+// the strategies of the lazy search, greedy, lazy and lazy2, and the strategy from which libzstd's cycle of a chain is
+// one bit shorter
+#define ZSTD_LIBZSTD_GREEDY 3u
+#define ZSTD_LIBZSTD_LAZY2 5u
 #define ZSTD_LIBZSTD_BTLAZY2 6u
+// The lazy search steps over bytes that match nothing faster each 256 bytes past the anchor (kSearchStrength). Past a
+// step of 8 it puts only the places it searches in its tables (kLazySkippingStep)
+#define ZSTD_LIBZSTD_SEARCH_STRENGTH 8u
+#define ZSTD_LIBZSTD_SKIPPING_STEP 8ULL
+// The lazy search finds a match of 4 bytes at least, and its search of 4 to 6 bytes takes each other least match. An
+// offset it has not found is libzstd's 999999999
+#define ZSTD_LIBZSTD_SEARCH_LEAST 4u
+#define ZSTD_LIBZSTD_SEARCH_MOST 6u
+#define ZSTD_LIBZSTD_SEARCH_NONE 999999999u
+// the mark of a place of the tree search that is not yet sorted (ZSTD_DUBT_UNSORTED_MARK)
+#define ZSTD_LIBZSTD_UNSORTED 1u
+// The rows of the row search: a tag of 8 bits for each place, then rows of 16 to 64 places by the search bits. The
+// search ends 8 places more before the block's end, for libzstd's cache of hashes (ZSTD_ROW_HASH_CACHE_SIZE)
+#define ZSTD_LIBZSTD_TAG_BITS 8u
+#define ZSTD_LIBZSTD_TAG_MASK 0xFFu
+#define ZSTD_LIBZSTD_ROW_LOG_MIN 4u
+#define ZSTD_LIBZSTD_ROW_LOG_MAX 6u
+#define ZSTD_LIBZSTD_ROW_CACHE 8ULL
+// The row search uses a window of more than 2 to the power 14. A long match of more than 384 places puts only some of
+// them in the rows: the first 96 and the last 32
+#define ZSTD_LIBZSTD_ROW_WINDOW_LOG 14u
+#define ZSTD_LIBZSTD_ROW_SKIP 384u
+#define ZSTD_LIBZSTD_ROW_FIRST 96u
+#define ZSTD_LIBZSTD_ROW_LAST 32u
+// Before each block, libzstd moves the next place to put in the tables to 192 before the block at most. It does this
+// only where that place is more than 384 before the block
+#define ZSTD_LIBZSTD_UPDATE_GAP 384u
+#define ZSTD_LIBZSTD_UPDATE_KEEP 192u
+// the multiplier of ZSTD_bitmix (XXH3_rrmxmx), which mixes the salt of the row search's hash
+#define ZSTD_LIBZSTD_MIX 0x9FB21C651E98DF25ULL
 // the repeat offsets a frame starts from
 #define ZSTD_LIBZSTD_REPEAT_ONE 1u
 #define ZSTD_LIBZSTD_REPEAT_TWO 4u
@@ -110,7 +149,11 @@ typedef struct
 
 // The state of one frame. It holds the parameters, the input, the two hash tables and the window. It also holds the
 // sequences of the block, the two block states, and the output with the frame to match. `savings` is the input's
-// bytes less the coded bytes of the blocks so far, which the 1.5.7 split weighs
+// bytes less the coded bytes of the blocks so far, which the 1.5.7 split weighs.
+//
+// The lazy search keeps a chain of the places of each key, or rows of places with a tag for each. `row` is 1 for
+// the rows, and `salt` mixes their hash. `next_to_update` is the next place to put in the tables, and
+// `lazy_skipping` is 1 while the search puts only the places it searches
 typedef struct
 {
     const unsigned char *in;
@@ -119,6 +162,7 @@ typedef struct
     unsigned int window_log;
     unsigned int chain_log;
     unsigned int hash_log;
+    unsigned int search_log;
     unsigned int min_match;
     unsigned int target_length;
     unsigned int strategy;
@@ -126,6 +170,13 @@ typedef struct
     long long savings;
     unsigned int *hash_long;
     unsigned int *hash_small;
+    unsigned int *chain;
+    unsigned char *tags;
+    unsigned int row;
+    unsigned int row_log;
+    unsigned long long salt;
+    unsigned int next_to_update;
+    unsigned int lazy_skipping;
     unsigned int dict_limit;
     ZstdLibzstdSequence *sequences;
     unsigned long long sequence_count;
@@ -182,19 +233,28 @@ static void zstd_libzstd_emitted_word(ZstdLibzstdFrame *f, unsigned long long va
     zstd_libzstd_emitted(f, bytes, count);
 }
 
-// ZSTD_hashPtr for the short hash: the least match's bytes, 4 to 7, times libzstd's prime, the top `bits` bits
-static unsigned int zstd_libzstd_hash(const unsigned char *at, unsigned int bits, unsigned int match)
+// ZSTD_hashPtrSalted: the least match's bytes, 4 to 8, times libzstd's prime and mixed with `salt`, the top `bits`
+// bits. A hash of 4 bytes mixes only the low 32 bits of the salt
+static unsigned int zstd_libzstd_hash_salted(const unsigned char *at, unsigned int bits, unsigned int match,
+                                             unsigned long long salt)
 {
     if (match == 4u)
     {
         const unsigned int word =
             (unsigned int)EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = at, .width = MMGR_ENDIAN_32);
-        return (word * 2654435761u) >> (32u - bits);
+        // Explicit cast takes the low 32 bits of the salt, as ZSTD_hash4PtrS takes them
+        return ((word * 2654435761u) ^ (unsigned int)salt) >> (32u - bits);
     }
     static const unsigned long long primes[4] = {889523592379ULL, 227718039650203ULL, 58295818150454627ULL,
                                                  0xCF1BBCDCB7A56463ULL};
     const unsigned long long word = EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = at, .width = MMGR_ENDIAN_64);
-    return (unsigned int)(((word << (64u - (8u * match))) * primes[match - 5u]) >> (64u - bits));
+    return (unsigned int)((((word << (64u - (8u * match))) * primes[match - 5u]) ^ salt) >> (64u - bits));
+}
+
+// ZSTD_hashPtr: the hash with no salt
+static unsigned int zstd_libzstd_hash(const unsigned char *at, unsigned int bits, unsigned int match)
+{
+    return zstd_libzstd_hash_salted(at, bits, match, 0ULL);
 }
 
 // ZSTD_count: the bytes at `a` that equal those at `b`, up to `limit`
@@ -665,12 +725,550 @@ static unsigned long long zstd_libzstd_fast(ZstdLibzstdFrame *f, unsigned int *r
     return end - anchor;
 }
 
-// fpDistance: the sum over the slots of |left[n] * right_count - right[n] * left_count|
+// The bytes of a key of the lazy search: the least match, from 4 to 6
+static unsigned int zstd_libzstd_search_match(const ZstdLibzstdFrame *f)
+{
+    if (f->min_match < ZSTD_LIBZSTD_SEARCH_LEAST)
+    {
+        return ZSTD_LIBZSTD_SEARCH_LEAST;
+    }
+    return (f->min_match > ZSTD_LIBZSTD_SEARCH_MOST) ? ZSTD_LIBZSTD_SEARCH_MOST : f->min_match;
+}
+
+// The least index that the lazy search at index `current` may match, the window back from it (lowLimit)
+static unsigned int zstd_libzstd_search_floor(const ZstdLibzstdFrame *f, unsigned int current)
+{
+    const unsigned int distance = 1u << f->window_log;
+    return ((current - f->dict_limit) > distance) ? (current - distance) : f->dict_limit;
+}
+
+// The longest match at `ip` of the candidate at index `index`, where it is longer than `best`. The test of 4 bytes
+// that end the longer match goes first. `*off_base` takes the offset of a longer match
+static unsigned long long zstd_libzstd_search_tried(const ZstdLibzstdFrame *f, unsigned long long ip,
+                                                    unsigned int index, unsigned long long end, unsigned long long best,
+                                                    unsigned int *off_base)
+{
+    const unsigned char *const in = f->in;
+    const unsigned long long match = index - ZSTD_LIBZSTD_START;
+    if (EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = &in[match + best - 3ULL], .width = MMGR_ENDIAN_32) !=
+        EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = &in[ip + best - 3ULL], .width = MMGR_ENDIAN_32))
+    {
+        return best;
+    }
+    const unsigned long long length = zstd_libzstd_count(in, ip, match, end);
+    if (length <= best)
+    {
+        return best;
+    }
+    // Explicit cast takes an offset inside the window, which 32 bits hold
+    *off_base = ((unsigned int)ip + ZSTD_LIBZSTD_START - index) + ZSTD_REPEATS;
+    return length;
+}
+
+// ZSTD_insertAndFindFirstIndex_internal: each place from `next_to_update` to `ip` put at the head of the chain of its
+// key. While the search skips, only the first place goes in. The answer is the latest place of the key at `ip`
+static unsigned int zstd_libzstd_chain_first(ZstdLibzstdFrame *f, unsigned long long ip)
+{
+    const unsigned int match = zstd_libzstd_search_match(f);
+    const unsigned int mask = (1u << f->chain_log) - 1u;
+    const unsigned int target = (unsigned int)ip + ZSTD_LIBZSTD_START;
+    for (unsigned int index = f->next_to_update; index < target; index += 1u)
+    {
+        const unsigned int key = zstd_libzstd_hash(&f->in[index - ZSTD_LIBZSTD_START], f->hash_log, match);
+        f->chain[index & mask] = f->hash_long[key];
+        f->hash_long[key] = index;
+        if (f->lazy_skipping != 0u)
+        {
+            break;
+        }
+    }
+    f->next_to_update = target;
+    return f->hash_long[zstd_libzstd_hash(&f->in[ip], f->hash_log, match)];
+}
+
+// ZSTD_HcFindBestMatch: the longest match at `ip` among the places of its key's chain, 2 to the power of the search
+// bits of them at most. The answer is its bytes, or 3 where the search finds none. `*off_base` takes its offset
+static unsigned long long zstd_libzstd_chain_best(ZstdLibzstdFrame *f, unsigned long long ip, unsigned long long end,
+                                                  unsigned int *off_base)
+{
+    const unsigned int current = (unsigned int)ip + ZSTD_LIBZSTD_START;
+    const unsigned int floor = zstd_libzstd_search_floor(f, current);
+    const unsigned int size = 1u << f->chain_log;
+    const unsigned int least = (current > size) ? (current - size) : 0u;
+    unsigned long long best = 3ULL;
+    unsigned int index = zstd_libzstd_chain_first(f, ip);
+    for (unsigned int attempts = 1u << f->search_log; (index >= floor) && (attempts > 0u); attempts -= 1u)
+    {
+        best = zstd_libzstd_search_tried(f, ip, index, end, best, off_base);
+        // the longest match there can be ends the search, so that it reads no byte past the block
+        if (((ip + best) == end) || (index <= least))
+        {
+            break;
+        }
+        index = f->chain[index & (size - 1u)];
+    }
+    return best;
+}
+
+// ZSTD_row_nextIndex: the next place of a row, back from its head and past place 0, which holds the head
+static unsigned int zstd_libzstd_row_next(unsigned char *tag_row, unsigned int mask)
+{
+    unsigned int next = ((unsigned int)tag_row[0] - 1u) & mask;
+    next += (next == 0u) ? mask : 0u;
+    tag_row[0] = (unsigned char)next;
+    return next;
+}
+
+// The salted hash of the row search at index `index`: the row in its high bits and the tag in its low 8
+static unsigned int zstd_libzstd_row_hash(const ZstdLibzstdFrame *f, unsigned int index)
+{
+    return zstd_libzstd_hash_salted(&f->in[index - ZSTD_LIBZSTD_START],
+                                    (f->hash_log - f->row_log) + ZSTD_LIBZSTD_TAG_BITS, zstd_libzstd_search_match(f),
+                                    f->salt);
+}
+
+// ZSTD_row_update_internalImpl: each index from `from` to `to` goes to the next place of its row, with its tag.
+// libzstd takes the hashes from a cache. The cache always holds the hash of each index that it gives
+static void zstd_libzstd_row_put(ZstdLibzstdFrame *f, unsigned int from, unsigned int to)
+{
+    const unsigned int mask = (1u << f->row_log) - 1u;
+    for (unsigned int index = from; index < to; index += 1u)
+    {
+        const unsigned int hash = zstd_libzstd_row_hash(f, index);
+        const unsigned long long row = (unsigned long long)(hash >> ZSTD_LIBZSTD_TAG_BITS) << f->row_log;
+        const unsigned int place = zstd_libzstd_row_next(&f->tags[row], mask);
+        f->tags[row + place] = (unsigned char)(hash & ZSTD_LIBZSTD_TAG_MASK);
+        f->hash_long[row + place] = index;
+    }
+}
+
+// ZSTD_RowFindBestMatch: the longest match at `ip` among the places of its row whose tag is its own, from the latest.
+// The search tries 2 to the power of the search bits of them at most, within the places of the row. The answer is its
+// bytes, or 3 where the search finds none. `*off_base` takes its offset
+static unsigned long long zstd_libzstd_row_best(ZstdLibzstdFrame *f, unsigned long long ip, unsigned long long end,
+                                                unsigned int *off_base)
+{
+    const unsigned int current = (unsigned int)ip + ZSTD_LIBZSTD_START;
+    const unsigned int floor = zstd_libzstd_search_floor(f, current);
+    const unsigned int entries = 1u << f->row_log;
+    const unsigned int mask = entries - 1u;
+    const unsigned int capped = (f->search_log < f->row_log) ? f->search_log : f->row_log;
+    if (f->lazy_skipping == 0u)
+    {
+        // ZSTD_row_update_internal: after a long match, the first and the last places of it alone
+        unsigned int index = f->next_to_update;
+        if ((current - index) > ZSTD_LIBZSTD_ROW_SKIP)
+        {
+            zstd_libzstd_row_put(f, index, index + ZSTD_LIBZSTD_ROW_FIRST);
+            index = current - ZSTD_LIBZSTD_ROW_LAST;
+        }
+        zstd_libzstd_row_put(f, index, current);
+    }
+    f->next_to_update = current;
+    const unsigned int hash = zstd_libzstd_row_hash(f, current);
+    const unsigned long long row = (unsigned long long)(hash >> ZSTD_LIBZSTD_TAG_BITS) << f->row_log;
+    const unsigned char tag = (unsigned char)(hash & ZSTD_LIBZSTD_TAG_MASK);
+    unsigned char *const tag_row = &f->tags[row];
+    const unsigned int head = tag_row[0] & mask;
+    unsigned int found[1u << ZSTD_LIBZSTD_ROW_LOG_MAX];
+    unsigned int count = 0u;
+    unsigned int attempts = 1u << capped;
+    // each place of the row from the head is a step of the search, from the latest place to the earliest
+    for (unsigned int step = 0u; (step < entries) && (attempts > 0u); step += 1u)
+    {
+        const unsigned int place = (head + step) & mask;
+        if ((tag_row[place] != tag) || (place == 0u))
+        {
+            continue;
+        }
+        const unsigned int index = f->hash_long[row + place];
+        if (index < floor)
+        {
+            break;
+        }
+        found[count] = index;
+        count += 1u;
+        attempts -= 1u;
+    }
+    const unsigned int place = zstd_libzstd_row_next(tag_row, mask);
+    tag_row[place] = tag;
+    f->hash_long[row + place] = current;
+    f->next_to_update = current + 1u;
+    unsigned long long best = 3ULL;
+    for (unsigned int at = 0u; at < count; at += 1u)
+    {
+        best = zstd_libzstd_search_tried(f, ip, found[at], end, best, off_base);
+        if ((ip + best) == end)
+        {
+            break;
+        }
+    }
+    return best;
+}
+
+// ZSTD_updateDUBT: each place from `next_to_update` to `target` put at the head of its key in the tree, unsorted. The
+// tree holds two indexes for each place: the next candidate, and the mark of an unsorted place
+static void zstd_libzstd_tree_put(ZstdLibzstdFrame *f, unsigned int target)
+{
+    const unsigned int match = zstd_libzstd_search_match(f);
+    const unsigned int mask = (1u << (f->chain_log - 1u)) - 1u;
+    for (unsigned int index = f->next_to_update; index < target; index += 1u)
+    {
+        const unsigned int key = zstd_libzstd_hash(&f->in[index - ZSTD_LIBZSTD_START], f->hash_log, match);
+        f->chain[2u * (index & mask)] = f->hash_long[key];
+        f->chain[(2u * (index & mask)) + 1u] = ZSTD_LIBZSTD_UNSORTED;
+        f->hash_long[key] = index;
+    }
+    f->next_to_update = target;
+}
+
+// ZSTD_insertDUBT1: the unsorted place at index `current` sorted into the tree of its key. The walk compares
+// `compares` candidates at most, and stops at the candidate `low` or below it
+static void zstd_libzstd_tree_sorted(ZstdLibzstdFrame *f, unsigned int current, unsigned long long end,
+                                     unsigned int compares, unsigned int low)
+{
+    const unsigned char *const in = f->in;
+    const unsigned int mask = (1u << (f->chain_log - 1u)) - 1u;
+    const unsigned long long ip = current - ZSTD_LIBZSTD_START;
+    const unsigned int floor = zstd_libzstd_search_floor(f, current);
+    unsigned int dropped = 0u;
+    unsigned int *smaller = &f->chain[2u * (current & mask)];
+    unsigned int *larger = smaller + 1;
+    unsigned int index = *smaller;
+    unsigned long long common_smaller = 0ULL;
+    unsigned long long common_larger = 0ULL;
+    for (; (compares > 0u) && (index > floor); compares -= 1u)
+    {
+        unsigned int *const next = &f->chain[2u * (index & mask)];
+        const unsigned long long match = index - ZSTD_LIBZSTD_START;
+        unsigned long long length = (common_smaller < common_larger) ? common_smaller : common_larger;
+        length += zstd_libzstd_count(in, ip + length, match + length, end);
+        // a match to the end of the block has no next byte to order it by
+        if ((ip + length) == end)
+        {
+            break;
+        }
+        if (in[match + length] < in[ip + length])
+        {
+            *smaller = index;
+            common_smaller = length;
+            if (index <= low)
+            {
+                smaller = &dropped;
+                break;
+            }
+            smaller = next + 1;
+            index = next[1];
+        }
+        else
+        {
+            *larger = index;
+            common_larger = length;
+            if (index <= low)
+            {
+                larger = &dropped;
+                break;
+            }
+            larger = next;
+            index = next[0];
+        }
+    }
+    *smaller = 0u;
+    *larger = 0u;
+}
+
+// ZSTD_DUBT_findBestMatch with no dictionary: first it sorts the unsorted candidates of the key at `ip`. Then the walk
+// down the tree finds the longest match and puts `ip` in the tree. A longer match wins only where its gain beats the
+// bits of its larger offset. The answer is its bytes, or 0 where the walk finds none. `*off_base` takes its offset
+static unsigned long long zstd_libzstd_tree_best(ZstdLibzstdFrame *f, unsigned long long ip, unsigned long long end,
+                                                 unsigned int *off_base)
+{
+    const unsigned char *const in = f->in;
+    const unsigned int key = zstd_libzstd_hash(&in[ip], f->hash_log, zstd_libzstd_search_match(f));
+    const unsigned int current = (unsigned int)ip + ZSTD_LIBZSTD_START;
+    const unsigned int floor = zstd_libzstd_search_floor(f, current);
+    const unsigned int mask = (1u << (f->chain_log - 1u)) - 1u;
+    const unsigned int low = (mask >= current) ? 0u : (current - mask);
+    const unsigned int unsorted_limit = (low > floor) ? low : floor;
+    unsigned int *const tree = f->chain;
+    unsigned int compares = 1u << f->search_log;
+    unsigned int candidates = compares;
+    unsigned int previous = 0u;
+    unsigned int index = f->hash_long[key];
+    // the unsorted candidates take a chain back to the latest, through their marks
+    while ((index > unsorted_limit) && (tree[(2u * (index & mask)) + 1u] == ZSTD_LIBZSTD_UNSORTED) && (candidates > 1u))
+    {
+        tree[(2u * (index & mask)) + 1u] = previous;
+        previous = index;
+        index = tree[2u * (index & mask)];
+        candidates -= 1u;
+    }
+    if ((index > unsorted_limit) && (tree[(2u * (index & mask)) + 1u] == ZSTD_LIBZSTD_UNSORTED))
+    {
+        tree[2u * (index & mask)] = 0u;
+        tree[(2u * (index & mask)) + 1u] = 0u;
+    }
+    for (index = previous; index != 0u; candidates += 1u)
+    {
+        const unsigned int next = tree[(2u * (index & mask)) + 1u];
+        zstd_libzstd_tree_sorted(f, index, end, candidates, unsorted_limit);
+        index = next;
+    }
+    unsigned long long common_smaller = 0ULL;
+    unsigned long long common_larger = 0ULL;
+    unsigned int dropped = 0u;
+    unsigned int *smaller = &tree[2u * (current & mask)];
+    unsigned int *larger = smaller + 1;
+    unsigned int match_end = current + 9u;
+    unsigned long long best = 0ULL;
+    index = f->hash_long[key];
+    f->hash_long[key] = current;
+    for (; (compares > 0u) && (index > floor); compares -= 1u)
+    {
+        unsigned int *const next = &tree[2u * (index & mask)];
+        const unsigned long long match = index - ZSTD_LIBZSTD_START;
+        unsigned long long length = (common_smaller < common_larger) ? common_smaller : common_larger;
+        length += zstd_libzstd_count(in, ip + length, match + length, end);
+        if (length > best)
+        {
+            // Explicit casts take a match of one block at most as signed, which holds it
+            match_end = (length > (match_end - index)) ? (index + (unsigned int)length) : match_end;
+            const long long gain = 4LL * (long long)(length - best);
+            const long long cost = (long long)zstd_high_bit(current - index + 1u) - (long long)zstd_high_bit(*off_base);
+            if (gain > cost)
+            {
+                best = length;
+                *off_base = (current - index) + ZSTD_REPEATS;
+            }
+            if ((ip + length) == end)
+            {
+                break;
+            }
+        }
+        if (in[match + length] < in[ip + length])
+        {
+            *smaller = index;
+            common_smaller = length;
+            if (index <= low)
+            {
+                smaller = &dropped;
+                break;
+            }
+            smaller = next + 1;
+            index = next[1];
+        }
+        else
+        {
+            *larger = index;
+            common_larger = length;
+            if (index <= low)
+            {
+                larger = &dropped;
+                break;
+            }
+            larger = next;
+            index = next[0];
+        }
+    }
+    *smaller = 0u;
+    *larger = 0u;
+    // the tables skip the places of a long match
+    f->next_to_update = match_end - 8u;
+    return best;
+}
+
+// ZSTD_searchMax for a block with no dictionary: the tree search, the row search or the chain search. The tree finds
+// nothing at a place it skipped
+static unsigned long long zstd_libzstd_search_best(ZstdLibzstdFrame *f, unsigned long long ip, unsigned long long end,
+                                                   unsigned int *off_base)
+{
+    if (f->strategy == ZSTD_LIBZSTD_BTLAZY2)
+    {
+        const unsigned int current = (unsigned int)ip + ZSTD_LIBZSTD_START;
+        if (current < f->next_to_update)
+        {
+            return 0ULL;
+        }
+        zstd_libzstd_tree_put(f, current);
+        return zstd_libzstd_tree_best(f, ip, end, off_base);
+    }
+    return (f->row != 0u) ? zstd_libzstd_row_best(f, ip, end, off_base) : zstd_libzstd_chain_best(f, ip, end, off_base);
+}
+
+// 1 where the repeat offset `offset` gives 4 bytes at `ip`
+static int zstd_libzstd_repeat_four(const unsigned char *in, unsigned long long ip, unsigned int offset)
+{
+    return (offset > 0u) &&
+           (EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = &in[ip - offset], .width = MMGR_ENDIAN_32) ==
+            EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = &in[ip], .width = MMGR_ENDIAN_32));
+}
+
+// The match of the lazy search, its start and its bytes and its offset as libzstd codes it
+typedef struct
+{
+    unsigned long long start;
+    unsigned long long length;
+    unsigned int off_base;
+} ZstdLibzstdMatch;
+
+// One step of the lazy search past the match it holds, at `ip`. The repeat offset wins where it gains more, by
+// `repeat_weight` per byte and `repeat_bonus`. A match of the search wins where it gains more, by 4 per byte and
+// `search_bonus`. 1 where the match of the search wins, and the search must step again
+static int zstd_libzstd_lazy_step(ZstdLibzstdFrame *f, unsigned long long ip, unsigned long long end,
+                                  unsigned int offset_1, ZstdLibzstdMatch *held, long long repeat_weight,
+                                  long long repeat_bonus, long long search_bonus)
+{
+    const unsigned char *const in = f->in;
+    if (zstd_libzstd_repeat_four(in, ip, offset_1))
+    {
+        // Explicit casts take a match of one block at most as signed, which holds it
+        const long long repeat = (long long)zstd_libzstd_count(in, ip + 4ULL, ip + 4ULL - offset_1, end) + 4LL;
+        const long long gain_repeat = repeat * repeat_weight;
+        const long long gain_held =
+            ((long long)held->length * repeat_weight) - (long long)zstd_high_bit(held->off_base) + repeat_bonus;
+        if (gain_repeat > gain_held)
+        {
+            held->length = (unsigned long long)repeat;
+            held->off_base = ZSTD_LIBZSTD_REPEAT_ONE;
+            held->start = ip;
+        }
+    }
+    unsigned int off_base = ZSTD_LIBZSTD_SEARCH_NONE;
+    const unsigned long long length = zstd_libzstd_search_best(f, ip, end, &off_base);
+    // Explicit casts take a match of one block at most as signed, which holds it
+    const long long gain_search = ((long long)length * 4LL) - (long long)zstd_high_bit(off_base);
+    const long long gain_held =
+        ((long long)held->length * 4LL) - (long long)zstd_high_bit(held->off_base) + search_bonus;
+    if ((length >= 4ULL) && (gain_search > gain_held))
+    {
+        held->length = length;
+        held->off_base = off_base;
+        held->start = ip;
+        return 1;
+    }
+    return 0;
+}
+
+// ZSTD_compressBlock_lazy_generic with no dictionary: the sequences of the block from `start` of `size` bytes, its
+// repeat offsets in `rep`. Greedy takes the first match it finds. Lazy tries the next place too, and lazy2 and
+// btlazy2 the place after it, and each keeps the match that gains more. The search steps faster through bytes that
+// match nothing. The answer is the literals the block ends with
+static unsigned long long zstd_libzstd_lazy(ZstdLibzstdFrame *f, unsigned int *rep, unsigned long long start,
+                                            unsigned long long size)
+{
+    const unsigned char *const in = f->in;
+    const unsigned int depth = (f->strategy == ZSTD_LIBZSTD_BTLAZY2) ? 2u : (f->strategy - ZSTD_LIBZSTD_GREEDY);
+    const unsigned long long end = start + size;
+    const unsigned long long room = ZSTD_LIBZSTD_HASH_READ + ((f->row != 0u) ? ZSTD_LIBZSTD_ROW_CACHE : 0ULL);
+    const unsigned long long limit = (size > room) ? (end - room) : start;
+    const unsigned long long prefix = f->dict_limit - ZSTD_LIBZSTD_START;
+    unsigned long long anchor = start;
+    unsigned long long ip = start + ((start == prefix) ? 1ULL : 0ULL);
+    unsigned int offset_1 = rep[0];
+    unsigned int offset_2 = rep[1];
+    unsigned int saved_1 = 0u;
+    unsigned int saved_2 = 0u;
+    {
+        const unsigned int current = (unsigned int)ip + ZSTD_LIBZSTD_START;
+        const unsigned int max_rep = current - zstd_libzstd_lowest(f, current);
+        if (offset_2 > max_rep)
+        {
+            saved_2 = offset_2;
+            offset_2 = 0u;
+        }
+        if (offset_1 > max_rep)
+        {
+            saved_1 = offset_1;
+            offset_1 = 0u;
+        }
+    }
+    f->lazy_skipping = 0u;
+    while (ip < limit)
+    {
+        ZstdLibzstdMatch held = {ip + 1ULL, 0ULL, ZSTD_LIBZSTD_REPEAT_ONE};
+        unsigned int repeat_first = 0u;
+        if (zstd_libzstd_repeat_four(in, ip + 1ULL, offset_1))
+        {
+            held.length = zstd_libzstd_count(in, ip + 5ULL, ip + 5ULL - offset_1, end) + 4ULL;
+            repeat_first = (depth == 0u) ? 1u : 0u;
+        }
+        if (repeat_first == 0u)
+        {
+            unsigned int off_base = ZSTD_LIBZSTD_SEARCH_NONE;
+            const unsigned long long length = zstd_libzstd_search_best(f, ip, end, &off_base);
+            if (length > held.length)
+            {
+                held.length = length;
+                held.start = ip;
+                held.off_base = off_base;
+            }
+            if (held.length < 4ULL)
+            {
+                const unsigned long long step = ((ip - anchor) >> ZSTD_LIBZSTD_SEARCH_STRENGTH) + 1ULL;
+                ip += step;
+                f->lazy_skipping = (step > ZSTD_LIBZSTD_SKIPPING_STEP) ? 1u : 0u;
+                continue;
+            }
+            while ((depth >= 1u) && (ip < limit))
+            {
+                ip += 1ULL;
+                if (zstd_libzstd_lazy_step(f, ip, end, offset_1, &held, 3LL, 1LL, 4LL))
+                {
+                    continue;
+                }
+                if ((depth == 2u) && (ip < limit))
+                {
+                    ip += 1ULL;
+                    if (zstd_libzstd_lazy_step(f, ip, end, offset_1, &held, 4LL, 1LL, 7LL))
+                    {
+                        continue;
+                    }
+                }
+                break;
+            }
+            if (held.off_base > ZSTD_REPEATS)
+            {
+                // the match grows back toward the anchor, inside the prefix
+                const unsigned int offset = held.off_base - ZSTD_REPEATS;
+                while ((held.start > anchor) && ((held.start - offset) > prefix) &&
+                       (in[held.start - 1ULL] == in[held.start - offset - 1ULL]))
+                {
+                    held.start -= 1ULL;
+                    held.length += 1ULL;
+                }
+                offset_2 = offset_1;
+                offset_1 = offset;
+            }
+        }
+        zstd_libzstd_stored(f, held.start - anchor, anchor, held.off_base, held.length);
+        ip = held.start + held.length;
+        anchor = ip;
+        f->lazy_skipping = 0u;
+        while ((ip <= limit) && zstd_libzstd_repeat_four(in, ip, offset_2))
+        {
+            const unsigned long long repeat = zstd_libzstd_count(in, ip + 4ULL, ip + 4ULL - offset_2, end) + 4ULL;
+            const unsigned int swapped = offset_2;
+            offset_2 = offset_1;
+            offset_1 = swapped;
+            zstd_libzstd_stored(f, 0ULL, anchor, ZSTD_LIBZSTD_REPEAT_ONE, repeat);
+            ip += repeat;
+            anchor = ip;
+        }
+    }
+    // an offset that started out of the window and came back in moves the saved one down a place
+    saved_2 = ((saved_1 != 0u) && (offset_1 != 0u)) ? saved_1 : saved_2;
+    rep[0] = (offset_1 != 0u) ? offset_1 : saved_1;
+    rep[1] = (offset_2 != 0u) ? offset_2 : saved_2;
+    return end - anchor;
+}
+
+// fpDistance: the sum over the `slots` slots of |left[n] * right_count - right[n] * left_count|
 static unsigned long long zstd_libzstd_split_distance(const unsigned int *left, unsigned long long left_count,
-                                                      const unsigned int *right, unsigned long long right_count)
+                                                      const unsigned int *right, unsigned long long right_count,
+                                                      unsigned int slots)
 {
     unsigned long long distance = 0ULL;
-    for (unsigned int at = 0u; at < ZSTD_LIBZSTD_SPLIT_SLOTS; at += 1u)
+    for (unsigned int at = 0u; at < slots; at += 1u)
     {
         // Explicit cast takes each product as signed, as libzstd does: a count times a count of 128 KiB fits in 63 bits
         const long long gap =
@@ -683,25 +1281,35 @@ static unsigned long long zstd_libzstd_split_distance(const unsigned int *left, 
 // compareFingerprints: 1 where the counts `fresh` differ from `past` by the threshold and `penalty` sixteenths more
 static int zstd_libzstd_split_differs(const unsigned int *past, unsigned long long past_count,
                                       const unsigned int *fresh, unsigned long long fresh_count,
-                                      unsigned long long penalty)
+                                      unsigned long long penalty, unsigned int slots)
 {
     const unsigned long long product = past_count * fresh_count;
     const unsigned long long threshold = (product * (ZSTD_LIBZSTD_SPLIT_BASE + penalty)) / ZSTD_LIBZSTD_SPLIT_RATE;
-    return zstd_libzstd_split_distance(past, past_count, fresh, fresh_count) >= threshold;
+    return zstd_libzstd_split_distance(past, past_count, fresh, fresh_count, slots) >= threshold;
 }
 
-// recordFingerprint at a rate of 43 with 8 bits: each 43rd byte of a chunk counted by its value. The count of events is
-// the places less one, over 43, as libzstd takes it
-static unsigned long long zstd_libzstd_split_sampled(unsigned int *counts, const unsigned char *chunk)
+// The rate and the bits of the counts of each level of ZSTD_splitBlock_byChunks. Double-fast takes level 0, and greedy
+// and lazy take level 1. Lazy2 and btlazy2 take level 2, and the optimal strategies take level 3
+static const unsigned int zstd_libzstd_split_rates[4] = {ZSTD_LIBZSTD_SPLIT_SAMPLE, 11u, 5u, 1u};
+static const unsigned int zstd_libzstd_split_bits[4] = {8u, 9u, 10u, 10u};
+
+// recordFingerprint at the rate and bits of `level`: each place of a chunk at the rate counted by its key. A key of 8
+// bits is the place's byte. A key of more bits is the top bits of the place's 2 bytes times Knuth's 0x9E3779B9. The
+// count of events is the places less one, over the rate, as libzstd takes it
+static unsigned long long zstd_libzstd_split_sampled(unsigned int *counts, const unsigned char *chunk,
+                                                     unsigned int level)
 {
-    EMBED_CALL(memor.set, MemoriaCfg, .dst = counts, .bytes = ZSTD_LIBZSTD_SPLIT_SLOTS * EMBED_SIZEOF(unsigned int),
-               .val = 0);
+    const unsigned int bits = zstd_libzstd_split_bits[level];
+    const unsigned long long rate = zstd_libzstd_split_rates[level];
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = counts, .bytes = (1ULL << bits) * EMBED_SIZEOF(unsigned int), .val = 0);
     const unsigned long long places = ZSTD_LIBZSTD_SPLIT_CHUNK - 1ULL;
-    for (unsigned long long at = 0ULL; at < places; at += ZSTD_LIBZSTD_SPLIT_SAMPLE)
+    for (unsigned long long at = 0ULL; at < places; at += rate)
     {
-        counts[chunk[at]] += 1u;
+        const unsigned int pair =
+            (unsigned int)EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = &chunk[at], .width = MMGR_ENDIAN_16);
+        counts[(bits == 8u) ? chunk[at] : ((pair * 0x9E3779B9u) >> (32u - bits))] += 1u;
     }
-    return places / ZSTD_LIBZSTD_SPLIT_SAMPLE;
+    return places / rate;
 }
 
 // HIST_add: each byte of a segment counted by its value
@@ -715,23 +1323,24 @@ static void zstd_libzstd_split_counted(unsigned int *counts, const unsigned char
     }
 }
 
-// ZSTD_splitBlock_byChunks at level 0, the split of a double-fast block. The block ends at the first chunk of 8 KiB
-// whose counts differ from those of all the chunks before it
-static unsigned long long zstd_libzstd_split_chunks(const unsigned char *block)
+// ZSTD_splitBlock_byChunks at `level`, the split of the strategies past fast. The block ends at the first chunk of 8
+// KiB whose counts differ from those of all the chunks before it
+static unsigned long long zstd_libzstd_split_chunks(const unsigned char *block, unsigned int level)
 {
-    unsigned int past[ZSTD_LIBZSTD_SPLIT_SLOTS];
-    unsigned int fresh[ZSTD_LIBZSTD_SPLIT_SLOTS];
-    unsigned long long past_count = zstd_libzstd_split_sampled(past, block);
+    const unsigned int slots = 1u << zstd_libzstd_split_bits[level];
+    unsigned int past[ZSTD_LIBZSTD_SPLIT_KEYS];
+    unsigned int fresh[ZSTD_LIBZSTD_SPLIT_KEYS];
+    unsigned long long past_count = zstd_libzstd_split_sampled(past, block, level);
     unsigned long long penalty = ZSTD_LIBZSTD_SPLIT_PENALTY;
     for (unsigned long long at = ZSTD_LIBZSTD_SPLIT_CHUNK; at <= (ZSTD_LIBZSTD_SPLIT_BLOCK - ZSTD_LIBZSTD_SPLIT_CHUNK);
          at += ZSTD_LIBZSTD_SPLIT_CHUNK)
     {
-        const unsigned long long fresh_count = zstd_libzstd_split_sampled(fresh, &block[at]);
-        if (zstd_libzstd_split_differs(past, past_count, fresh, fresh_count, penalty))
+        const unsigned long long fresh_count = zstd_libzstd_split_sampled(fresh, &block[at], level);
+        if (zstd_libzstd_split_differs(past, past_count, fresh, fresh_count, penalty, slots))
         {
             return at;
         }
-        for (unsigned int slot = 0u; slot < ZSTD_LIBZSTD_SPLIT_SLOTS; slot += 1u)
+        for (unsigned int slot = 0u; slot < slots; slot += 1u)
         {
             past[slot] += fresh[slot];
         }
@@ -741,8 +1350,8 @@ static unsigned long long zstd_libzstd_split_chunks(const unsigned char *block)
     return ZSTD_LIBZSTD_SPLIT_BLOCK;
 }
 
-// ZSTD_splitBlock_fromBorders, the split of a fast block. The bytes of the first and the last 512 of the block are
-// counted. Where they differ, the 512 at the middle go to the border nearer to them. Halfway between the borders, the
+// ZSTD_splitBlock_fromBorders, the split of a fast block. It counts the bytes of the first and the last 512 of the
+// block. Where they differ, the 512 at the middle go to the border nearer to them. Halfway between the borders, the
 // block ends at 64 KiB. Near the first border it ends at 96 KiB, and near the last at 32 KiB
 static unsigned long long zstd_libzstd_split_borders(const unsigned char *block)
 {
@@ -751,15 +1360,16 @@ static unsigned long long zstd_libzstd_split_borders(const unsigned char *block)
     unsigned int middle[ZSTD_LIBZSTD_SPLIT_SLOTS];
     zstd_libzstd_split_counted(first, block);
     zstd_libzstd_split_counted(last, &block[ZSTD_LIBZSTD_SPLIT_BLOCK - ZSTD_LIBZSTD_SPLIT_SEGMENT]);
-    if (!zstd_libzstd_split_differs(first, ZSTD_LIBZSTD_SPLIT_SEGMENT, last, ZSTD_LIBZSTD_SPLIT_SEGMENT, 0ULL))
+    if (!zstd_libzstd_split_differs(first, ZSTD_LIBZSTD_SPLIT_SEGMENT, last, ZSTD_LIBZSTD_SPLIT_SEGMENT, 0ULL,
+                                    ZSTD_LIBZSTD_SPLIT_SLOTS))
     {
         return ZSTD_LIBZSTD_SPLIT_BLOCK;
     }
     zstd_libzstd_split_counted(middle, &block[(ZSTD_LIBZSTD_SPLIT_BLOCK - ZSTD_LIBZSTD_SPLIT_SEGMENT) / 2ULL]);
-    const unsigned long long from_first =
-        zstd_libzstd_split_distance(first, ZSTD_LIBZSTD_SPLIT_SEGMENT, middle, ZSTD_LIBZSTD_SPLIT_SEGMENT);
-    const unsigned long long from_last =
-        zstd_libzstd_split_distance(last, ZSTD_LIBZSTD_SPLIT_SEGMENT, middle, ZSTD_LIBZSTD_SPLIT_SEGMENT);
+    const unsigned long long from_first = zstd_libzstd_split_distance(
+        first, ZSTD_LIBZSTD_SPLIT_SEGMENT, middle, ZSTD_LIBZSTD_SPLIT_SEGMENT, ZSTD_LIBZSTD_SPLIT_SLOTS);
+    const unsigned long long from_last = zstd_libzstd_split_distance(
+        last, ZSTD_LIBZSTD_SPLIT_SEGMENT, middle, ZSTD_LIBZSTD_SPLIT_SEGMENT, ZSTD_LIBZSTD_SPLIT_SLOTS);
     const unsigned long long least = (ZSTD_LIBZSTD_SPLIT_SEGMENT * ZSTD_LIBZSTD_SPLIT_SEGMENT) / 3ULL;
     const unsigned long long gap = (from_first > from_last) ? (from_first - from_last) : (from_last - from_first);
     if (gap < least)
@@ -770,10 +1380,12 @@ static unsigned long long zstd_libzstd_split_borders(const unsigned char *block)
 }
 
 // ZSTD_optimalBlockSize: the bytes of the block at `start`, `remaining` of the input left. 1.5.7 can cut a full block
-// of 128 KiB once the frame saved 3 bytes. A block that is not full, and each block of 1.5.6, takes what fits
+// of 128 KiB once the frame saved 3 bytes. A block that is not full, and each block of 1.5.6, takes what fits. The
+// split's level comes from the strategy, as libzstd's splitLevels gives it
 static unsigned long long zstd_libzstd_block_sized(const ZstdLibzstdFrame *f, unsigned long long start,
                                                    unsigned long long remaining)
 {
+    static const unsigned int levels[ZSTD_LIBZSTD_BTLAZY2 + 1u] = {0u, 0u, 0u, 1u, 1u, 2u, 2u};
     const unsigned long long fits = (remaining < f->block_size) ? remaining : f->block_size;
     if ((f->release != ZSTD_LIBZSTD_RELEASE_157) || (remaining < ZSTD_LIBZSTD_SPLIT_BLOCK) ||
         (f->block_size < ZSTD_LIBZSTD_SPLIT_BLOCK) || (f->savings < ZSTD_LIBZSTD_SPLIT_SAVINGS))
@@ -781,7 +1393,7 @@ static unsigned long long zstd_libzstd_block_sized(const ZstdLibzstdFrame *f, un
         return fits;
     }
     return (f->strategy == ZSTD_LIBZSTD_FAST) ? zstd_libzstd_split_borders(&f->in[start])
-                                              : zstd_libzstd_split_chunks(&f->in[start]);
+                                              : zstd_libzstd_split_chunks(&f->in[start], levels[f->strategy]);
 }
 
 // ZSTD_isRLE
@@ -807,13 +1419,30 @@ static long long zstd_libzstd_block_coded(ZstdLibzstdFrame *f, unsigned long lon
     }
     f->sequence_count = 0ULL;
     f->literal_count = 0ULL;
+    // ZSTD_buildSeqStore: after a long match, the tables take 192 places before the block at most
+    const unsigned int current = (unsigned int)start + ZSTD_LIBZSTD_START;
+    if (current > (f->next_to_update + ZSTD_LIBZSTD_UPDATE_GAP))
+    {
+        const unsigned int behind = current - f->next_to_update - ZSTD_LIBZSTD_UPDATE_GAP;
+        f->next_to_update = current - ((behind < ZSTD_LIBZSTD_UPDATE_KEEP) ? behind : ZSTD_LIBZSTD_UPDATE_KEEP);
+    }
     for (unsigned int at = 0u; at < ZSTD_REPEATS; at += 1u)
     {
         f->next->rep[at] = f->previous->rep[at];
     }
-    const unsigned long long last = (f->strategy == ZSTD_LIBZSTD_FAST)
-                                        ? zstd_libzstd_fast(f, f->next->rep, start, size)
-                                        : zstd_libzstd_dfast(f, f->next->rep, start, size);
+    unsigned long long last = 0ULL;
+    if (f->strategy == ZSTD_LIBZSTD_FAST)
+    {
+        last = zstd_libzstd_fast(f, f->next->rep, start, size);
+    }
+    else if (f->strategy == ZSTD_LIBZSTD_DFAST)
+    {
+        last = zstd_libzstd_dfast(f, f->next->rep, start, size);
+    }
+    else
+    {
+        last = zstd_libzstd_lazy(f, f->next->rep, start, size);
+    }
     if (last != 0ULL)
     {
         EMBED_CALL(memor.cpy, MemoriaCfg, .dst = &f->literals[f->literal_count], .src = &f->in[start + size - last],
@@ -869,6 +1498,8 @@ static int zstd_libzstd_block_put(ZstdLibzstdFrame *f, unsigned long long start,
     {
         f->dict_limit = start_index - distance;
     }
+    // the tables take no place below the window
+    f->next_to_update = (f->next_to_update < f->dict_limit) ? f->dict_limit : f->next_to_update;
     const long long coded = zstd_libzstd_block_coded(f, start, size);
     if (coded < 0LL)
     {
@@ -941,6 +1572,7 @@ static void zstd_libzstd_parameters(ZstdLibzstdFrame *f, int level)
     f->window_log = chosen[0];
     f->chain_log = chosen[1];
     f->hash_log = chosen[2];
+    f->search_log = chosen[3];
     f->min_match = chosen[4];
     f->target_length = chosen[5];
     f->strategy = chosen[6];
@@ -965,6 +1597,14 @@ static void zstd_libzstd_parameters(ZstdLibzstdFrame *f, int level)
         f->chain_log -= cycle_log - f->window_log;
     }
     f->window_log = (f->window_log < ZSTD_LIBZSTD_WINDOW_LOG_MIN) ? ZSTD_LIBZSTD_WINDOW_LOG_MIN : f->window_log;
+    // ZSTD_resolveRowMatchFinderMode: the lazy search takes rows past a window of 2 to the power 14, and a chain
+    // otherwise. A row holds 2 to the power of the search bits, from 16 to 64
+    f->row = ((f->strategy >= ZSTD_LIBZSTD_GREEDY) && (f->strategy <= ZSTD_LIBZSTD_LAZY2) &&
+              (f->window_log > ZSTD_LIBZSTD_ROW_WINDOW_LOG))
+                 ? 1u
+                 : 0u;
+    f->row_log = (f->search_log < ZSTD_LIBZSTD_ROW_LOG_MIN) ? ZSTD_LIBZSTD_ROW_LOG_MIN : f->search_log;
+    f->row_log = (f->row_log > ZSTD_LIBZSTD_ROW_LOG_MAX) ? ZSTD_LIBZSTD_ROW_LOG_MAX : f->row_log;
     const unsigned long long window = 1ULL << f->window_log;
     const unsigned long long fitted = (window < size) ? window : size;
     const unsigned long long block = (fitted == 0ULL) ? 1ULL : fitted;
@@ -1014,21 +1654,56 @@ static void zstd_libzstd_released(ZstdLibzstdFrame *f)
     platform_cell_released(f->codes, platform_place_g_program_owner);
     platform_cell_released(f->literals, platform_place_g_program_owner);
     platform_cell_released(f->sequences, platform_place_g_program_owner);
+    platform_cell_released(f->tags, platform_place_g_program_owner);
+    platform_cell_released(f->chain, platform_place_g_program_owner);
     platform_cell_released(f->hash_small, platform_place_g_program_owner);
     platform_cell_released(f->hash_long, platform_place_g_program_owner);
 }
 
+// The entries of the second hash of the double-fast search. Each other search takes a cell of one for it
+static unsigned long long zstd_libzstd_smalls(const ZstdLibzstdFrame *f)
+{
+    return (f->strategy >= ZSTD_LIBZSTD_GREEDY) ? 1ULL : (1ULL << f->chain_log);
+}
+
+// The entries of the chain of the lazy search, or of the tree of btlazy2, two for each place. The row search and the
+// fast searches take a cell of one for it
+static unsigned long long zstd_libzstd_links(const ZstdLibzstdFrame *f)
+{
+    return ((f->strategy >= ZSTD_LIBZSTD_GREEDY) && (f->row == 0u)) ? (1ULL << f->chain_log) : 1ULL;
+}
+
+// The tags of the row search, one for each entry of its hash. Each other search takes a cell of one for them
+static unsigned long long zstd_libzstd_tag_count(const ZstdLibzstdFrame *f)
+{
+    return (f->row != 0u) ? (1ULL << f->hash_log) : 1ULL;
+}
+
+// ZSTD_bitmix (XXH3_rrmxmx): the bits of `value` mixed, with `length` mixed in
+static unsigned long long zstd_libzstd_mixed(unsigned long long value, unsigned long long length)
+{
+    value ^= ((value >> 49u) | (value << 15u)) ^ ((value >> 24u) | (value << 40u));
+    value *= ZSTD_LIBZSTD_MIX;
+    value ^= (value >> 35u) + length;
+    value *= ZSTD_LIBZSTD_MIX;
+    return value ^ (value >> 28u);
+}
+
 // The cells of the frame: the hash tables, empty, and the room of the sequences, literals, codes and coded bytes of a
-// block. Then the two block states, the first as ZSTD_reset_compressedBlockState leaves it. 0 where the pool has no
-// room
+// block. Then the two block states, the first as ZSTD_reset_compressedBlockState leaves it. The chain of the lazy
+// search and the tags of its rows take a cell only where the search uses them. 0 where the pool has no room
 static int zstd_libzstd_begun(ZstdLibzstdFrame *f)
 {
     f->sequence_room = (f->block_size / 4ULL) + 1ULL;
     // the frame's tables end with the encode that begins them: cells of the temporary tier
     f->hash_long = (unsigned int *)platform_cell_cleared(1ULL << f->hash_log, EMBED_SIZEOF(unsigned int),
                                                          platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
-    f->hash_small = (unsigned int *)platform_cell_cleared(1ULL << f->chain_log, EMBED_SIZEOF(unsigned int),
+    f->hash_small = (unsigned int *)platform_cell_cleared(zstd_libzstd_smalls(f), EMBED_SIZEOF(unsigned int),
                                                           platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+    f->chain = (unsigned int *)platform_cell_cleared(zstd_libzstd_links(f), EMBED_SIZEOF(unsigned int),
+                                                     platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+    f->tags = (unsigned char *)platform_cell_cleared(zstd_libzstd_tag_count(f), 1u, platform_place_g_program_owner,
+                                                     PLATFORM_TIER_TEMPORARY);
     f->sequences = (ZstdLibzstdSequence *)platform_cell_taken(f->sequence_room * EMBED_SIZEOF(ZstdLibzstdSequence),
                                                               platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
     f->literals =
@@ -1041,9 +1716,9 @@ static int zstd_libzstd_begun(ZstdLibzstdFrame *f)
         1u, EMBED_SIZEOF(ZstdLibzstdBlockState), platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
     f->next = (ZstdLibzstdBlockState *)platform_cell_cleared(1u, EMBED_SIZEOF(ZstdLibzstdBlockState),
                                                              platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
-    if ((f->hash_long == EMBED_NULL) || (f->hash_small == EMBED_NULL) || (f->sequences == EMBED_NULL) ||
-        (f->literals == EMBED_NULL) || (f->codes == EMBED_NULL) || (f->block == EMBED_NULL) ||
-        (f->previous == EMBED_NULL) || (f->next == EMBED_NULL))
+    if ((f->hash_long == EMBED_NULL) || (f->hash_small == EMBED_NULL) || (f->chain == EMBED_NULL) ||
+        (f->tags == EMBED_NULL) || (f->sequences == EMBED_NULL) || (f->literals == EMBED_NULL) ||
+        (f->codes == EMBED_NULL) || (f->block == EMBED_NULL) || (f->previous == EMBED_NULL) || (f->next == EMBED_NULL))
     {
         return 0;
     }
@@ -1051,6 +1726,9 @@ static int zstd_libzstd_begun(ZstdLibzstdFrame *f)
     f->previous->rep[1] = ZSTD_LIBZSTD_REPEAT_TWO;
     f->previous->rep[2] = ZSTD_LIBZSTD_REPEAT_THREE;
     f->dict_limit = ZSTD_LIBZSTD_START;
+    f->next_to_update = ZSTD_LIBZSTD_START;
+    // ZSTD_advanceHashSalt at the first reset of a new context, whose salt and gathered hashes are 0
+    f->salt = zstd_libzstd_mixed(0ULL, 8ULL) ^ zstd_libzstd_mixed(0ULL, 4ULL);
     f->first_block = 1u;
     return 1;
 }
@@ -1074,7 +1752,7 @@ long long zstd_libzstd_encode(const ZstdLibzstdRequest *request)
     f.against = request->against;
     f.against_bytes = request->against_bytes;
     zstd_libzstd_parameters(&f, request->recipe.level);
-    if ((f.strategy != ZSTD_LIBZSTD_FAST) && (f.strategy != ZSTD_LIBZSTD_DFAST))
+    if (f.strategy > ZSTD_LIBZSTD_BTLAZY2)
     {
         return ENGINE_BYTES_ERROR;
     }
@@ -1117,6 +1795,18 @@ typedef struct
     int failed;
 } ZstdLibzstdStreamState;
 
+// The bytes of the stream's window. For the fast and the double-fast search, the window keeps the bytes that a block's
+// search may reach. Eight blocks more take the input as it comes, and so the window moves once in eight blocks at
+// most. The lazy searches keep the input whole, and so their window never moves and their tables keep each index
+static unsigned long long zstd_libzstd_stream_room(const ZstdLibzstdFrame *f)
+{
+    if (f->strategy >= ZSTD_LIBZSTD_GREEDY)
+    {
+        return (f->in_bytes == 0ULL) ? 1ULL : f->in_bytes;
+    }
+    return (1ULL << f->window_log) + (8ULL * f->block_size);
+}
+
 // Every block whose bytes the window holds whole, coded as zstd_libzstd_blocks codes it
 static void zstd_libzstd_stream_blocks(ZstdLibzstdStreamState *s)
 {
@@ -1124,7 +1814,7 @@ static void zstd_libzstd_stream_blocks(ZstdLibzstdStreamState *s)
     while ((s->failed == 0) && ((s->base + s->next) < s->total))
     {
         const unsigned long long remaining = s->total - (s->base + s->next);
-        // the split reads the whole of the block that fits before it cuts it
+        // the split reads all of the block that fits before it cuts it
         const unsigned long long fits = (remaining < f->block_size) ? remaining : f->block_size;
         if ((s->kept - s->next) < fits)
         {
@@ -1157,6 +1847,7 @@ static void zstd_libzstd_stream_slid(ZstdLibzstdStreamState *s)
     s->next -= move;
     s->base += move;
     f->dict_limit -= move;
+    f->next_to_update = (f->next_to_update > move) ? (f->next_to_update - move) : ZSTD_LIBZSTD_START;
     const unsigned long long longs = 1ULL << f->hash_log;
     const unsigned long long smalls = 1ULL << f->chain_log;
     const unsigned int floor = move + ZSTD_LIBZSTD_START;
@@ -1194,11 +1885,9 @@ long zstd_libzstd_stream_begun(ZstdLibzstdStream *stream, unsigned long long in_
     f->out = out;
     f->out_capacity = out_capacity;
     zstd_libzstd_parameters(f, recipe.level);
-    // The window keeps the bytes that a block's search may reach. Eight blocks more take the input as it comes, and so
-    // the window moves once in eight blocks at most
-    s->capacity = (1ULL << f->window_log) + (8ULL * f->block_size);
+    s->capacity = zstd_libzstd_stream_room(f);
     s->total = in_bytes;
-    s->held = ((f->strategy == ZSTD_LIBZSTD_FAST) || (f->strategy == ZSTD_LIBZSTD_DFAST))
+    s->held = (f->strategy <= ZSTD_LIBZSTD_BTLAZY2)
                   ? (unsigned char *)platform_cell_taken((embed_word)s->capacity, platform_place_g_program_owner,
                                                          PLATFORM_TIER_PERSISTENT)
                   : EMBED_NULL;
@@ -1278,8 +1967,9 @@ unsigned long long zstd_libzstd_stream_held(unsigned long long in_bytes, int lev
     f.in_bytes = in_bytes;
     zstd_libzstd_parameters(&f, level);
     const unsigned long long room = (f.block_size / 4ULL) + 1ULL;
-    return EMBED_SIZEOF(ZstdLibzstdStreamState) + (1ULL << f.window_log) + (8ULL * f.block_size) +
-           ((1ULL << f.hash_log) * EMBED_SIZEOF(unsigned int)) + ((1ULL << f.chain_log) * EMBED_SIZEOF(unsigned int)) +
+    const unsigned long long tables =
+        ((1ULL << f.hash_log) + zstd_libzstd_smalls(&f) + zstd_libzstd_links(&f)) * EMBED_SIZEOF(unsigned int);
+    return EMBED_SIZEOF(ZstdLibzstdStreamState) + zstd_libzstd_stream_room(&f) + tables + zstd_libzstd_tag_count(&f) +
            (room * EMBED_SIZEOF(ZstdLibzstdSequence)) + f.block_size + (3ULL * room) + ZSTD_LIBZSTD_BLOCK_ROOM +
            (2ULL * EMBED_SIZEOF(ZstdLibzstdBlockState));
 }

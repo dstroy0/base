@@ -191,7 +191,8 @@ static int check_store(const char *root)
                         at += 2u;
                     }
                 }
-                const ZstdLibzstdRequest request = {raw, 24ULL, frame, EMBED_SIZEOF(frame), EMBED_NULL, 0ULL, {3, 0u}};
+                const ZstdLibzstdRequest request = {
+                    raw, 24ULL, frame, EMBED_SIZEOF(frame), EMBED_NULL, 0ULL, {3, 0u, ZSTD_LIBZSTD_RELEASE_156}};
                 const long long bytes = zstd_libzstd_encode(&request);
                 VerbaLinea line = mmgr_line_over(name, EMBED_SIZEOF(name));
                 mmgr_line_put(&line, "a/c/");
