@@ -803,18 +803,14 @@ typedef struct
     unsigned long long parse_bytes;
 } ZarrShardChunk;
 
-// The record of member `member` read into `chunk`. The answer is 1, or 0 where a shard writes no such record. Its
-// words must place the chunk in its array. Its elements must be those that the member counts
-static int zarr_shard_chunk_read(const EngineSideBytes *side, unsigned long long member, ZarrShardChunk *chunk)
+// The words of the record of member `member` after its rank read into `chunk`, for a rank from 1 to ENGINE_ARRAY_RANK
+// that the record holds. The answer is 1, or 0 where a shard writes no such record. Its words must place the chunk
+// in its array. Its elements must be those that the member counts
+static int zarr_shard_chunk_words(const EngineSideBytes *side, unsigned long long member, unsigned long long rank,
+                                  ZarrShardChunk *chunk)
 {
     const unsigned char *const record = &side->bytes[side->byte_start[member]];
     const unsigned long long length = side->byte_start[member + 1ULL] - side->byte_start[member];
-    const unsigned long long rank = (length >= zarr_shard_record_bytes(0ULL)) ? zarr_shard_word(record, 7ULL) : 0ULL;
-    int ok = (rank != 0ULL) && (rank <= ENGINE_ARRAY_RANK) && (length >= zarr_shard_record_bytes(rank));
-    if (!ok)
-    {
-        return 0;
-    }
     chunk->kind = zarr_shard_word(record, 0ULL);
     chunk->parse = &record[zarr_shard_record_bytes(rank)];
     chunk->parse_bytes = length - zarr_shard_record_bytes(rank);
@@ -828,18 +824,18 @@ static int zarr_shard_chunk_read(const EngineSideBytes *side, unsigned long long
     chunk->image = zarr_shard_word(record, 4ULL);
     chunk->element_bytes = zarr_shard_word(record, 5ULL);
     chunk->fill = zarr_shard_word(record, 6ULL);
-    chunk->rank = (unsigned int)rank;
     const unsigned long long channel = zarr_shard_word(record, 8ULL);
     chunk->channel_axis = (unsigned int)((channel <= rank) ? channel : rank);
     const unsigned long long bytes = chunk->element_bytes;
     // a blosc, zlib or gzip chunk's record alone holds a parse after its words
     const int parsed = (chunk->kind == ZARR_SHARD_BLOSC) || (chunk->kind == ZARR_SHARD_DEFLATE);
-    ok = ((chunk->kind == ZARR_SHARD_RAW) || (chunk->kind == ZARR_SHARD_ZSTD) || parsed) &&
-         (parsed == (chunk->parse_bytes != 0ULL)) && (chunk->release < ZSTD_LIBZSTD_RELEASES) &&
-         (chunk->big_endian <= 1ULL) && ((bytes == 1ULL) || (bytes == 2ULL) || (bytes == 4ULL) || (bytes == 8ULL)) &&
-         (channel <= rank) && (chunk->level >= -(1LL << 17u)) && (chunk->level <= 22LL);
+    int ok = ((chunk->kind == ZARR_SHARD_RAW) || (chunk->kind == ZARR_SHARD_ZSTD) || parsed) &&
+             (parsed == (chunk->parse_bytes != 0ULL)) && (chunk->release < ZSTD_LIBZSTD_RELEASES) &&
+             (chunk->big_endian <= 1ULL) &&
+             ((bytes == 1ULL) || (bytes == 2ULL) || (bytes == 4ULL) || (bytes == 8ULL)) && (channel <= rank) &&
+             (chunk->level >= -(1LL << 17u)) && (chunk->level <= 22LL);
     unsigned long long elements = 1ULL;
-    for (unsigned int axis = 0u; ok && (axis < chunk->rank); axis += 1u)
+    for (unsigned int axis = 0u; ok && (axis < rank); axis += 1u)
     {
         const unsigned long long word = ZARR_SHARD_HEAD_WORDS + (ZARR_SHARD_AXIS_WORDS * axis);
         chunk->size[axis] = zarr_shard_word(record, word);
@@ -854,6 +850,26 @@ static int zarr_shard_chunk_read(const EngineSideBytes *side, unsigned long long
     }
     // the cell of the chunk's coded bytes takes one byte more, and so the largest word would wrap to a cell of none
     return ok && (elements == side->pixel_stored[member]) && ((side->member_bytes[member] + 1ULL) != 0ULL);
+}
+
+// The record of member `member` read into `chunk`. The answer is 1, or 0 where a shard writes no such record. The
+// words go into a chunk of this call, and then into `chunk` with the rank. Each caller thus holds the rank's bound of
+// 1 to ENGINE_ARRAY_RANK, and its chunk goes to no other call
+static int zarr_shard_chunk_read(const EngineSideBytes *side, unsigned long long member, ZarrShardChunk *chunk)
+{
+    const unsigned char *const record = &side->bytes[side->byte_start[member]];
+    const unsigned long long length = side->byte_start[member + 1ULL] - side->byte_start[member];
+    const unsigned long long rank = (length >= zarr_shard_record_bytes(0ULL)) ? zarr_shard_word(record, 7ULL) : 0ULL;
+    ZarrShardChunk words;
+    if ((rank == 0ULL) || (rank > ENGINE_ARRAY_RANK) || (length < zarr_shard_record_bytes(rank)) ||
+        !zarr_shard_chunk_words(side, member, rank, &words))
+    {
+        return 0;
+    }
+    *chunk = words;
+    // the bound above holds the rank at ENGINE_ARRAY_RANK or less, and so it fits an unsigned int
+    chunk->rank = (unsigned int)rank;
+    return 1;
 }
 
 // The chunk's elements cut from its image's `elements` into `out`, in the chunk's own order. A place past the array's
@@ -1415,11 +1431,11 @@ static void zarr_shard_box_copied(const ZarrShardChunk *chunk, const unsigned lo
                    .bytes = (embed_word)(run * bytes));
         // the places of the axes before the last count as an odometer
         more = 0;
-        for (unsigned int axis = last; (more == 0) && (axis > 0u); axis -= 1u)
+        for (unsigned int axis = rank; (more == 0) && (axis > 1u); axis -= 1u)
         {
-            place[axis - 1u] += 1ULL;
-            more = place[axis - 1u] < high[axis - 1u];
-            place[axis - 1u] = more ? place[axis - 1u] : low[axis - 1u];
+            place[axis - 2u] += 1ULL;
+            more = place[axis - 2u] < high[axis - 2u];
+            place[axis - 2u] = more ? place[axis - 2u] : low[axis - 2u];
         }
     }
 }

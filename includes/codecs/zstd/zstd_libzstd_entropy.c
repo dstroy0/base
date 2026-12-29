@@ -627,14 +627,20 @@ static void zstd_libzstd_sorted(ZstdLibzstdNode *nodes, const unsigned int *coun
     }
 }
 
-// HUF_buildTree: the parents of the sorted nodes, and each node's bits from the root. `nodes` starts one place into
-// its cell, where libzstd puts a node of the largest count as a barrier. The answer is the last symbol that occurs
+// HUF_buildTree: the parents of the sorted nodes, and each node's bits from the root. Where libzstd reads a barrier
+// node of the largest count before the first symbol, the test of low_s >= 0 makes the same choice. The answer is the
+// last symbol that occurs, or -1 where fewer than two symbols occur. A literals' section of one symbol goes as one
+// repeated byte before this
 static int zstd_libzstd_tree_built(ZstdLibzstdNode *nodes, unsigned int max_symbol)
 {
     int non_null = (int)max_symbol;
-    while (nodes[non_null].count == 0u)
+    while ((non_null > 0) && (nodes[non_null].count == 0u))
     {
         non_null -= 1;
+    }
+    if (non_null < 1)
+    {
+        return -1;
     }
     int low_s = non_null;
     int node = ZSTD_LIBZSTD_START_NODE;
@@ -649,11 +655,10 @@ static int zstd_libzstd_tree_built(ZstdLibzstdNode *nodes, unsigned int max_symb
     {
         nodes[n].count = 1u << 30u;
     }
-    nodes[-1].count = 1u << 31u;
     while (node <= root)
     {
         int first = 0;
-        if (nodes[low_s].count < nodes[low_n].count)
+        if ((low_s >= 0) && (nodes[low_s].count < nodes[low_n].count))
         {
             first = low_s;
             low_s -= 1;
@@ -664,7 +669,7 @@ static int zstd_libzstd_tree_built(ZstdLibzstdNode *nodes, unsigned int max_symb
             low_n += 1;
         }
         int second = 0;
-        if (nodes[low_s].count < nodes[low_n].count) // NOSONAR
+        if ((low_s >= 0) && (nodes[low_s].count < nodes[low_n].count)) // NOSONAR
         {
             second = low_s;
             low_s -= 1;
@@ -702,14 +707,15 @@ static unsigned int zstd_libzstd_height_set(ZstdLibzstdNode *nodes, unsigned int
     }
     int total_cost = 0;
     const unsigned int base_cost = 1u << (largest - target);
+    // a tree of two symbols or more holds a code shorter than `target`, and so these walks stop above place 0
     int n = (int)last_non_null;
-    while (nodes[n].bits > target)
+    while ((n > 0) && (nodes[n].bits > target))
     {
         total_cost += (int)(base_cost - (1u << (largest - nodes[n].bits)));
         nodes[n].bits = (unsigned char)target;
         n -= 1;
     }
-    while (nodes[n].bits == target) // NOSONAR
+    while ((n > 0) && (nodes[n].bits == target)) // NOSONAR
     {
         n -= 1;
     }
@@ -773,7 +779,7 @@ static unsigned int zstd_libzstd_height_set(ZstdLibzstdNode *nodes, unsigned int
     {
         if (rank_last[1] == no_symbol)
         {
-            while (nodes[n].bits == target)
+            while ((n > 0) && (nodes[n].bits == target))
             {
                 n -= 1;
             }
@@ -794,11 +800,14 @@ static unsigned int zstd_libzstd_height_set(ZstdLibzstdNode *nodes, unsigned int
 static unsigned int zstd_libzstd_huffman_built(ZstdLibzstdHuffman *table, const unsigned int *count,
                                                unsigned int max_symbol, unsigned int bits_max)
 {
-    ZstdLibzstdNode cells[ZSTD_LIBZSTD_NODES];
-    EMBED_CALL(memor.set, MemoriaCfg, .dst = cells, .bytes = EMBED_SIZEOF(cells), .val = 0);
-    ZstdLibzstdNode *const nodes = cells + 1;
+    ZstdLibzstdNode nodes[ZSTD_LIBZSTD_NODES];
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = nodes, .bytes = EMBED_SIZEOF(nodes), .val = 0);
     zstd_libzstd_sorted(nodes, count, max_symbol);
     const int non_null = zstd_libzstd_tree_built(nodes, max_symbol);
+    if (non_null < 0)
+    {
+        return 0u;
+    }
     const unsigned int most = zstd_libzstd_height_set(nodes, (unsigned int)non_null, bits_max);
     if (most > ZSTD_LIBZSTD_HUFFMAN_LOG_MAX)
     {
