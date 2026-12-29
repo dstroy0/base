@@ -444,7 +444,8 @@ static long long zarr_shard_parse(const ZarrLayout *layout, const unsigned char 
     {
         return 0LL;
     }
-    const BloscParseRequest parse = {scratch, size, layout->chain.blosc_acceleration, into, room};
+    const BloscParseRequest parse = {&scratch[head], size - (unsigned long long)head, layout->chain.blosc_acceleration,
+                                     into, room};
     const long long bytes = blosc_parse(&parse);
     return (bytes > 0LL) ? bytes : -1LL;
 }
