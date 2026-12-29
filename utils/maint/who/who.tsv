@@ -767,3 +767,7 @@ number	source
 0x02fe	utils/test/includes/text/test_sift/test_sift.c
 0x02ff	utils/test/includes/text/test_sift/unity_runner.c
 0x0300	utils/test/includes/formats/tiff/tiff_samples_check.c
+0x0301	utils/test/includes/codecs/chacha20/test_chacha20/test_chacha20.c
+0x0302	utils/test/includes/codecs/chacha20/test_chacha20/unity_runner.c
+0x0303	utils/test/includes/codecs/ed25519/test_ed25519/test_ed25519.c
+0x0304	utils/test/includes/codecs/ed25519/test_ed25519/unity_runner.c
