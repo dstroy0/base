@@ -17,6 +17,7 @@ FILE_DEFS=("$FILE_DEFS_SOURCE"/qry/writer/*.c
     "$PLATFORM_EXPORT/text/file_paging/file_paging_edit.c"
     "$PLATFORM_EXPORT/text/file_paging/file_paging_index.c"
     "$PLATFORM_EXPORT/text/file_paging/file_paging_lines.c"
+    "$PLATFORM_EXPORT/text/file_paging/file_paging_write.c"
     "$FILE_DEFS_SOURCE"/ksg/ksg_seal.c "$PLATFORM_EXPORT/base/whole_file/whole_file.c"
     ${FILE_DEFS_OWN[@]+"${FILE_DEFS_OWN[@]}"})
 
