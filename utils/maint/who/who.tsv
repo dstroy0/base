@@ -717,3 +717,16 @@ number	source
 0x02cc	deps/export/utils/test/includes/base/arith/prove/match_values.c
 0x02cd	deps/export/includes/platform/posix/linux/linux_clipboard_window.c
 0x02ce	deps/export/includes/text/file_paging/file_paging_table.c
+0x02cf	deps/export/includes/formats/webp/webp.c
+0x02d0	deps/export/includes/formats/webp/webp.h
+0x02d1	deps/export/includes/formats/webp/webp_forms.c
+0x02d2	deps/export/includes/formats/webp/webp_internal.h
+0x02d3	deps/export/includes/formats/webp/webp_lossless.c
+0x02d4	includes/formats/hdf5/hdf5_bridge.c
+0x02d5	includes/formats/hdf5/hdf5_indexes.c
+0x02d6	includes/formats/parquet/parquet_shard.c
+0x02d7	includes/formats/splice/splice.c
+0x02d8	includes/formats/splice/splice.h
+0x02d9	includes/formats/tiff/tiff_replay.c
+0x02da	utils/test/includes/codecs/snappy/snappy_check.c
+0x02db	utils/test/includes/formats/parquet/parquet_shard_check.c
