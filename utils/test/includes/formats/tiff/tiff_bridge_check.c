@@ -17,7 +17,8 @@
 //
 // Deflate chunks come as zlib 1.3.1 writes them, under its defaults or under settings that change from chunk to
 // chunk. They also come under the old code 32946, and in a stack. A file of stored blocks that zlib does not write
-// reads, but keeps no side bytes.
+// reads, but keeps no side bytes. zstd chunks come as tifffile writes them, through ZSTD_compress. They also come as
+// libtiff writes them, through a stream that never knows the chunk's size, in strips and in a stack.
 //
 // Overviews chain after a page as GDAL writes them for a cloud-optimized GeoTIFF. The first is the mean of 2 by 2 of
 // the page, each later one the mean of 3 by 3 of the one above. A GDAL_NODATA of "0" leaves zeros out of the means. The
@@ -28,9 +29,10 @@
 #include "codecs/deflate/deflate.h"
 #include "codecs/inflate/inflate.h"
 #include "codecs/zip/zip.h"
+#include "codecs/zstd/zstd.h"
 #include "formats/tiff/tiff.h"
-#include "platform/platform.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 
 #define CHECK_FILE_BYTES 65536u
 #define CHECK_SAMPLES_MAX 4096u
@@ -63,7 +65,10 @@ typedef struct
     // the compression of every page past the first, 0 for the first page's
     unsigned int later_compression;
     // The writer of a Deflate chunk's stream. 0: zlib's defaults. 1: zlib settings that change from chunk to chunk.
-    // 2: two stored blocks, which zlib 1.3.1 never writes for so few bytes
+    // 2: two stored blocks, which zlib 1.3.1 never writes for so few bytes.
+    //
+    // The writer of a zstd chunk's frame. 0: ZSTD_compress at level 3, as tifffile writes. 1: a stream of unknown size
+    // at level 9, as libtiff writes
     unsigned int stream;
     // The samples of a chunk outside the image. 0: a new value each. 1: zero throughout. 2: the nearest sample of the
     // image, as a writer that repeats the edge gives
@@ -280,7 +285,79 @@ static const CheckCase s_cases[] = {
     {"cog_second_off", 0u, 16u, 8u, 21u, 13u, 8u, 0u, 2u, 0u, 0u, 1u, 0u, 0u, 1u, 0u, 1u, 0u, 0u, 1u, 3u, 2u, 1u, 1u},
     {"cog_first_off", 0u, 16u, 8u, 21u, 13u, 8u, 0u, 2u, 0u, 0u, 1u, 0u, 0u, 1u, 0u, 1u, 0u, 0u, 1u, 3u, 1u, 1u, 0u},
     {"cog_nodata_nan", 0u, 16u, 8u, 21u, 13u, 8u, 0u, 2u, 0u, 0u, 1u, 0u, 0u, 1u, 0u, 1u, 0u, 0u, 1u, 2u, 0u, 2u, 0u},
-    {"cog_strips_odd", 0u, 16u, 8u, 9u, 7u, 0u, 3u, 1u, 0u, 0u, 1u, 0u, 0u, 1u, 0u, 1u, 0u, 0u, 0u, 2u, 0u, 0u, 0u}};
+    {"cog_strips_odd", 0u, 16u, 8u, 9u, 7u, 0u, 3u, 1u, 0u, 0u, 1u, 0u, 0u, 1u, 0u, 1u, 0u, 0u, 0u, 2u, 0u, 0u, 0u},
+    {"zstd_strips_unsized",
+     0u,
+     16u,
+     50000u,
+     9u,
+     7u,
+     0u,
+     3u,
+     1u,
+     0u,
+     0u,
+     1u,
+     0u,
+     0u,
+     1u,
+     0u,
+     1u,
+     0u,
+     1u,
+     0u,
+     0u,
+     0u,
+     0u,
+     0u},
+    {"zstd_tiles_sized_be",
+     1u,
+     16u,
+     50000u,
+     21u,
+     13u,
+     8u,
+     0u,
+     2u,
+     0u,
+     0u,
+     1u,
+     0u,
+     0u,
+     1u,
+     0u,
+     1u,
+     0u,
+     0u,
+     0u,
+     0u,
+     0u,
+     0u,
+     0u},
+    {"zstd_stack_unsized",
+     0u,
+     16u,
+     50000u,
+     21u,
+     13u,
+     8u,
+     0u,
+     1u,
+     0u,
+     0u,
+     1u,
+     0u,
+     0u,
+     2u,
+     0u,
+     1u,
+     0u,
+     1u,
+     0u,
+     0u,
+     0u,
+     0u,
+     0u}};
 
 static unsigned char s_file[CHECK_FILE_BYTES];
 static unsigned long long s_at;
@@ -668,6 +745,13 @@ static unsigned long long put_chunk(const CheckCase *one, unsigned int page, uns
     {
         return check_deflated(one, (page * 7u) + (down * 3u) + across, raw, data, &s_file[at], CHECK_FILE_BYTES - at);
     }
+    if (check_compression(one, page) == 50000u)
+    {
+        const ZstdLibzstdRecipe recipe = {(one->stream == 1u) ? 9 : 3, 0u, ZSTD_LIBZSTD_RELEASE_157, one->stream};
+        const ZstdLibzstdRequest request = {raw, data, &s_file[at], CHECK_FILE_BYTES - at, EMBED_NULL, 0ULL, recipe};
+        const long long written = zstd_libzstd_encode(&request);
+        return (written > 0LL) ? (unsigned long long)written : 0ULL;
+    }
     if (check_compression(one, page) == 32773u)
     {
         // literal runs of at most 128 bytes, each after its count less 1
@@ -955,6 +1039,7 @@ static void check_case(const CheckCase *one, const char *folder)
     tools.read = check_read;
     tools.size = check_size;
     tools.decode[ENGINE_CODEC_ZLIB] = inflate_zlib_decode;
+    tools.decode[ENGINE_CODEC_ZSTD] = zstd_decode;
     EngineError error;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
     EngineArrayExtent extent;

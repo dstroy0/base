@@ -10,7 +10,8 @@
 // and image rows raw and under Predictor 2. Then come long runs of two bytes, and a repeat past the window of 2 MiB.
 // The last input changes from text to image rows inside a full block, which 1.5.7 then cuts.
 //
-// Each frame with no checksum also comes again through the stream, which takes the input in pieces. A frame to match
+// Each input also goes through a stream of libzstd that never knew its size, as libtiff writes. Each frame of a known
+// size with no checksum also comes again through the stream, which takes the input in pieces. A frame to match
 // gives its bytes where it matches, and also where bytes follow it. A changed byte, a cut frame and a frame past the
 // room for it each give their result. Settings out of libzstd's range give an error.
 //
@@ -35,7 +36,7 @@ unsigned long long program_pool_bytes(int count, char **words)
 
 #define CHECK_INPUTS_MAX 32u
 // a record's head in frames.bin. It holds the input's index, the level, the checksum, and 1 where the writer has the
-// level's search. The release, a byte of 0 and the frame's bytes follow
+// level's search. The release, 1 for a stream of unknown size, and the frame's bytes follow
 #define CHECK_RECORD_HEAD 20ULL
 // the input of the frame checks past the vectors: the text
 #define CHECK_TEXT_INPUT 8u
@@ -160,6 +161,8 @@ static void check_vectors(const unsigned char *const *inputs, const unsigned lon
     unsigned long long decoded_total = 0ULL;
     unsigned long long streamed_same = 0ULL;
     unsigned long long streamed_total = 0ULL;
+    unsigned long long unsized_same = 0ULL;
+    unsigned long long unsized_total = 0ULL;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = matched, .bytes = EMBED_SIZEOF(matched), .val = 0);
     EMBED_CALL(memor.set, MemoriaCfg, .dst = total, .bytes = EMBED_SIZEOF(total), .val = 0);
     unsigned long long frames_bytes = 0ULL;
@@ -180,7 +183,7 @@ static void check_vectors(const unsigned char *const *inputs, const unsigned lon
         {
             break;
         }
-        const ZstdLibzstdRecipe recipe = {(int)(unsigned int)check_word(&head[4], 4u), head[8], head[10]};
+        const ZstdLibzstdRecipe recipe = {(int)(unsigned int)check_word(&head[4], 4u), head[8], head[10], head[11]};
         const long long written =
             check_encode(inputs[index], input_bytes[index], out, capacity, EMBED_NULL, 0ULL, recipe);
         if (head[9] == 0u)
@@ -192,8 +195,8 @@ static void check_vectors(const unsigned char *const *inputs, const unsigned lon
         }
         const unsigned int same =
             (written >= 0LL) && ((unsigned long long)written == length) && check_same(out, expected, length);
-        // a frame with no checksum through the stream gives the same frame
-        if (recipe.checksum == 0u)
+        // a frame of a known size with no checksum through the stream gives the same frame
+        if ((recipe.checksum == 0u) && (recipe.unsized == 0u))
         {
             const long long streamed = check_streamed(inputs[index], input_bytes[index], out, capacity, recipe);
             streamed_same +=
@@ -209,6 +212,8 @@ static void check_vectors(const unsigned char *const *inputs, const unsigned lon
                                        check_same(out, inputs[index], input_bytes[index]);
         decoded_same += read_back ? 1ULL : 0ULL;
         decoded_total += 1ULL;
+        unsized_same += ((recipe.unsized != 0u) && same) ? 1ULL : 0ULL;
+        unsized_total += recipe.unsized;
         matched[index] += same ? 1ULL : 0ULL;
         total[index] += 1ULL;
         if (!same)
@@ -224,6 +229,8 @@ static void check_vectors(const unsigned char *const *inputs, const unsigned lon
             mmgr_line_decimal(line, (unsigned long long)((recipe.level < 0) ? -recipe.level : recipe.level), 1u);
             mmgr_line_put(line, ", checksum ");
             mmgr_line_decimal(line, recipe.checksum, 1u);
+            mmgr_line_put(line, ", unsized ");
+            mmgr_line_decimal(line, recipe.unsized, 1u);
             mmgr_line_put(line, ": ");
             mmgr_line_decimal(line, (written >= 0LL) ? (unsigned long long)written : 0ULL, 1u);
             mmgr_line_put(line, " bytes against ");
@@ -246,6 +253,8 @@ static void check_vectors(const unsigned char *const *inputs, const unsigned lon
                (decoded_total != 0ULL) && (decoded_same == decoded_total));
     check_line("every frame with no checksum written again through the stream in pieces: frames", streamed_total,
                (streamed_total != 0ULL) && (streamed_same == streamed_total));
+    check_line("every frame of a stream of unknown size written again byte for byte: frames", unsized_total,
+               (unsized_total != 0ULL) && (unsized_same == unsized_total));
     check_line("every level that libzstd searches by another strategy is an error: records", refusals,
                (refusals != 0ULL) && (refused == refusals));
 }
@@ -274,7 +283,7 @@ static void check_own_frames(const unsigned char *const *inputs, const unsigned 
 static void check_against(const unsigned char *text, unsigned long long text_bytes, unsigned char *out,
                           unsigned long long capacity, unsigned char *copy)
 {
-    const ZstdLibzstdRecipe level_3 = {3, 0u, ZSTD_LIBZSTD_RELEASE_156};
+    const ZstdLibzstdRecipe level_3 = {3, 0u, ZSTD_LIBZSTD_RELEASE_156, 0u};
     const long long length = check_encode(text, text_bytes, out, capacity, EMBED_NULL, 0ULL, level_3);
     if ((length < 16LL) || (((unsigned long long)length + 3ULL) > capacity))
     {
@@ -300,10 +309,10 @@ static void check_against(const unsigned char *text, unsigned long long text_byt
                    check_encode(text, text_bytes, EMBED_NULL, 0ULL, copy, bytes, level_3) == ZSTD_LIBZSTD_DIFFERS);
         copy[places[place]] ^= 0x01u;
     }
-    const ZstdLibzstdRecipe level_4 = {4, 0u, ZSTD_LIBZSTD_RELEASE_156};
+    const ZstdLibzstdRecipe level_4 = {4, 0u, ZSTD_LIBZSTD_RELEASE_156, 0u};
     check_line("another level's frame differs from level 3's: bytes", bytes,
                check_encode(text, text_bytes, EMBED_NULL, 0ULL, copy, bytes, level_4) == ZSTD_LIBZSTD_DIFFERS);
-    const ZstdLibzstdRecipe summed = {3, 1u, ZSTD_LIBZSTD_RELEASE_156};
+    const ZstdLibzstdRecipe summed = {3, 1u, ZSTD_LIBZSTD_RELEASE_156, 0u};
     check_line("the frame with a checksum differs from the one without: bytes", bytes,
                check_encode(text, text_bytes, EMBED_NULL, 0ULL, copy, bytes, summed) == ZSTD_LIBZSTD_DIFFERS);
     check_line("a frame past its room is an error: room", bytes - 1ULL,
@@ -315,14 +324,18 @@ static void check_against(const unsigned char *text, unsigned long long text_byt
 static void check_refusals(const unsigned char *text, unsigned long long text_bytes, unsigned char *out,
                            unsigned long long capacity)
 {
-    const ZstdLibzstdRecipe outside[5] = {
-        {3, 2u, 0u}, {-131073, 0u, 0u}, {19, 0u, 0u}, {3, 4294967295u, 0u}, {3, 0u, ZSTD_LIBZSTD_RELEASES}};
-    for (unsigned int at = 0u; at < 5u; at += 1u)
+    const ZstdLibzstdRecipe outside[6] = {{3, 2u, 0u, 0u},
+                                          {-131073, 0u, 0u, 0u},
+                                          {19, 0u, 0u, 0u},
+                                          {3, 4294967295u, 0u, 0u},
+                                          {3, 0u, ZSTD_LIBZSTD_RELEASES, 0u},
+                                          {3, 0u, 0u, 2u}};
+    for (unsigned int at = 0u; at < 6u; at += 1u)
     {
         check_line("settings out of range, or a search the writer lacks, are an error, case", at,
                    check_encode(text, text_bytes, out, capacity, EMBED_NULL, 0ULL, outside[at]) == ENGINE_BYTES_ERROR);
     }
-    const ZstdLibzstdRecipe level_3 = {3, 0u, ZSTD_LIBZSTD_RELEASE_156};
+    const ZstdLibzstdRecipe level_3 = {3, 0u, ZSTD_LIBZSTD_RELEASE_156, 0u};
     check_line("no output and no frame to match is an error: bytes", text_bytes,
                check_encode(text, text_bytes, EMBED_NULL, 0ULL, EMBED_NULL, 0ULL, level_3) == ENGINE_BYTES_ERROR);
     check_line("no input with bytes to read is an error: bytes", text_bytes,
@@ -341,7 +354,7 @@ static int check_pairs(int count, char **words)
         unsigned long long frame_bytes = 0ULL;
         unsigned char *const decoded = check_file(words[at], &decoded_bytes);
         unsigned char *const frame = check_file(words[at + 1], &frame_bytes);
-        const ZstdLibzstdRecipe level_3 = {3, 0u, ZSTD_LIBZSTD_RELEASE_156};
+        const ZstdLibzstdRecipe level_3 = {3, 0u, ZSTD_LIBZSTD_RELEASE_156, 0u};
         const long long written =
             ((decoded != EMBED_NULL) && (frame != EMBED_NULL))
                 ? check_encode(decoded, decoded_bytes, EMBED_NULL, 0ULL, frame, frame_bytes, level_3)

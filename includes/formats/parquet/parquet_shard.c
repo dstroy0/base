@@ -16,12 +16,13 @@
 //     encoding gives the width of its indices and their form. The form is 0 where the hybrid encoder of Arrow writes
 //     them, or 1 and the blob of their runs. A BYTE_ARRAY page gives the blob of its value lengths. The record of its
 //     codec comes last, as a blob.
-// A chunk ends with the form of its dictionary. The form is 0 where the dictionary holds its values in the order of
-// their first place, and 1 and the blob of the dictionary's plain bytes where it does not.
 //
-// The first leaf's record has a table after it: the count of the chunks, then the place and the bytes of each chunk in
-// the file's order. The file less its chunks follows. The first leaf's pixel_stored holds the bytes of its record. The
-// table's shape comes from hdf5_bridge.c, and the side's shape from fits_side_taken.
+// A chunk ends with the form of its dictionary. The form is 0 where the dictionary holds its values in the order of
+// their first place. Otherwise it is 1, and the blob of the dictionary's plain bytes follows.
+//
+// A table follows the first leaf's record. It holds the count of the chunks, then the place and the bytes of each
+// chunk in the file's order. The file less its chunks follows. The first leaf's pixel_stored holds the bytes of its
+// record. The table's shape comes from hdf5_bridge.c, and the side's shape from fits_side_taken.
 //
 // A codec's record is empty for an uncompressed page. A Snappy record is the hash of the release that wrote it
 // (snappy.h), or SNAPPY_HASHES and the blob of the stream's parse. A zstd record is the level in zigzag form, then 1
@@ -51,8 +52,8 @@
 #define PARQUET_SHARD_RUNS 1ULL
 
 // The levels that the zstd record tries, in order, each with the releases of libzstd in order. Arrow writes level 1
-// where the caller names none, and its own libzstd is 1.5.7. The levels from -1 to -7 come last, and a page of a level
-// below -7 is refused
+// where the caller names none, and its own libzstd is 1.5.7. The levels from -1 to -7 come last. The record refuses a
+// page of a level below -7
 static const int PARQUET_SHARD_ZSTD_LEVELS[] = {1,  3,  2,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13,
                                                 14, 15, 16, 17, 18, 19, -1, -2, -3, -4, -5, -6, -7};
 #define PARQUET_SHARD_ZSTD_LEVEL_COUNT                                                                                 \
@@ -306,8 +307,9 @@ static unsigned long long parquet_runs_value(const unsigned int *indices, unsign
     return (place < count) ? indices[place] : parquet_shard_number(pads);
 }
 
-// The `count` indices written again from the record of their runs. The record holds the blob of the pads, the values
-// past the indices that a run holds, then the count of the runs and each run's word. The word is the run's values
+// The `count` indices written again from the record of their runs. The record holds the blob of the pads, which are
+// the values past the indices that a run holds. Then it holds the count of the runs and each run's word. The word is
+// the run's values
 // times 2 for a repeated run, and its groups times 2 plus 1 for a literal run. The bytes, or -1 where the record does
 // not fit the indices or `capacity`
 static long long parquet_hybrid_runs(const unsigned int *indices, unsigned long long count, unsigned int bit_width,
@@ -518,7 +520,7 @@ static long long parquet_shard_coded(ParquetCodec codec, const unsigned char *re
         // Explicit cast takes the level back from its zigzag form, a small signed number
         const int level = (int)((long long)(zigzag >> 1u) ^ -(long long)(zigzag & 1ULL));
         // Explicit casts narrow the checksum and the release, which the test below holds to 1
-        const ZstdLibzstdRecipe recipe = {level, (unsigned int)checksum, (unsigned int)release};
+        const ZstdLibzstdRecipe recipe = {level, (unsigned int)checksum, (unsigned int)release, 0u};
         const ZstdLibzstdRequest encode = {plain, plain_bytes, out, capacity, EMBED_NULL, 0ULL, recipe};
         return (read.ok && (read.at == read.end) && (checksum <= 1ULL) && (release < ZSTD_LIBZSTD_RELEASES))
                    ? zstd_libzstd_encode(&encode)
@@ -681,7 +683,7 @@ static int parquet_codec_found(ParquetShardBuild *build, ParquetCodec codec, con
             const int level = PARQUET_SHARD_ZSTD_LEVELS[one / ZSTD_LIBZSTD_RELEASES];
             const unsigned int release = PARQUET_SHARD_ZSTD_RELEASES[one % ZSTD_LIBZSTD_RELEASES];
             const ZstdLibzstdRequest encode = {
-                plain, plain_bytes, EMBED_NULL, 0ULL, coded, coded_bytes, {level, checksum, release}};
+                plain, plain_bytes, EMBED_NULL, 0ULL, coded, coded_bytes, {level, checksum, release, 0u}};
             found = zstd_libzstd_encode(&encode) == (long long)coded_bytes;
             build->zstd_try = found ? one : build->zstd_try;
             // Explicit cast puts the level in zigzag form, a small signed number
@@ -1095,8 +1097,9 @@ static int parquet_outside_found(ParquetShardBuild *build, const char *path, uns
     return ok;
 }
 
-// The side's tables, as fits_side_taken takes them: a leaf for each leaf of the schema, each member the file's bytes,
-// and the file's name on the first leaf alone. The bytes copy the build's text. 1, or 0 with the error set
+// The side's tables, as fits_side_taken takes them. They hold a leaf for each leaf of the schema, with the file's bytes
+// in each member. The file's name goes on the first leaf alone. The bytes copy the build's text. 1, or 0 with the
+// error set
 static int parquet_side_taken(ParquetShardBuild *build, const char *path, unsigned long long leaves,
                               const unsigned long long *starts, EngineSideBytes *side)
 {
@@ -1394,8 +1397,8 @@ static void parquet_value_ref(const ParquetShardChunk *chunk, const ParquetShard
     *at += ref->length;
 }
 
-// The chunk's dictionary, from its kept bytes or from its values in the order of their first places, and each
-// dictionary value's index into the chunk's indices. 1, or 0 where the dictionary does not hold the values
+// The chunk's dictionary, from its kept bytes or from its values in the order of their first places. Each dictionary
+// value also gets its index into the chunk's indices. 1, or 0 where the dictionary does not hold the values
 static int parquet_dictionary_built(ParquetShardChunk *chunk, unsigned long long entries)
 {
     // the refs of every dictionary value, sorted by their bytes and places
@@ -1504,8 +1507,8 @@ static int parquet_plain_put(const ParquetShardRef *ref, unsigned int width, uns
     return 1;
 }
 
-// One page's plain bytes into `plain`, `room` bytes, as the file holds them before its codec: the dictionary's
-// entries, or the levels and then the values of a data page. The bytes, or -1 where they do not fit
+// One page's plain bytes into `plain`, `room` bytes, as the file holds them before its codec. They are the
+// dictionary's entries, or the levels and then the values of a data page. The bytes, or -1 where they do not fit
 static long long parquet_page_plain(const ParquetShardChunk *chunk, const ParquetShardPage *page, unsigned char *plain,
                                     unsigned long long room)
 {

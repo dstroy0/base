@@ -1,6 +1,6 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// zstd_libzstd.c: a zstd frame written as libzstd's ZSTD_compress writes it, byte for byte
+// zstd_libzstd.c: a zstd frame written as libzstd writes it, byte for byte
 //
 // A file's zstd data comes back byte for byte only where the writer makes the same choices as the one that wrote it.
 // RFC 8878 leaves those choices open. This writer therefore follows libzstd (zstd_compress.c, clevels.h, zstd_fast.c,
@@ -19,8 +19,11 @@
 // the counts of its bytes. The fast search and the lazy searches are the same in each release.
 //
 // The input is whole at the call. A zarr or numcodecs writer gives ZSTD_compress one chunk at a time, in the same way,
-// and so does a parquet writer. A level that libzstd searches by an optimal parse, btopt and past it, has no writer
-// here yet, and its request is an error
+// and so does a parquet writer. Each chunk of libtiff goes to a stream that never knows its size. That frame names no
+// size, takes the row of the largest inputs, and codes each block of 128 KiB as it fills.
+//
+// A level that libzstd searches by an optimal parse, btopt and past it, has no writer here yet, and its request is an
+// error
 #include "platform/platform.h"
 #include "memoria_operor/memoria_operor.h"
 #include "codecs/zstd/zstd_internal.h"
@@ -149,7 +152,8 @@ typedef struct
 
 // The state of one frame. It holds the parameters, the input, the two hash tables and the window. It also holds the
 // sequences of the block, the two block states, and the output with the frame to match. `savings` is the input's
-// bytes less the coded bytes of the blocks so far, which the 1.5.7 split weighs.
+// bytes less the coded bytes of the blocks so far, which the 1.5.7 split weighs. `unsized` is 1 for a stream that
+// never knew the input's size.
 //
 // The lazy search keeps a chain of the places of each key, or rows of places with a tag for each. `row` is 1 for
 // the rows, and `salt` mixes their hash. `next_to_update` is the next place to put in the tables, and
@@ -159,6 +163,7 @@ typedef struct
     const unsigned char *in;
     unsigned long long in_bytes;
     unsigned int release;
+    unsigned int unsized;
     unsigned int window_log;
     unsigned int chain_log;
     unsigned int hash_log;
@@ -1531,15 +1536,18 @@ static int zstd_libzstd_block_put(ZstdLibzstdFrame *f, unsigned long long start,
     return 1;
 }
 
-// ZSTD_compress_frameChunk: every block of the input, each with its header
-static int zstd_libzstd_blocks(ZstdLibzstdFrame *f)
+// ZSTD_compress_frameChunk: every block of the chunk from `start` to `end`, each with its header. Its last block is
+// the frame's last where `last` is 1. The savings start from the input's bytes before the chunk less the frame's bytes
+// so far. ZSTD_compressContinue counts the frame's header in them only after the first chunk
+static int zstd_libzstd_chunk(ZstdLibzstdFrame *f, unsigned long long start, unsigned long long end, unsigned int last)
 {
-    unsigned long long start = 0ULL;
-    while ((start < f->in_bytes) && (f->differs == 0u))
+    // Explicit casts take two counts of a few MiB at most as signed, which holds them
+    f->savings = (start == 0ULL) ? 0LL : ((long long)start - (long long)f->written);
+    while ((start < end) && (f->differs == 0u))
     {
-        const unsigned long long remaining = f->in_bytes - start;
+        const unsigned long long remaining = end - start;
         const unsigned long long size = zstd_libzstd_block_sized(f, start, remaining);
-        if (!zstd_libzstd_block_put(f, start, size, (size == remaining) ? 1u : 0u))
+        if (!zstd_libzstd_block_put(f, start, size, ((last != 0u) && (size == remaining)) ? 1u : 0u))
         {
             return 0;
         }
@@ -1548,11 +1556,32 @@ static int zstd_libzstd_blocks(ZstdLibzstdFrame *f)
     return 1;
 }
 
+// Every block of the input. ZSTD_compress takes the input as one chunk, the last. A stream of unknown size codes each
+// full block of its buffer as a chunk that is not the last. The bytes left then go as the last chunk. A last chunk of
+// no bytes ends the frame on an empty raw block, the last (ZSTD_writeEpilogue). 0 where libzstd gives an error
+static int zstd_libzstd_blocks(ZstdLibzstdFrame *f)
+{
+    unsigned long long start = 0ULL;
+    int whole = 1;
+    while (whole && (f->unsized != 0u) && ((f->in_bytes - start) >= f->block_size) && (f->differs == 0u))
+    {
+        whole = zstd_libzstd_chunk(f, start, start + f->block_size, 0u);
+        start += f->block_size;
+    }
+    whole = whole && zstd_libzstd_chunk(f, start, f->in_bytes, 1u);
+    if (whole && (start == f->in_bytes))
+    {
+        zstd_libzstd_emitted_word(f, 1ULL, 3u);
+    }
+    return whole;
+}
+
 // ZSTD_getCParams_internal and ZSTD_adjustCParams_internal: the row of the level for the size of the input. The
-// window shrinks to the input, and the hash and chain bits to the window
+// window shrinks to the input, and the hash and chain bits to the window. A stream of unknown size takes the row of
+// the largest inputs, and nothing shrinks
 static void zstd_libzstd_parameters(ZstdLibzstdFrame *f, int level)
 {
-    const unsigned long long size = f->in_bytes;
+    const unsigned long long size = (f->unsized != 0u) ? ~0ULL : f->in_bytes;
     const unsigned int table = ((size <= (256ULL * 1024ULL)) ? 1u : 0u) + ((size <= (128ULL * 1024ULL)) ? 1u : 0u) +
                                ((size <= (16ULL * 1024ULL)) ? 1u : 0u);
     int row = level;
@@ -1612,9 +1641,17 @@ static void zstd_libzstd_parameters(ZstdLibzstdFrame *f, int level)
 }
 
 // ZSTD_writeFrameHeader: the magic number, the descriptor, and the window where the frame is not one segment. Then
-// the size of the content, in the fewest bytes that libzstd takes for it
+// the size of the content, in the fewest bytes that libzstd takes for it. A stream of unknown size writes the window
+// and no size
 static void zstd_libzstd_header(ZstdLibzstdFrame *f, unsigned int checksum)
 {
+    if (f->unsized != 0u)
+    {
+        zstd_libzstd_emitted_word(f, ZSTD_FRAME_MAGIC, 4u);
+        zstd_libzstd_emitted_word(f, checksum << 2u, 1u);
+        zstd_libzstd_emitted_word(f, (unsigned long long)(f->window_log - ZSTD_LIBZSTD_WINDOW_LOG_MIN) << 3u, 1u);
+        return;
+    }
     const unsigned long long size = f->in_bytes;
     const unsigned int single = ((1ULL << f->window_log) >= size) ? 1u : 0u;
     const unsigned int size_code =
@@ -1738,7 +1775,8 @@ long long zstd_libzstd_encode(const ZstdLibzstdRequest *request)
     if ((request == EMBED_NULL) || ((request->in == EMBED_NULL) && (request->in_bytes != 0ULL)) ||
         ((request->out == EMBED_NULL) && (request->against == EMBED_NULL)) ||
         (request->in_bytes > ZSTD_LIBZSTD_INPUT_MAX) || (request->recipe.level < ZSTD_LIBZSTD_LEVEL_MIN) ||
-        (request->recipe.checksum > 1u) || (request->recipe.release >= ZSTD_LIBZSTD_RELEASES))
+        (request->recipe.checksum > 1u) || (request->recipe.release >= ZSTD_LIBZSTD_RELEASES) ||
+        (request->recipe.unsized > 1u))
     {
         return ENGINE_BYTES_ERROR;
     }
@@ -1747,12 +1785,16 @@ long long zstd_libzstd_encode(const ZstdLibzstdRequest *request)
     f.in = request->in;
     f.in_bytes = request->in_bytes;
     f.release = request->recipe.release;
+    f.unsized = request->recipe.unsized;
     f.out = request->out;
     f.out_capacity = request->out_capacity;
     f.against = request->against;
     f.against_bytes = request->against_bytes;
     zstd_libzstd_parameters(&f, request->recipe.level);
-    if (f.strategy > ZSTD_LIBZSTD_BTLAZY2)
+    // A stream of unknown size buffers the window and one block. Past them its buffer starts again from its first
+    // byte, and its search then reads two segments, which this writer does not keep
+    const int wrapped = (f.unsized != 0u) && (f.in_bytes > ((1ULL << f.window_log) + f.block_size));
+    if ((f.strategy > ZSTD_LIBZSTD_BTLAZY2) || wrapped)
     {
         return ENGINE_BYTES_ERROR;
     }
@@ -1763,11 +1805,6 @@ long long zstd_libzstd_encode(const ZstdLibzstdRequest *request)
     }
     zstd_libzstd_header(&f, request->recipe.checksum);
     const int whole = zstd_libzstd_blocks(&f);
-    if (whole && (f.in_bytes == 0ULL))
-    {
-        // ZSTD_writeEpilogue: an empty input ends on an empty raw block, the last
-        zstd_libzstd_emitted_word(&f, 1ULL, 3u);
-    }
     if (whole && (request->recipe.checksum != 0u))
     {
         zstd_libzstd_emitted_word(&f, zstd_xxh64(f.in, f.in_bytes) & 0xFFFFFFFFULL, 4u);
@@ -1865,7 +1902,8 @@ long zstd_libzstd_stream_begun(ZstdLibzstdStream *stream, unsigned long long in_
                                unsigned char *out, unsigned long long out_capacity)
 {
     if ((stream == EMBED_NULL) || (out == EMBED_NULL) || (in_bytes > ZSTD_LIBZSTD_INPUT_MAX) ||
-        (recipe.level < ZSTD_LIBZSTD_LEVEL_MIN) || (recipe.checksum != 0u) || (recipe.release >= ZSTD_LIBZSTD_RELEASES))
+        (recipe.level < ZSTD_LIBZSTD_LEVEL_MIN) || (recipe.checksum != 0u) ||
+        (recipe.release >= ZSTD_LIBZSTD_RELEASES) || (recipe.unsized != 0u))
     {
         return -1L;
     }

@@ -356,7 +356,7 @@ static long long zarr_shard_deflate_parse(EngineCodec codec, const unsigned char
     const EngineBytesRequest decode = {file, size, raw, raw_bytes};
     const long long decoded = (gzip != 0u) ? inflate_gzip_decode(&decode) : inflate_zlib_decode(&decode);
     DeflateZlibRecipe recipe = {0u, 0u, 0u, 0u};
-    // a gzip chunk's stream lies between its header and its trailer, and so a chunk of two members matches no stream
+    // A gzip chunk's stream lies between its header and its trailer. A chunk of two members thus matches no stream
     const unsigned long long stream_bytes =
         (gzip != 0u) ? (size - (unsigned long long)header - ZARR_SHARD_GZIP_TRAILER) : size;
     const int found = (decoded == (long long)raw_bytes) &&
@@ -456,7 +456,8 @@ int zarr_shard_deflate_tested(const ZarrLayout *layout, const char *array_root)
     char path[ZARR_PATH_CAPACITY];
     unsigned long long size = 0ULL;
     unsigned long long elements = layout->extent.element_bytes;
-    for (unsigned int axis = 0u; axis < rank; axis += 1u)
+    // a side of 0, or elements of 0 bytes, stops the loop before it divides by 0
+    for (unsigned int axis = 0u; (elements != 0ULL) && (axis < rank); axis += 1u)
     {
         elements = (layout->chunk[axis] <= (ZARR_SHARD_CHUNK_ELEMENTS_MAX / elements))
                        ? (elements * layout->chunk[axis])
@@ -571,8 +572,10 @@ static int zarr_shard_members(const ZarrShardRequest *request, const char *const
 // of `sorted` go in order through zstd_decode into `raw`, and the writer codes each again under each release. The first
 // chunk that one release alone writes again names it, and the array's chunks then take it. A store has no release of
 // its own. Where each chunk is the same under both, or under neither, the records keep release 0. The writer
-// then checks each chunk. `scratch` holds the largest chunk's file, and `raw` the largest chunk's elements. The answer
-// is 1, or 0 with the error set
+// then checks each chunk.
+//
+// `scratch` holds the largest chunk's file, and `raw` the largest chunk's elements. The answer is 1, or 0 with the
+// error set
 static int zarr_shard_released_by(const ZarrShardRequest *request, const char *const *sorted, unsigned int array,
                                   unsigned char *scratch, unsigned long long scratch_bytes, unsigned char *raw,
                                   unsigned long long raw_room)
@@ -611,7 +614,7 @@ static int zarr_shard_released_by(const ZarrShardRequest *request, const char *c
         {
             // Explicit casts narrow the level and the checksum, which zarr_shard_recorded takes from the layout
             const ZstdLibzstdRecipe recipe = {(int)(long long)zarr_shard_word(record, 1ULL),
-                                              (unsigned int)zarr_shard_word(record, 2ULL), one};
+                                              (unsigned int)zarr_shard_word(record, 2ULL), one, 0u};
             const ZstdLibzstdRequest encode = {raw, raw_bytes, EMBED_NULL, 0ULL, scratch, size, recipe};
             matched[one] = (zstd_libzstd_encode(&encode) == (long long)size) ? 1u : 0u;
         }
@@ -1032,7 +1035,7 @@ static int zarr_shard_chunk_given(ZarrShardWriter *writer, unsigned long long me
     {
         // Explicit casts narrow the level, the checksum and the release, which zarr_shard_chunk_read holds in range
         const ZstdLibzstdRecipe recipe = {(int)chunk->level, (unsigned int)chunk->checksum,
-                                          (unsigned int)chunk->release};
+                                          (unsigned int)chunk->release, 0u};
         const ZstdLibzstdRequest request = {raw, raw_bytes, out, room, EMBED_NULL, 0ULL, recipe};
         written = zstd_libzstd_encode(&request);
     }
@@ -1447,7 +1450,7 @@ static ZarrShardOpen *zarr_shard_opened(ZarrShardWriter *writer, unsigned long l
         const unsigned long long frame_bytes = writer->side->member_bytes[member];
         // Explicit casts narrow the level, the checksum and the release, which zarr_shard_chunk_read holds in range
         const ZstdLibzstdRecipe recipe = {(int)chunk->level, (unsigned int)chunk->checksum,
-                                          (unsigned int)chunk->release};
+                                          (unsigned int)chunk->release, 0u};
         open->frame = (unsigned char *)platform_cell_taken((embed_word)frame_bytes + 1u, platform_place_g_program_owner,
                                                            PLATFORM_TIER_PERSISTENT);
         const int begun =

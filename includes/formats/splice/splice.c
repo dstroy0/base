@@ -4,7 +4,7 @@
 //
 // A leaf's side bytes are a record of SPLICE_RECORD_WORDS words, each 8 bytes and low byte first. The file's bytes
 // before the run and after it follow the record. Where the run is Deflate, the member's bytes before the samples and
-// after them follow last. The side takes its shape from fits_side_taken (fits.c), and the write takes the shape of
+// after them follow last. The side takes its shape from fits_side_taken (fits.c). The write takes the shape of
 // dicom_member_write (dicom_read.c): the bytes before the run, the run, and the bytes after it
 #include "splice.h"
 #include "cellularum_laboro/cellularum_laboro.h"
@@ -19,8 +19,8 @@
     engine_error_check((condition_), (type_), ENGINE_MODULE_SPLICE, (unsigned int)__LINE__, (const void *)(evacaddr_), \
                        (error_))
 
-// The words of a leaf's record: its flags, its element's bytes, the file's bytes kept, the run's place, the member's
-// bytes before and after the samples, zlib's settings, the rank, and a size for each axis
+// The words of a leaf's record. They are its flags, its element's bytes, the file's bytes kept and the run's place.
+// Then come the member's bytes before and after the samples, zlib's settings, the rank, and a size for each axis
 #define SPLICE_WORD_FLAGS 0u
 #define SPLICE_WORD_ELEMENT 1u
 #define SPLICE_WORD_KEPT 2u
@@ -185,7 +185,7 @@ int splice_side_taken(const SpliceSource *source, EngineSideBytes *side, EngineE
         return 1;
     }
     const unsigned long long after = deflated ? (source->inflated_bytes - source->samples_at - samples_bytes) : 0ULL;
-    // The run of Deflate, held whole: the search compares each setting's stream with it, and its CRC-32 counts it
+    // The whole run of Deflate: the search compares each setting's stream with it, and its CRC-32 counts it
     unsigned char *const run =
         deflated ? (unsigned char *)platform_cell_taken((embed_word)source->run_bytes + 1u,
                                                         platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY)
@@ -206,7 +206,7 @@ int splice_side_taken(const SpliceSource *source, EngineSideBytes *side, EngineE
     const unsigned long long bytes = SPLICE_RECORD_BYTES + kept + before + after;
     ok = splice_side_cells(source->path, bytes, side, error);
     unsigned char *const record = ok ? side->bytes : EMBED_NULL;
-    unsigned char *const head = record + SPLICE_RECORD_BYTES;
+    unsigned char *const head = ok ? (side->bytes + SPLICE_RECORD_BYTES) : EMBED_NULL;
     const unsigned long long tail_at = source->run_at + source->run_bytes;
     ok = ok && SPLICE_CHECK(splice_fetched(source->tools, source->path, 0ULL, source->run_at, head) &&
                                 splice_fetched(source->tools, source->path, tail_at, source->file_bytes - tail_at,

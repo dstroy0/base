@@ -236,7 +236,8 @@ long long zarr_read(const ZarrReadRequest *request)
         const unsigned int placed = layout->order[axis];
         if ((walk.leaf[axis] == 0ULL) || (layout->extent.sizes[axis] == 0ULL) || (placed >= rank) ||
             (seen[placed] != 0u) ||
-            ((layout->sharded != 0u) && ((layout->chunk[axis] % layout->inner[axis]) != 0ULL)) ||
+            ((layout->sharded != 0u) &&
+             ((layout->chunk[axis] == 0ULL) || ((layout->chunk[axis] % layout->inner[axis]) != 0ULL))) ||
             (walk.leaf[axis] > (1ULL << 32u)) || (walk.low[axis] >= walk.high[axis]) ||
             (walk.high[axis] > layout->extent.sizes[axis]))
         {

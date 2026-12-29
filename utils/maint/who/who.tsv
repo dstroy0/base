@@ -823,3 +823,7 @@ number	source
 0x0336	utils/test/includes/codecs/kcr/test_compression_context/unity_runner.c
 0x0337	utils/test/includes/codecs/kcr/test_kcr_strip/test_kcr_strip.c
 0x0338	utils/test/includes/codecs/kcr/test_kcr_strip/unity_runner.c
+0x0339	deps/export/includes/formats/prores/prores.c
+0x033a	deps/export/includes/formats/prores/prores.h
+0x033b	deps/export/utils/test/includes/formats/prores/test_prores/test_prores.c
+0x033c	deps/export/utils/test/includes/formats/prores/test_prores/unity_runner.c

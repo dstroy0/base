@@ -7,10 +7,12 @@
 # The script writes each input to <folder>/in_<n> and every frame to <folder>/frames.bin. A record there holds the
 # index of the input in 4 bytes and the level in 4. Then it holds the checksum flag, and a byte of 1 where libzstd
 # searches that level by fast, double-fast, greedy, lazy, lazy2 or btlazy2. A byte gives the release, 0 for 1.5.2 to
-# 1.5.6 and 1 for 1.5.7, and a byte of 0 follows it. The frame's bytes in 8 follow, then the frame.
+# 1.5.6 and 1 for 1.5.7. Then a byte of 1 marks a stream of unknown size. The frame's bytes in 8 follow, then the
+# frame.
 #
 # Every number is least byte first. libzstd takes the input whole in one call. A zarr writer gives a chunk in the
-# same way, and a parquet writer gives a page.
+# same way, and a parquet writer gives a page. Each input but the empty one also goes through a stream that never
+# knows its size, as libtiff writes each chunk.
 #
 # The expected frames come from outside this tree: the libzstd at <libzstd.so>, or the compression.zstd of this
 # python. Releases 1.5.2 to 1.5.6 write the same frames at these levels, and 1.5.7 writes others. The script refuses
@@ -30,16 +32,28 @@ STRATEGIES = ((1, 1, 1, 2, 2, 3, 4, 4, 5, 5, 5, 5, 5, 6, 6, 6, 7, 7, 8, 9, 9, 9,
               (1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 7, 7, 7, 8, 8, 9, 9, 9, 9, 9),
               (1, 1, 1, 2, 2, 3, 4, 5, 5, 5, 5, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 9),
               (1, 1, 1, 2, 3, 4, 5, 5, 5, 6, 6, 7, 7, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9))
+# The window bits of each level in the table of the largest inputs, which a stream of unknown size takes
+WINDOW_LOGS = (19, 19, 20, 21, 21, 21, 21, 21, 21, 22, 22, 22, 22, 22, 22, 22, 22, 23, 23, 23, 25, 26, 27)
 LEVEL_DEFAULT = 3
 # the last strategy that the writer has a search for: btlazy2
 STRATEGY_WRITTEN = 6
+BLOCK = 128 * 1024
+
+
+def row_of(level):
+    return LEVEL_DEFAULT if level == 0 else max(level, 0)
 
 
 def strategy_of(level, size):
     # ZSTD_getCParams_internal: the table by the input's size, and the row by the level
     table = (size <= 256 * 1024) + (size <= 128 * 1024) + (size <= 16 * 1024)
-    row = LEVEL_DEFAULT if level == 0 else max(level, 0)
-    return STRATEGIES[table][row]
+    return STRATEGIES[table][row_of(level)]
+
+
+def unsized_written(level, size):
+    # A stream of unknown size takes the table of the largest inputs. Past its window and one block, its buffer starts
+    # again from its first byte, and the writer refuses that input
+    return STRATEGIES[0][row_of(level)] <= STRATEGY_WRITTEN and size <= (1 << WINDOW_LOGS[row_of(level)]) + BLOCK
 
 
 if source == "compression.zstd":
@@ -51,6 +65,14 @@ if source == "compression.zstd":
         options = {zstd.CompressionParameter.compression_level: level,
                    zstd.CompressionParameter.checksum_flag: checksum}
         return zstd.compress(data, options=options)
+
+    def frame_streamed(data, level, checksum):
+        # the input through ZSTD_compressStream2 with no size given, then the frame's end, as libtiff writes
+        options = {zstd.CompressionParameter.compression_level: level,
+                   zstd.CompressionParameter.checksum_flag: checksum}
+        compressor = zstd.ZstdCompressor(options=options)
+        frame = compressor.compress(data, mode=zstd.ZstdCompressor.CONTINUE)
+        return frame + compressor.flush(mode=zstd.ZstdCompressor.FLUSH_FRAME)
 else:
     lib = ctypes.CDLL(source)
     lib.ZSTD_versionNumber.restype = ctypes.c_uint
@@ -91,6 +113,37 @@ else:
                 print("  FAIL: ZSTD_compress and ZSTD_compress2 differ at level %d" % level)
                 sys.exit(3)
         return frame
+
+    class Buffer(ctypes.Structure):
+        # ZSTD_inBuffer and ZSTD_outBuffer share this layout
+        _fields_ = [("data", ctypes.c_void_p), ("size", ctypes.c_size_t), ("pos", ctypes.c_size_t)]
+
+    lib.ZSTD_compressStream2.restype = ctypes.c_size_t
+    lib.ZSTD_compressStream2.argtypes = [ctypes.c_void_p, ctypes.POINTER(Buffer), ctypes.POINTER(Buffer), ctypes.c_int]
+    ZSTD_E_CONTINUE = 0
+    ZSTD_E_END = 2
+
+    def frame_streamed(data, level, checksum):
+        # the input through ZSTD_compressStream2 with no size given, then the frame's end, as libtiff writes
+        room = lib.ZSTD_compressBound(len(data)) + 64
+        out = ctypes.create_string_buffer(room)
+        source_bytes = ctypes.create_string_buffer(data, len(data))
+        context = lib.ZSTD_createCCtx()
+        lib.ZSTD_CCtx_setParameter(context, ZSTD_C_COMPRESSION_LEVEL, level)
+        lib.ZSTD_CCtx_setParameter(context, ZSTD_C_CHECKSUM_FLAG, checksum)
+        source = Buffer(ctypes.cast(source_bytes, ctypes.c_void_p), len(data), 0)
+        target = Buffer(ctypes.cast(out, ctypes.c_void_p), room, 0)
+        left = lib.ZSTD_compressStream2(context, ctypes.byref(target), ctypes.byref(source), ZSTD_E_CONTINUE)
+        empty = Buffer(None, 0, 0)
+        while not lib.ZSTD_isError(left):
+            left = lib.ZSTD_compressStream2(context, ctypes.byref(target), ctypes.byref(empty), ZSTD_E_END)
+            if left == 0:
+                break
+        lib.ZSTD_freeCCtx(context)
+        if lib.ZSTD_isError(left) or source.pos != len(data):
+            print("  FAIL: libzstd's stream gave an error at level %d" % level)
+            sys.exit(3)
+        return out.raw[:target.pos]
 
 if 10502 <= version <= 10506:
     release = 0
@@ -148,6 +201,15 @@ with open(os.path.join(folder, "frames.bin"), "wb") as frames:
             for checksum in (0, 1):
                 frame = frame_of(data, level, checksum) if written else b""
                 frames.write(struct.pack("<IiBBBBQ", index, level, checksum, 1 if written else 0, release, 0,
+                                         len(frame)))
+                frames.write(frame)
+                count += 1
+                # An empty input gives a stream no call before its end, which then knows the size: no such frame
+                if not data:
+                    continue
+                streamed = unsized_written(level, len(data))
+                frame = frame_streamed(data, level, checksum) if streamed else b""
+                frames.write(struct.pack("<IiBBBBQ", index, level, checksum, 1 if streamed else 0, release, 1,
                                          len(frame)))
                 frames.write(frame)
                 count += 1

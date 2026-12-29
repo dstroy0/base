@@ -5,15 +5,19 @@
 //
 // An LZW encoder takes the longest string of its table at each step (TIFF 6.0, Section 13). The decoder sets the width
 // of each code from the count of its table. The one choice of an encoder is where it clears the table. The record of
-// a chunk thus holds the place of each clear code in the decoded bytes, a flag for the end code, and the bytes of the
-// chunk past the stream. The replay writes each code again from the samples, and the decoder's count gives each width.
+// a chunk thus holds the place of each clear code in the decoded bytes. Then it holds a flag for the end code, and the
+// bytes of the chunk past the stream. The replay writes each code again from the samples, and the decoder's count
+// gives each width.
 //
-// A PackBits stream is a run of headers, each with its literal bytes or its one repeated byte (TIFF 6.0, Section 9).
-// libtiff packs each row on its own, and its choices are fixed. The record of a chunk that libtiff wrote holds the
-// bytes of a row alone. The record of another chunk holds each header, and the samples give the bytes after each.
+// A PackBits stream is a run of headers (TIFF 6.0, Section 9). Each header has its literal bytes or its one repeated
+// byte.
+// The writer of libtiff packs each row on its own, and makes the same choices each time. The record of a chunk that
+// libtiff wrote holds the bytes of a row alone. The record of another chunk holds each header, and the samples give
+// the bytes after each.
 //
-// A zstd frame comes back from the settings of libzstd that wrote it (zstd.h). Its record holds the level, the flag of
-// its checksum and the release of libzstd
+// A zstd frame comes back from the settings of libzstd that wrote it (zstd.h). Its record holds the level, then the
+// flags of its checksum and of a stream of unknown size, then the release of libzstd. The writer of libtiff uses such
+// a stream
 #include "memoria_operor/memoria_operor.h"
 #include "tiff_internal.h"
 
@@ -28,9 +32,9 @@
 #define TIFF_PACKBITS_HEADERS 1u
 
 // The codes of an LZW stream as the decoder reads them. `places`, where not EMBED_NULL, takes the place in the decoded
-// bytes of each clear code as a LEB128 distance past the clear before it, into `capacity` bytes. The answer is 1 with
-// the count of clears, the bytes of the places, the end flag and the bytes that the codes take, or 0 where the stream
-// does not parse
+// bytes of each clear code as a LEB128 distance past the clear before it, into `capacity` bytes. The answer is 0 where
+// the stream does not parse. Otherwise it is 1, with the count of clears, the bytes of the places, the end flag and
+// the bytes that the codes take
 static int tiff_lzw_parsed(const unsigned char *packed, unsigned long long bytes, unsigned char *places,
                            unsigned long long capacity, unsigned long long *clears, unsigned long long *places_bytes,
                            unsigned int *ended, unsigned long long *stream_bytes)
@@ -165,7 +169,7 @@ static int tiff_lzw_put(TiffLzwWriter *writer, unsigned int code)
 }
 
 // The table of the replay: each string's first child, its next sibling and its last byte. A string's children hang
-// from it as a list, and so a step of the encoder walks the list of the string it holds
+// from it as a list. A step of the encoder walks the list of the string it holds
 typedef struct
 {
     unsigned short child[TIFF_LZW_CODES];
@@ -632,9 +636,9 @@ long long tiff_packbits_record(const unsigned char *packed, unsigned long long b
     return same ? record_bytes : -1LL;
 }
 
-// The levels that the zstd record tries, in order, each with the releases of libzstd in order. tifffile writes level 3
-// where the caller names none, through imagecodecs. libtiff writes level 9, and a level that the writer has no search
-// for writes no frame. The levels from -1 to -7 come last
+// The levels that the zstd record tries, in order, each with the releases of libzstd in order. Where the caller names
+// no level, tifffile writes level 3 through imagecodecs, and libtiff writes level 9. A level that the writer has no
+// search for writes no frame. The levels from -1 to -7 come last
 static const int TIFF_ZSTD_LEVELS[] = {3,  1,  2,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13,
                                        14, 15, 16, 17, 18, 19, -1, -2, -3, -4, -5, -6, -7};
 #define TIFF_ZSTD_LEVEL_COUNT (EMBED_SIZEOF(TIFF_ZSTD_LEVELS) / EMBED_SIZEOF(TIFF_ZSTD_LEVELS[0]))
@@ -642,29 +646,34 @@ static const unsigned int TIFF_ZSTD_RELEASES[ZSTD_LIBZSTD_RELEASES] = {ZSTD_LIBZ
                                                                        ZSTD_LIBZSTD_RELEASE_156};
 #define TIFF_ZSTD_TRIES (TIFF_ZSTD_LEVEL_COUNT * ZSTD_LIBZSTD_RELEASES)
 
-// the bytes of a zstd frame's magic number, and the flag of its checksum in the frame's descriptor (RFC 8878,
-// Section 3.1.1.1.1)
+// The bytes of a zstd frame's magic number, then the flags of its descriptor (RFC 8878, Section 3.1.1.1.1). A frame
+// whose descriptor names no size and not one segment comes from a stream that never knew the input's size
 #define TIFF_ZSTD_MAGIC_BYTES 4ULL
 #define TIFF_ZSTD_CHECKSUM_FLAG 0x04u
+#define TIFF_ZSTD_SIZED_FLAGS 0xE0u
+// The flags of the record: its checksum, and a frame of unknown size
+#define TIFF_ZSTD_RECORD_CHECKSUM 1ULL
+#define TIFF_ZSTD_RECORD_UNSIZED 2ULL
 
 long long tiff_zstd_replay(const unsigned char *record, unsigned long long record_bytes, const unsigned char *in,
                            unsigned long long count, unsigned char *target, unsigned long long bytes)
 {
     unsigned long long at = 0ULL;
     unsigned long long zigzag = 0ULL;
-    unsigned long long checksum = 0ULL;
+    unsigned long long flags = 0ULL;
     unsigned long long release = 0ULL;
-    if (!tiff_number_get(record, record_bytes, &at, &zigzag) ||
-        !tiff_number_get(record, record_bytes, &at, &checksum) ||
-        !tiff_number_get(record, record_bytes, &at, &release) || (checksum > 1ULL) ||
-        (release >= ZSTD_LIBZSTD_RELEASES) || (zigzag > 0xFFFFULL))
+    if (!tiff_number_get(record, record_bytes, &at, &zigzag) || !tiff_number_get(record, record_bytes, &at, &flags) ||
+        !tiff_number_get(record, record_bytes, &at, &release) ||
+        (flags > (TIFF_ZSTD_RECORD_CHECKSUM | TIFF_ZSTD_RECORD_UNSIZED)) || (release >= ZSTD_LIBZSTD_RELEASES) ||
+        (zigzag > 0xFFFFULL))
     {
         return -1LL;
     }
     // Explicit cast takes the level back from its zigzag form, a small signed number
     const int level = (int)((long long)(zigzag >> 1u) ^ -(long long)(zigzag & 1ULL));
-    const ZstdLibzstdRequest encode = {
-        in, count, target, bytes, EMBED_NULL, 0ULL, {level, (unsigned int)checksum, (unsigned int)release}};
+    const ZstdLibzstdRecipe recipe = {level, ((flags & TIFF_ZSTD_RECORD_CHECKSUM) != 0ULL) ? 1u : 0u,
+                                      (unsigned int)release, ((flags & TIFF_ZSTD_RECORD_UNSIZED) != 0ULL) ? 1u : 0u};
+    const ZstdLibzstdRequest encode = {in, count, target, bytes, EMBED_NULL, 0ULL, recipe};
     const long long written = zstd_libzstd_encode(&encode);
     return ((written >= 0LL) && tiff_record_tail(record, record_bytes, at, target, (unsigned long long)written, bytes))
                ? (long long)bytes
@@ -680,6 +689,7 @@ long long tiff_zstd_record(const unsigned char *packed, unsigned long long bytes
         return -1LL;
     }
     const unsigned int checksum = ((packed[TIFF_ZSTD_MAGIC_BYTES] & TIFF_ZSTD_CHECKSUM_FLAG) != 0u) ? 1u : 0u;
+    const unsigned int unsized = ((packed[TIFF_ZSTD_MAGIC_BYTES] & TIFF_ZSTD_SIZED_FLAGS) == 0u) ? 1u : 0u;
     long long written = -1LL;
     unsigned int one = 0u;
     // the try that wrote the last chunk goes first, then each other try in order
@@ -690,14 +700,9 @@ long long tiff_zstd_record(const unsigned char *packed, unsigned long long bytes
         {
             continue;
         }
-        const ZstdLibzstdRequest encode = {
-            in,
-            count,
-            EMBED_NULL,
-            0ULL,
-            packed,
-            bytes,
-            {TIFF_ZSTD_LEVELS[one / ZSTD_LIBZSTD_RELEASES], checksum, TIFF_ZSTD_RELEASES[one % ZSTD_LIBZSTD_RELEASES]}};
+        const ZstdLibzstdRecipe recipe = {TIFF_ZSTD_LEVELS[one / ZSTD_LIBZSTD_RELEASES], checksum,
+                                          TIFF_ZSTD_RELEASES[one % ZSTD_LIBZSTD_RELEASES], unsized};
+        const ZstdLibzstdRequest encode = {in, count, EMBED_NULL, 0ULL, packed, bytes, recipe};
         written = zstd_libzstd_encode(&encode);
     }
     if (written < 0LL)
@@ -711,7 +716,7 @@ long long tiff_zstd_record(const unsigned char *packed, unsigned long long bytes
         ((unsigned long long)(long long)level << 1u) ^ (unsigned long long)((long long)level >> 63u);
     unsigned char head[3u * TIFF_NUMBER_BYTES];
     unsigned long long head_bytes = tiff_number_put(head, zigzag);
-    head_bytes += tiff_number_put(&head[head_bytes], checksum);
+    head_bytes += tiff_number_put(&head[head_bytes], checksum + (unsized * TIFF_ZSTD_RECORD_UNSIZED));
     head_bytes += tiff_number_put(&head[head_bytes], TIFF_ZSTD_RELEASES[one % ZSTD_LIBZSTD_RELEASES]);
     if (head_bytes > capacity)
     {

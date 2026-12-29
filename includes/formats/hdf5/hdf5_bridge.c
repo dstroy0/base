@@ -3,19 +3,23 @@
 // hdf5_bridge.c: the bridge, which writes an HDF5 file of a chunked dataset again from its array and the side bytes of
 // its construction set
 //
-// The side bytes of a file are one leaf. A record of 8-byte words comes first, each low byte first: the rank, the
-// element's bytes, the byte order, the chunk's flags, the counts of the filters, the holes, the kept bytes and the
-// parts, then the chunk's sizes, the dataset's sizes, and each filter's number and its first value. Then comes a table
-// of the holes that the chunks leave in the file, three words each: the hole's offset, its bytes and the place of its
-// part. The table runs in the order of the offsets. The file less the holes follows, then the parts. The bridge takes
-// this shape from tiff_bridge.c: holes and parts that grow on the movable tier, sorted once at the side fill.
+// The side bytes of a file are one leaf. A record of 8-byte words comes first, each low byte first. It holds the rank,
+// the element's bytes, the byte order and the chunk's flags. Then it holds the counts of the filters, the holes, the
+// kept bytes and the parts. Then come the chunk's sizes, the dataset's sizes, and each filter's number and its first
+// value.
 //
-// A part is LEB128 numbers: the chunk's origin on each axis, its filter mask, 1 where the chunk passes through the
-// pipeline, 1 where its Fletcher-32 is stored with its two halves swapped, and the settings of its compression. The
-// count of the bytes of the compression's record follows, then those bytes. A blosc chunk's record is its parse
-// (blosc.h), and an LZ4 chunk's is the one that hdf5_lz4_record writes. Deflate and zstd need no record. Then comes the
-// count of the chunk's bytes outside the dataset, and those bytes, in the chunk's order. A contiguous or compact
-// dataset is one run, and splice.c writes it
+// A table of the holes that the chunks leave in the file follows the record, three words each. The words are the
+// hole's offset, its bytes and the place of its part. The table runs in the order of the offsets. The file less the
+// holes follows, then the parts. The bridge takes this shape from tiff_bridge.c: holes and parts that grow on the
+// movable tier, sorted once at the side fill.
+//
+// A part is LEB128 numbers. They give the chunk's origin on each axis, its filter mask, and 1 where the chunk passes
+// through the pipeline. Then they give 1 where the file keeps the two halves of its Fletcher-32 swapped, and the
+// settings of its compression. The count of the bytes of the compression's record follows, then those bytes. Then
+// comes the count of the chunk's bytes outside the dataset, and those bytes, in the chunk's order.
+//
+// A blosc chunk's record is its parse (blosc.h). The record of an LZ4 chunk comes from hdf5_lz4_record. Deflate and
+// zstd need no record. A contiguous or compact dataset is one run, and splice.c writes it
 #include "../../base/error_frame/error_note.h"
 #include "../../codecs/blosc/blosc.h"
 #include "../../codecs/lz4/lz4.h"
@@ -189,8 +193,8 @@ static void hdf5_shuffle(const unsigned char *in, embed_word length, unsigned ch
     EMBED_CALL(memor.cpy, MemoriaCfg, .dst = &out[settled], .src = &in[settled], .bytes = length - settled);
 }
 
-// The walk of a chunk's rows, all axes but the last. For each row it gives the row's first element in the chunk and
-// the elements of the row inside the dataset, which come first in the row
+// The walk of a chunk's rows, all axes but the last. For each row it gives the row's first element in the chunk. It
+// also gives the elements of the row inside the dataset, which come first in the row
 typedef struct
 {
     unsigned int rank;
@@ -268,9 +272,9 @@ static unsigned int hdf5_blosc_acceleration(const Hdf5Filter *filter)
 
 // The record of a frame of the LZ4 filter (filter 32004), into `record`, or its bytes alone where `record` is
 // EMBED_NULL. The frame is the input's bytes in 8 bytes and the block's in 4, both high byte first, then each block
-// behind its stored size in 4 bytes. The record is the block's size, then each block's kind: 0 for a block kept raw, 1
-// for a block that lz4_block_fast writes at acceleration 1, and 2 for any other, which its LZ4 record follows. -1
-// where the frame does not hold `data`
+// behind its stored size in 4 bytes. The record is the block's size, then each block's kind. The kind is 0 for a block
+// kept raw, and 1 for a block that lz4_block_fast writes at acceleration 1. It is 2 for any other, and its LZ4 record
+// follows. -1 where the frame does not hold `data`
 static long long hdf5_lz4_record(const unsigned char *data, unsigned long long length, const unsigned char *stream,
                                  unsigned long long stream_bytes, unsigned char *scratch, unsigned char *record)
 {
@@ -442,7 +446,7 @@ static long long hdf5_codec_written(unsigned long long identifier, const unsigne
         // Explicit casts read the level back from the 16 low bits of the settings, where it lies 32768 above itself.
         // Then they read the checksum's bit and the release's bit above it
         const ZstdLibzstdRecipe recipe = {(int)(settings & 0xFFFFULL) - 32768, (unsigned int)((settings >> 16u) & 1ULL),
-                                          (unsigned int)((settings >> 17u) & 1ULL)};
+                                          (unsigned int)((settings >> 17u) & 1ULL), 0u};
         const ZstdLibzstdRequest request = {data, length, out, capacity, EMBED_NULL, 0ULL, recipe};
         return zstd_libzstd_encode(&request);
     }
@@ -487,7 +491,7 @@ static long long hdf5_codec_found(const Hdf5Filter *filter, const unsigned char 
         for (unsigned int release = 0u; release < ZSTD_LIBZSTD_RELEASES; release += 1u)
         {
             const ZstdLibzstdRequest request = {
-                data, length, EMBED_NULL, 0ULL, stream, stream_bytes, {level, checksum, release}};
+                data, length, EMBED_NULL, 0ULL, stream, stream_bytes, {level, checksum, release, 0u}};
             if (zstd_libzstd_encode(&request) == (long long)stream_bytes)
             {
                 // Explicit cast lays the level 32768 above itself in 16 bits, where a level below 0 stays apart. The
