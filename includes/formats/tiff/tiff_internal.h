@@ -5,6 +5,7 @@
 #define TIFF_INTERNAL_H
 
 #include "codecs/deflate/deflate.h"
+#include "codecs/zstd/zstd.h"
 #include "../../codecs/ljpeg/ljpeg.h"
 #include "platform/platform.h"
 #include "tiff.h"
@@ -189,6 +190,9 @@ typedef struct
     unsigned char *inflated;
     unsigned long long inflated_capacity;
     DeflateZlibRecipe deflate_recipe;
+    // The try of libzstd's settings that wrote the last zstd chunk, which the record of the next one tries first
+    // (tiff_replay.c)
+    unsigned int zstd_try;
     // Where `recipe_known` is 1, a search on the workers found `deflate_recipe` for the chunk (tiff_deflate_searched).
     // The record then takes it and writes no stream to check it
     unsigned int recipe_known;
@@ -300,8 +304,40 @@ const char *tiff_leaf_name(const char *path);
 int tiff_layout(TiffFile *file, const TiffPage *page, const char *text, unsigned long long pages,
                 unsigned int pages_known, TiffLayout *layout);
 
-// 1 where the bridge writes chunks of `compression` again from their samples: uncompressed, lossless JPEG and Deflate
+// 1 where the bridge writes chunks of `compression` again from their samples: uncompressed, LZW, lossless JPEG,
+// Deflate, PackBits and zstd
 int tiff_compression_bridged(unsigned long long compression);
+
+// The record of the LZW stream at `packed`, `bytes` of it, which decodes to the `count` bytes at `in`. The record goes
+// into `out`, which holds `capacity` bytes (tiff_replay.c). The answer is the record's bytes. It is -1 where the stream
+// does not parse or the record does not fit. It is -1 also where the replay of the record writes another stream
+long long tiff_lzw_record(const unsigned char *packed, unsigned long long bytes, const unsigned char *in,
+                          unsigned long long count, unsigned char *out, unsigned long long capacity);
+
+// The LZW chunk of `bytes` bytes written into `target` again from the `count` bytes at `in` and the record. The
+// answer is `bytes`, or -1 where the record does not write that many
+long long tiff_lzw_replay(const unsigned char *record, unsigned long long record_bytes, const unsigned char *in,
+                          unsigned long long count, unsigned char *target, unsigned long long bytes);
+
+// The record of the PackBits stream at `packed`, as tiff_lzw_record gives one. `row_bytes` is the bytes of a row,
+// which libtiff packs on its own
+long long tiff_packbits_record(const unsigned char *packed, unsigned long long bytes, const unsigned char *in,
+                               unsigned long long count, unsigned long long row_bytes, unsigned char *out,
+                               unsigned long long capacity);
+
+// The PackBits chunk written again from its samples and its record, as tiff_lzw_replay writes an LZW one
+long long tiff_packbits_replay(const unsigned char *record, unsigned long long record_bytes, const unsigned char *in,
+                               unsigned long long count, unsigned char *target, unsigned long long bytes);
+
+// The record of the zstd frame at `packed`, as tiff_lzw_record gives one. The record holds the settings under which
+// libzstd writes the frame. `*tried` names the try that goes first, and it takes the try that matched
+long long tiff_zstd_record(const unsigned char *packed, unsigned long long bytes, const unsigned char *in,
+                           unsigned long long count, unsigned int *tried, unsigned char *out,
+                           unsigned long long capacity);
+
+// The zstd chunk written again from its samples and its record, as tiff_lzw_replay writes an LZW one
+long long tiff_zstd_replay(const unsigned char *record, unsigned long long record_bytes, const unsigned char *in,
+                           unsigned long long count, unsigned char *target, unsigned long long bytes);
 
 // The part of the chunk that the last decode gave, kept where the scratch records (tiff_bridge.c). A Deflate chunk
 // that zlib 1.3.1 did not write sets `record` to 0, and the file then keeps no side bytes

@@ -133,6 +133,8 @@ static Hdf5Walk hdf5_header_region(Hdf5File *file, const unsigned char *bytes, e
         }
         else
         {
+            // Explicit cast reads the body's place in the block as its offset there, below the block's length
+            file->body_at = file->region_at + (unsigned long long)(body - bytes);
             const Hdf5Walk step = visit(file, state, type, flags, body, size);
             if (step != HDF5_WALK_ON)
             {
@@ -188,6 +190,7 @@ Hdf5Walk hdf5_header_walk(Hdf5File *file, unsigned long long address, Hdf5Messag
     }
     Hdf5Continuation chain[HDF5_CONTINUATIONS];
     unsigned int chained = 0u;
+    file->region_at = address + start;
     Hdf5Walk step =
         hdf5_header_region(file, &first[start], (embed_word)chunk, version, ordered, chain, &chained, visit, state);
     platform_cell_released(first, platform_place_g_program_owner);
@@ -200,6 +203,8 @@ Hdf5Walk hdf5_header_walk(Hdf5File *file, unsigned long long address, Hdf5Messag
             (!modern ||
              ((length >= 8u) && (EMBED_CALL(memor.cmp, MemoriaCfg, .src = block, .other = "OCHK", .bytes = 4u) == 0) &&
               hdf5_sealed(block, length)));
+        // a continuation of version 2 opens with its signature, OCHK
+        file->region_at = chain[next].address + (modern ? 4ULL : 0ULL);
         step = !sound
                    ? hdf5_walk_error(file, "an object header continuation whose signature or checksum does not match")
                : modern
@@ -372,13 +377,23 @@ Hdf5Walk hdf5_object_chunking(Hdf5File *file, Hdf5Object *object, Hdf5Cursor *cu
             object->chunk_index = HDF5_INDEX_FIXED;
             object->page_bits = (unsigned int)hdf5_take(cursor, 1u);
         }
+        else if (index == 4u)
+        {
+            // the array's five sizes. They are its largest count's bits, the index block's elements and the least
+            // pointers of a super block. Then come the least elements of a data block and a page's bits. Its header
+            // holds them again
+            object->chunk_index = HDF5_INDEX_EXTENSIBLE;
+            (void)hdf5_span(cursor, 5u);
+        }
+        else if (index == 5u)
+        {
+            // the tree's node size, then its split and merge percents. Its header holds the node size again
+            object->chunk_index = HDF5_INDEX_TREE2;
+            (void)hdf5_span(cursor, 6u);
+        }
         else
         {
-            hdf5_object_unsupported(object,
-                                    (index == 4u)   ? "the extensible array chunk index; index type"
-                                    : (index == 5u) ? "the version 2 B-tree chunk index; index type"
-                                                    : "an unknown chunk index type",
-                                    index);
+            hdf5_object_unsupported(object, "an unknown chunk index type", index);
             return HDF5_WALK_ON;
         }
         object->data_address = hdf5_take(cursor, file->offset_bytes);

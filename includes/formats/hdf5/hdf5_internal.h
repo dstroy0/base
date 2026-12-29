@@ -7,6 +7,7 @@
 #include "embed_types.h"
 #include "endian/endian.h"
 #include "hdf5.h"
+#include "platform/platform.h"
 
 #define HDF5_REASON_CAPACITY 256u
 #define HDF5_PATH_CAPACITY ENGINE_PATH_CAPACITY
@@ -37,7 +38,9 @@ typedef enum
     HDF5_INDEX_TREE = 0,
     HDF5_INDEX_SINGLE = 1,
     HDF5_INDEX_IMPLICIT = 2,
-    HDF5_INDEX_FIXED = 3
+    HDF5_INDEX_FIXED = 3,
+    HDF5_INDEX_EXTENSIBLE = 4,
+    HDF5_INDEX_TREE2 = 5
 } Hdf5ChunkIndex;
 
 typedef struct
@@ -50,6 +53,10 @@ typedef struct
     unsigned int length_bytes;
     unsigned long long root;
     unsigned long long budget;
+    // The address of the object header block that the walk reads, and of the message body that it gives to a visit.
+    // A compact layout keeps its data in its body, and the bridge writes the data there again
+    unsigned long long region_at;
+    unsigned long long body_at;
     char reason[HDF5_REASON_CAPACITY];
 } Hdf5File;
 
@@ -95,6 +102,7 @@ typedef struct
     unsigned long long data_address;
     unsigned long long data_bytes;
     unsigned char *compact;
+    unsigned long long compact_address;
     unsigned int chunk_rank;
     unsigned long long chunk[ENGINE_ARRAY_RANK + 1u];
     unsigned int chunk_flags;
@@ -221,10 +229,30 @@ typedef struct
     unsigned long long page_loaded;
 } Hdf5Fixed;
 
+// A run of the file that a chunk fills: its offset in the file, its bytes, and the place of its part in the parts
+typedef struct
+{
+    unsigned long long offset;
+    unsigned long long bytes;
+    unsigned long long part;
+} Hdf5Hole;
+
+// What a whole read keeps for the bridge (hdf5_bridge.c): the hole that each chunk leaves in the file, and its part.
+// Both grow chunk by chunk across the read, and so they are on the movable tier. `broken` is 1 where a chunk has no
+// bridge, and the read then leaves the side empty
+typedef struct
+{
+    PlatformArray holes;
+    PlatformText parts;
+    unsigned int parts_begun;
+    int broken;
+} Hdf5Bridge;
+
 typedef struct
 {
     Hdf5File *file;
     const Hdf5Object *object;
+    Hdf5Bridge *bridge;
     unsigned long long first;
     unsigned long long end;
     unsigned char *out;
@@ -314,5 +342,42 @@ int hdf5_fixed_open(Hdf5File *file, const Hdf5Object *object, const Hdf5Gather *
 
 int hdf5_fixed_entry(Hdf5File *file, Hdf5Fixed *fixed, unsigned long long linear, unsigned long long *address,
                      unsigned long long *stored, unsigned int *mask);
+
+// The walk of a version 2 B-tree of type `type` at `address`. Each record in the tree's order goes to `visit`. A
+// hashed tree visits the records of `hash` alone, and checks that their hashes rise (hdf5_heap.c)
+Hdf5Walk hdf5_tree2_walk(Hdf5File *file, unsigned long long address, unsigned int type, Hdf5RecordVisit visit,
+                         void *state, int hashed, embed_u32 hash);
+
+// The chunks of the gather's dataset placed from its version 2 B-tree index, records of type 10, or 11 where the
+// dataset has filters. 1, or 0 with the reason set (hdf5_earray.c)
+int hdf5_chunk_tree2(Hdf5Gather *gather);
+
+// The chunks of the gather's dataset placed from its extensible array index. 1, or 0 with the reason set
+// (hdf5_earray.c)
+int hdf5_chunk_extensible(Hdf5Gather *gather);
+
+// the unshuffle of the shuffle filter (filter 2): `length` bytes of `in` into `out`, `width` bytes an element
+long long hdf5_unshuffle(const unsigned char *in, embed_word length, unsigned char *out, unsigned int width);
+
+// 1 where the bridge writes the dataset's chunks again: its filters are shuffles, then one compression at most, then
+// Fletcher-32 at most once. The compression is Deflate, blosc, LZ4 or zstd
+int hdf5_bridge_filters(const Hdf5Object *object);
+
+// The bridge begun empty for a whole read, and its cells given back
+void hdf5_bridge_begun(Hdf5Bridge *bridge);
+
+void hdf5_bridge_ended(Hdf5Bridge *bridge);
+
+// One chunk of a whole read recorded: its hole, and its part from the `stored` bytes at `address` and the chunk that
+// they decode to. `filtered` is 0 where the chunk skips the pipeline. 1, or 0 with the error set where the pool fails.
+// A chunk that the bridge does not write marks the bridge broken and gives 1
+int hdf5_bridge_chunk(Hdf5Gather *gather, const unsigned long long *origin, unsigned long long address,
+                      const unsigned char *stored, unsigned long long stored_bytes, unsigned int mask, int filtered,
+                      const unsigned char *chunk);
+
+// The side of a whole read from the bridge's holes and parts: one leaf, the file less its holes and the parts. 1, or 0
+// with the error set where the pool or a read fails. A broken bridge leaves the side empty
+int hdf5_bridge_side(Hdf5File *file, const Hdf5Object *object, Hdf5Bridge *bridge, EngineSideBytes *side,
+                     EngineError *error);
 
 #endif

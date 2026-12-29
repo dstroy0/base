@@ -481,6 +481,177 @@ static void blosc_bit_shuffle(const unsigned char *in, unsigned char *shuffled, 
                .bytes = (embed_word)(bytes - total_bytes));
 }
 
+// The bytes of a blosclz match after its control byte. They are the bytes that extend its length, then its near
+// distance, then its far distance where it has one. 0 where the stream ends before them
+static unsigned long long blosclz_match_bytes(const unsigned char *in, unsigned long long in_bytes,
+                                              unsigned long long at, unsigned int control, unsigned long long *length,
+                                              unsigned long long *distance)
+{
+    const unsigned long long from = at;
+    *length = (unsigned long long)(control >> BLOSCLZ_MATCH_SHIFT) - 1ULL;
+    const unsigned int near_high = control & BLOSCLZ_FIELD_MASK;
+    if (*length == BLOSCLZ_LENGTH_EXTENDED)
+    {
+        unsigned int extension = BLOSCLZ_EXTENSION_MORE;
+        while (extension == BLOSCLZ_EXTENSION_MORE)
+        {
+            if (at >= in_bytes)
+            {
+                return 0ULL;
+            }
+            extension = in[at];
+            at += 1ULL;
+            *length += extension;
+        }
+    }
+    if (at >= in_bytes)
+    {
+        return 0ULL;
+    }
+    const unsigned int code = in[at];
+    at += 1ULL;
+    *length += BLOSCLZ_LENGTH_MINIMUM;
+    *distance = ((unsigned long long)near_high << 8u) + code + 1ULL;
+    if ((code == BLOSCLZ_EXTENSION_MORE) && (near_high == BLOSCLZ_FIELD_MASK))
+    {
+        if ((in_bytes - at) < 2ULL)
+        {
+            return 0ULL;
+        }
+        *distance = EMBED_CALL(magna_extremitas.rd, EndianCfg, .src = in + at, .width = MMGR_ENDIAN_16) +
+                    BLOSCLZ_FAR_BASE + 1ULL;
+        at += 2ULL;
+    }
+    return at - from;
+}
+
+// The parse of a blosclz stream, which blosclz_replay writes again from the bytes it decodes to. The record is the
+// stream with the bytes of its literals taken out. Those bytes are the data's own bytes at the place of the output.
+// The record into `record`, or its count of bytes alone where `record` is EMBED_NULL. The stream must decode to
+// `out_bytes` bytes. Returns the record's bytes, or ENGINE_BYTES_ERROR
+static long long blosclz_parse(const unsigned char *in, unsigned long long in_bytes, unsigned long long out_bytes,
+                               unsigned char *record, unsigned long long capacity)
+{
+    if ((in_bytes == 0ULL) || ((record != EMBED_NULL) && (capacity < 1ULL)))
+    {
+        return (in_bytes == out_bytes) ? 0LL : ENGINE_BYTES_ERROR;
+    }
+    unsigned long long kept = 1ULL;
+    if (record != EMBED_NULL)
+    {
+        record[0u] = in[0u];
+    }
+    unsigned long long at = 1ULL;
+    unsigned long long written = 0ULL;
+    unsigned int control = in[0u] & BLOSCLZ_FIELD_MASK;
+    for (;;)
+    {
+        unsigned long long taken = 0ULL;
+        if (control <= BLOSCLZ_FIELD_MASK)
+        {
+            const unsigned long long literal = (unsigned long long)control + 1ULL;
+            if ((literal > (out_bytes - written)) || (literal > (in_bytes - at)))
+            {
+                return ENGINE_BYTES_ERROR;
+            }
+            written += literal;
+            at += literal;
+            if (at == in_bytes)
+            {
+                return (written == out_bytes) ? (long long)kept : ENGINE_BYTES_ERROR;
+            }
+        }
+        else
+        {
+            unsigned long long length = 0ULL;
+            unsigned long long distance = 0ULL;
+            taken = blosclz_match_bytes(in, in_bytes, at, control, &length, &distance);
+            if ((taken == 0ULL) || (length > (out_bytes - written)) || (distance > written) ||
+                ((at + taken) >= in_bytes))
+            {
+                return ENGINE_BYTES_ERROR;
+            }
+            written += length;
+        }
+        // the match's bytes and the next control byte go into the record
+        if ((record != EMBED_NULL) && ((taken + 1ULL) > (capacity - kept)))
+        {
+            return ENGINE_BYTES_ERROR;
+        }
+        if (record != EMBED_NULL)
+        {
+            EMBED_CALL(memor.cpy, MemoriaCfg, .dst = record + kept, .src = in + at,
+                       .bytes = (embed_word)(taken + 1ULL));
+        }
+        kept += taken + 1ULL;
+        at += taken;
+        control = in[at];
+        at += 1ULL;
+    }
+}
+
+// A blosclz stream written again into `out` from its record and the `data_bytes` bytes it decodes to. `*record_used`
+// takes the record's bytes that the stream read. Returns the stream's bytes, or ENGINE_BYTES_ERROR
+static long long blosclz_replay(const unsigned char *data, unsigned long long data_bytes, const unsigned char *record,
+                                unsigned long long record_bytes, unsigned long long *record_used, unsigned char *out,
+                                unsigned long long capacity)
+{
+    *record_used = 0ULL;
+    if (data_bytes == 0ULL)
+    {
+        return 0LL;
+    }
+    if ((record_bytes < 1ULL) || (capacity < 1ULL))
+    {
+        return ENGINE_BYTES_ERROR;
+    }
+    out[0u] = record[0u];
+    unsigned long long kept = 1ULL;
+    unsigned long long at = 1ULL;
+    unsigned long long written = 0ULL;
+    unsigned int control = record[0u] & BLOSCLZ_FIELD_MASK;
+    for (;;)
+    {
+        unsigned long long taken = 0ULL;
+        if (control <= BLOSCLZ_FIELD_MASK)
+        {
+            const unsigned long long literal = (unsigned long long)control + 1ULL;
+            if ((literal > (data_bytes - written)) || (literal > (capacity - at)))
+            {
+                return ENGINE_BYTES_ERROR;
+            }
+            EMBED_CALL(memor.cpy, MemoriaCfg, .dst = out + at, .src = data + written, .bytes = (embed_word)literal);
+            written += literal;
+            at += literal;
+            // the stream ends on the literal that reaches the end of the data, as the parse checks
+            if (written == data_bytes)
+            {
+                *record_used = kept;
+                return (long long)at;
+            }
+        }
+        else
+        {
+            unsigned long long length = 0ULL;
+            unsigned long long distance = 0ULL;
+            taken = blosclz_match_bytes(record, record_bytes, kept, control, &length, &distance);
+            if ((taken == 0ULL) || (length > (data_bytes - written)) || (distance > written))
+            {
+                return ENGINE_BYTES_ERROR;
+            }
+            written += length;
+        }
+        if (((taken + 1ULL) > (record_bytes - kept)) || ((taken + 1ULL) > (capacity - at)))
+        {
+            return ENGINE_BYTES_ERROR;
+        }
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = out + at, .src = record + kept, .bytes = (embed_word)(taken + 1ULL));
+        control = record[kept + taken];
+        kept += taken + 1ULL;
+        at += taken + 1ULL;
+    }
+}
+
 // The record's bytes `count` from `from` put at `*at`, or counted alone where the record is EMBED_NULL. 1, or 0 for no
 // room
 static int blosc_recorded(const BloscParseRequest *request, unsigned long long *at, const unsigned char *from,
@@ -508,7 +679,8 @@ long long blosc_parse(const BloscParseRequest *request)
     }
     const int copied = ((head.flags & BLOSC_FLAG_COPIED) != 0u) || (head.total_bytes == 0ULL);
     // a stream of another codec has a parse of its own, which the record does not hold yet
-    if (!copied && (blosc_engine_codecs[head.codec] != ENGINE_CODEC_LZ4))
+    const EngineCodec codec = blosc_engine_codecs[(head.codec < BLOSC_CODEC_COUNT) ? head.codec : 0u];
+    if (!copied && (codec != ENGINE_CODEC_LZ4) && (codec != ENGINE_CODEC_BLOSCLZ))
     {
         return ENGINE_BYTES_ERROR;
     }
@@ -516,7 +688,7 @@ long long blosc_parse(const BloscParseRequest *request)
     int ok = blosc_recorded(request, &at, chunk, BLOSC_HEADER_BYTES) &&
              blosc_recorded(request, &at, chunk + BLOSC_HEADER_BYTES, head.streams_from - BLOSC_HEADER_BYTES);
     // a stream decoded and coded again by the fast compressor, to hold against the chunk's own
-    const int tried = !copied && (request->acceleration != 0u);
+    const int tried = !copied && (codec == ENGINE_CODEC_LZ4) && (request->acceleration != 0u);
     // the plain block and its code again end with this call: cells of the temporary tier
     unsigned char *const plain =
         tried ? (unsigned char *)platform_cell_taken((embed_word)head.block_bytes + 1u, platform_place_g_program_owner,
@@ -563,11 +735,14 @@ long long blosc_parse(const BloscParseRequest *request)
                 (void)EMBED_CALL(parva_extremitas.wr, EndianCfg, .dst = word, .val = same ? request->acceleration : 0u,
                                  .width = MMGR_ENDIAN_32);
                 ok = blosc_recorded(request, &at, word, BLOSC_START_BYTES);
-                const Lz4ParseRequest parse = {chunk + place, packed, stream_bytes,
-                                               (request->record != EMBED_NULL) ? (request->record + at) : EMBED_NULL,
-                                               (request->record != EMBED_NULL) ? (request->record_capacity - at)
-                                                                               : 0ULL};
-                const long long recorded = (ok && !same) ? lz4_block_parse(&parse) : 0LL;
+                unsigned char *const into = (request->record != EMBED_NULL) ? (request->record + at) : EMBED_NULL;
+                const unsigned long long room =
+                    (request->record != EMBED_NULL) ? (request->record_capacity - at) : 0ULL;
+                const Lz4ParseRequest parse = {chunk + place, packed, stream_bytes, into, room};
+                const long long recorded = (!ok || same) ? 0LL
+                                           : (codec == ENGINE_CODEC_LZ4)
+                                               ? lz4_block_parse(&parse)
+                                               : blosclz_parse(chunk + place, packed, stream_bytes, into, room);
                 ok = ok && (recorded >= 0LL);
                 at += ok ? (unsigned long long)recorded : 0ULL;
             }
@@ -611,7 +786,8 @@ long long blosc_replay(const BloscReplayRequest *request)
         return (request->record_bytes == BLOSC_HEADER_BYTES) ? (long long)stated : ENGINE_BYTES_ERROR;
     }
     unsigned long long at = head.streams_from;
-    ok = (blosc_engine_codecs[head.codec] == ENGINE_CODEC_LZ4) && (request->record_bytes >= at);
+    const EngineCodec codec = blosc_engine_codecs[head.codec];
+    ok = ((codec == ENGINE_CODEC_LZ4) || (codec == ENGINE_CODEC_BLOSCLZ)) && (request->record_bytes >= at);
     if (ok)
     {
         EMBED_CALL(memor.cpy, MemoriaCfg, .dst = out + BLOSC_HEADER_BYTES, .src = record + BLOSC_HEADER_BYTES,
@@ -674,8 +850,14 @@ long long blosc_replay(const BloscReplayRequest *request)
                 const Lz4ReplayRequest replay = {data,  stream_bytes, record + at, request->record_bytes - at,
                                                  &used, out + place,  packed};
                 const Lz4FastRequest fast = {data, stream_bytes, acceleration, out + place, packed};
-                ok = ok &&
-                     (((acceleration != 0u) ? lz4_block_fast(&fast) : lz4_block_replay(&replay)) == (long long)packed);
+                const long long written =
+                    (codec == ENGINE_CODEC_BLOSCLZ)
+                        ? ((acceleration == 0u) ? blosclz_replay(data, stream_bytes, record + at,
+                                                                 request->record_bytes - at, &used, out + place, packed)
+                                                : ENGINE_BYTES_ERROR)
+                    : (acceleration != 0u) ? lz4_block_fast(&fast)
+                                           : lz4_block_replay(&replay);
+                ok = ok && (written == (long long)packed);
                 at += (acceleration == 0u) ? used : 0ULL;
             }
             place += packed;

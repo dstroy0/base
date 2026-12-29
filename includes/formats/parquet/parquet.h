@@ -55,6 +55,75 @@ extern "C"
     // EMBED_NULL, into *names. The count, or 0 where the file is not parquet or its footer does not read
     unsigned int parquet_members(const EngineIngestTools *tools, const char *path, char ***names);
 
+    // the path of every leaf of the schema of the file at `path`, in the schema's order, each a shard's member. Each
+    // name and the list take a cell of the persistent tier, and EMBED_NULL ends the list in *names. The answer is the
+    // count, or 0 where the footer does not read
+    unsigned int parquet_leaves(const EngineIngestTools *tools, const char *path, char ***names);
+
+    // A shard of a parquet file holds a crystal for each leaf of its schema, in the schema's order. A leaf's member is
+    // its path alone, as `ms2_mzs.list.element`. Its lanes are the values of every row group in the file's order. An
+    // INT32 or a FLOAT value is one element of four bytes, and an INT64 or a DOUBLE one of eight. The values of any
+    // other type are bytes, two to a lane, as a member of one row group holds them.
+    //
+    // The construction set holds the file less its values (parquet_shard.c). Its first leaf names the file. The writer
+    // codes each page again from the values of its leaf, and the file comes back byte for byte
+    typedef struct
+    {
+        const char *path;
+        const EngineIngestTools *tools;
+        EngineSideBytes *side;
+        EngineError *error;
+    } ParquetShardRequest;
+
+    // The construction set of the file at `path` into `side`: a leaf for each leaf of the schema. 0, or -1 with the
+    // error set. A file with a page that the writer cannot code again has no construction set
+    long parquet_shard_side(const ParquetShardRequest *request);
+
+    // The bytes a writer gives, `count` of them that lie at `at` in the file. The answer is 1 to go on, or 0 to stop
+    // with the error the callee set. The leaves come in the schema's order, and so each piece names its place
+    typedef int (*ParquetShardSink)(void *context, unsigned long long at, const unsigned char *bytes,
+                                    unsigned long long count);
+
+    // a column chunk's place and bytes in the file, and its CRC-32 once a writer gave it
+    typedef struct
+    {
+        unsigned long long at;
+        unsigned long long bytes;
+        unsigned long long crc;
+    } ParquetShardPiece;
+
+    // A writer of a parquet file from its construction set and the lanes of each leaf in turn. It writes each column
+    // chunk of a leaf whole and checks its CRC-32 and bytes. The bytes outside the chunks come at the end, and the
+    // file's CRC-32 then folds the pieces in the file's order. `pieces` holds each chunk's piece in the file's order.
+    // It is a cell of the writer's own, which parquet_shard_released gives back
+    typedef struct
+    {
+        const EngineSideBytes *side;
+        ParquetShardSink sink;
+        void *context;
+        unsigned long long leaf;
+        unsigned long long chunks;
+        ParquetShardPiece *pieces;
+        const unsigned char *literal;
+        unsigned long long literal_bytes;
+    } ParquetShardWriter;
+
+    // The writer begun over `side` with `sink` and its `context`, or EMBED_NULL where the writer only checks. 0, or -1
+    // with the error set
+    long parquet_shard_begun(ParquetShardWriter *writer, const EngineSideBytes *side, ParquetShardSink sink,
+                             void *context, EngineError *error);
+
+    // The next leaf from its lanes' bytes, `count` of them, as the leaf's member gives them. 0, or -1 with the error
+    // set
+    long parquet_shard_leaf(ParquetShardWriter *writer, const unsigned char *lanes, unsigned long long count,
+                            EngineError *error);
+
+    // The bytes outside the chunks written, and the file's CRC-32 checked. The file's bytes, or -1 with the error set
+    long long parquet_shard_ended(ParquetShardWriter *writer, EngineError *error);
+
+    // The writer's cell back to the pool, ended or not
+    void parquet_shard_released(ParquetShardWriter *writer);
+
 #ifdef __cplusplus
 }
 #endif

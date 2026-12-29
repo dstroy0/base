@@ -133,6 +133,45 @@ typedef struct
     unsigned long long rows;
 } ParquetColumn;
 
+// page types
+#define PARQUET_DATA_PAGE 0u
+#define PARQUET_DICTIONARY_PAGE 2u
+#define PARQUET_DATA_PAGE_V2 3u
+
+// encodings
+#define PARQUET_PLAIN 0u
+#define PARQUET_PLAIN_DICTIONARY 2u
+#define PARQUET_RLE 3u
+#define PARQUET_RLE_DICTIONARY 8u
+
+// the widest level or dictionary index the hybrid decoder carries, in bits
+#define PARQUET_HYBRID_BITS_MAX 32u
+
+// every field a page header carries that this reader reads
+typedef struct
+{
+    unsigned int page_type;
+    unsigned long long uncompressed_bytes;
+    unsigned long long compressed_bytes;
+    unsigned long long level_count;
+    unsigned int encoding;
+    unsigned int definition_encoding;
+    unsigned int repetition_encoding;
+    unsigned long long definition_bytes;
+    unsigned long long repetition_bytes;
+    unsigned int values_compressed;
+} ParquetPageHeader;
+
+// one run of RLE and bit-packed hybrid levels or dictionary indices, and where it decodes to
+typedef struct
+{
+    const unsigned char *bytes;
+    unsigned long long byte_count;
+    unsigned int bit_width;
+    unsigned long long value_count;
+    unsigned int *out;
+} ParquetHybridRead;
+
 // a cursor over bytes stored in memory. Any overrun sets broken, and every later read returns zero
 typedef struct
 {
@@ -164,5 +203,21 @@ int parquet_column_read(const EngineIngestTools *tools, const char *path, const 
                         unsigned int row_group, unsigned int leaf, ParquetColumn *column, EngineError *error);
 
 void parquet_column_release(ParquetColumn *column);
+
+// the stored width of one fixed-width value of `leaf`, or 0 for a BYTE_ARRAY and a type the reader does not carry
+unsigned int parquet_value_width(const ParquetLeaf *leaf);
+
+// the bit width of a level whose ceiling is `max`: the fewest bits that hold 0 to max
+unsigned int parquet_level_width(unsigned int max);
+
+// one hybrid run of RLE runs and bit-packed groups into read->out, up to read->value_count. 1, or 0 where it does not
+// decode
+int parquet_hybrid_decode(const ParquetHybridRead *read);
+
+// one page header at the cursor, for all three page types. 1, or 0 where it does not read
+int parquet_page_header_read(ParquetCursor *cursor, ParquetPageHeader *header);
+
+// one page body through the codec `codec`, which must fill request->out_capacity exactly. 1, or 0 where it does not
+int parquet_body_inflate(const EngineIngestTools *tools, const EngineBytesRequest *request, ParquetCodec codec);
 
 #endif

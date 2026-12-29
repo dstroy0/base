@@ -1,6 +1,7 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// zstd_libzstd_entropy.c: the literals and the sequences of a block coded as libzstd 1.5.6 codes them, byte for byte
+// zstd_libzstd_entropy.c: the literals and the sequences of a block coded as libzstd 1.5.2 to 1.5.7 code them, byte for
+// byte
 //
 // RFC 8878 fixes how a decoder reads a Huffman table and a table of a code's states, and leaves the writer free to
 // choose them. A block comes back byte for byte only where the writer makes the same choices as the one that wrote it.
@@ -1172,7 +1173,7 @@ static unsigned long long zstd_libzstd_gain(unsigned long long size)
 // the section leaves
 int zstd_libzstd_literals_put(ZstdWriter *writer, const unsigned char *literals, unsigned long long count,
                               const ZstdLibzstdEntropy *previous, ZstdLibzstdEntropy *next, unsigned int strategy,
-                              unsigned int suspect)
+                              unsigned int suspect, unsigned int raw)
 {
     const unsigned long long head = 3ULL + ((count >= 1024ULL) ? 1ULL : 0ULL) + ((count >= 16384ULL) ? 1ULL : 0ULL);
     unsigned int single = (count < 256ULL) ? 1u : 0u;
@@ -1181,7 +1182,7 @@ int zstd_libzstd_literals_put(ZstdWriter *writer, const unsigned char *literals,
     // ZSTD_minLiteralsToCompress: fewer literals than this are not worth a table
     const unsigned int shift = ((9u - strategy) < 3u) ? (9u - strategy) : 3u;
     const unsigned long long least = (previous->huffman_repeat == ZSTD_LIBZSTD_REPEAT_VALID) ? 6ULL : (8ULL << shift);
-    if (count < least)
+    if ((raw != 0u) || (count < least))
     {
         zstd_libzstd_literals_raw(writer, literals, count);
         return writer->overflow == 0;

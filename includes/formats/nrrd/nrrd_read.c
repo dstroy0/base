@@ -6,6 +6,7 @@
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "memoria_operor/memoria_operor.h"
 #include "nrrd_internal.h"
+#include "../splice/splice.h"
 
 static const char *const nrrd_ignored[] = {
     "content",     "number",      "block size",   "blocksize",        "min",         "max",       "old min",
@@ -412,8 +413,11 @@ static unsigned int nrrd_same_extent(const EngineArrayExtent *found, const Engin
     return same ? 1u : 0u;
 }
 
+// The samples of a gzip member into `out`. Where `kept` is not EMBED_NULL, it takes the member's inflated bytes, which
+// the caller gives back. Else the call gives them back
 static unsigned int nrrd_inflate(const EngineIngestTools *tools, const char *data_path, const NrrdLayout *layout,
-                                 unsigned long long offset, unsigned long long wanted, unsigned char *out)
+                                 unsigned long long offset, unsigned long long wanted, unsigned char *out,
+                                 unsigned char **kept)
 {
     const EngineBytesDecode decode = tools->decode[ENGINE_CODEC_GZIP];
     const unsigned long long compressed = layout->file_bytes - layout->data_offset;
@@ -422,7 +426,8 @@ static unsigned int nrrd_inflate(const EngineIngestTools *tools, const char *dat
     {
         return 0u;
     }
-    // the packed and the unpacked bytes end with this call: cells of the temporary tier
+    // The packed bytes end with this call, and the unpacked bytes end with it or with its caller's: cells of the
+    // temporary tier
     unsigned char *const packed =
         platform_cell_taken((embed_word)compressed, platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
     unsigned char *const unpacked =
@@ -441,8 +446,43 @@ static unsigned int nrrd_inflate(const EngineIngestTools *tools, const char *dat
         EMBED_CALL(memor.cpy, MemoriaCfg, .dst = out, .src = unpacked + layout->byte_skip + offset,
                    .bytes = (embed_word)wanted);
     }
+    if (ok && (kept != EMBED_NULL))
+    {
+        *kept = unpacked;
+        return 1u;
+    }
     platform_cell_released(unpacked, platform_place_g_program_owner);
     return ok ? 1u : 0u;
+}
+
+// The side of a whole read of a file that holds its own data: its raw samples, or the stream of its gzip member. A
+// detached data file makes the parent two files, and the bridge writes one. Such a file leaves the side empty
+static unsigned int nrrd_side(const EngineArrayRead *request, const NrrdLayout *layout, const unsigned char *inflated)
+{
+    if ((layout->data_path != EMBED_NULL) || ((layout->gzip != 0u) && (inflated == EMBED_NULL)))
+    {
+        return 1u;
+    }
+    unsigned long long run_at = layout->data_offset;
+    unsigned long long run_bytes = layout->data_bytes;
+    if ((layout->gzip != 0u) && !splice_gzip_run(request->tools, request->path, layout->data_offset,
+                                                 layout->file_bytes - layout->data_offset, &run_at, &run_bytes))
+    {
+        return 1u;
+    }
+    const int gzip = (layout->gzip != 0u);
+    const SpliceSource splice = {request->tools,
+                                 request->path,
+                                 layout->file_bytes,
+                                 run_at,
+                                 run_bytes,
+                                 gzip ? inflated : EMBED_NULL,
+                                 gzip ? (layout->byte_skip + layout->data_bytes) : 0ULL,
+                                 gzip ? layout->byte_skip : 0ULL,
+                                 layout->big_endian,
+                                 0u,
+                                 &layout->extent};
+    return splice_side_taken(&splice, request->side, request->error) ? 1u : 0u;
 }
 
 long nrrd_describe(const EngineDescribeRequest *request)
@@ -475,11 +515,20 @@ long long nrrd_read(const EngineArrayRead *request)
         return -1LL;
     }
     const char *const data_path = (layout.data_path != EMBED_NULL) ? layout.data_path : request->path;
-    const unsigned int copied =
-        (wanted == 0ULL) ? 1u
-        : (layout.gzip != 0u)
-            ? nrrd_inflate(request->tools, data_path, &layout, offset, wanted, request->out)
-            : nrrd_fetch(request->tools, data_path, layout.data_offset + offset, wanted, request->out);
+    const int whole = (request->first == 0ULL) && (request->end == layout.extent.sizes[0u]) && (wanted != 0ULL);
+    const int sided = (request->side != EMBED_NULL) && whole;
+    if (request->side != EMBED_NULL)
+    {
+        EMBED_CALL(memor.set, MemoriaCfg, .dst = request->side, .bytes = EMBED_SIZEOF(*request->side), .val = 0);
+    }
+    unsigned char *inflated = EMBED_NULL;
+    unsigned int copied = (wanted == 0ULL)      ? 1u
+                          : (layout.gzip != 0u) ? nrrd_inflate(request->tools, data_path, &layout, offset, wanted,
+                                                               request->out, sided ? &inflated : EMBED_NULL)
+                                                : nrrd_fetch(request->tools, data_path, layout.data_offset + offset,
+                                                             wanted, request->out);
+    copied = copied && (!sided || nrrd_side(request, &layout, inflated));
+    platform_cell_released(inflated, platform_place_g_program_owner);
     platform_cell_released(layout.data_path, platform_place_g_program_owner);
     if (!copied)
     {

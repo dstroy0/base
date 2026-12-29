@@ -31,6 +31,8 @@ static Hdf5Walk hdf5_object_layout(Hdf5File *file, Hdf5Object *object, Hdf5Curso
             return hdf5_walk_error(file, "a malformed compact layout message");
         }
         object->data_bytes = size;
+        // Explicit cast reads the data's place in the body as its offset there, below the body's length
+        object->compact_address = file->body_at + (unsigned long long)(data - cursor->bytes);
         // the describe or the read gives the object back before its call returns: a cell of the temporary tier
         object->compact = (size > 0ULL) ? (unsigned char *)platform_cell_taken(
                                               (embed_word)size, platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY)

@@ -383,9 +383,16 @@ static void tiff_stored_order(const TiffFile *file, const TiffPage *page, unsign
     }
 }
 
+// 1 where a chunk of `compression` comes back from its samples and a record of tiff_replay.c: LZW, PackBits and zstd
+static int tiff_compression_replayed(unsigned long long compression)
+{
+    return (compression == 5ULL) || (compression == 32773ULL) || (compression == 50000ULL);
+}
+
 int tiff_compression_bridged(unsigned long long compression)
 {
-    return (compression == 1ULL) || (compression == 7ULL) || (compression == 8ULL) || (compression == 32946ULL);
+    return (compression == 1ULL) || (compression == 7ULL) || (compression == 8ULL) || (compression == 32946ULL) ||
+           tiff_compression_replayed(compression);
 }
 
 // The bytes of zlib's settings in a Deflate chunk's part
@@ -518,6 +525,42 @@ int tiff_deflate_searched(const TiffPage *page, const unsigned char *inflated, u
     return (written >= 0LL) && ((unsigned long long)written == bytes);
 }
 
+// The record of an LZW, PackBits or zstd chunk in the scratch's recipe, and its bytes in `*recipe_bytes`. A worker may
+// have decoded the chunk, and so the stream comes from the file again. The samples go to the stream's order first, as
+// the encoder took them. 1 where the record writes the chunk again, or 0 where it does not or the file failed
+static int tiff_replay_found(TiffFile *file, const TiffPage *page, TiffScratch *scratch, unsigned long long offset,
+                             unsigned long long bytes, unsigned long long rows, unsigned long long data_bytes,
+                             unsigned long long *recipe_bytes)
+{
+    const unsigned long long capacity = (2ULL * bytes) + TIFF_RECIPE_MARGIN;
+    if (!tiff_reserve(file, &scratch->packed, &scratch->packed_capacity, bytes) ||
+        !tiff_fetch(file, offset, bytes, scratch->packed) ||
+        !tiff_reserve(file, &scratch->inflated, &scratch->inflated_capacity, data_bytes) ||
+        !tiff_reserve(file, &scratch->recipe, &scratch->recipe_capacity, capacity))
+    {
+        return 0;
+    }
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = scratch->inflated, .src = scratch->chunk, .bytes = (embed_word)data_bytes);
+    tiff_stored_order(file, page, scratch->inflated, rows);
+    long long recipe = -1LL;
+    if (page->compression == 5ULL)
+    {
+        recipe = tiff_lzw_record(scratch->packed, bytes, scratch->inflated, data_bytes, scratch->recipe, capacity);
+    }
+    else if (page->compression == 32773ULL)
+    {
+        recipe = tiff_packbits_record(scratch->packed, bytes, scratch->inflated, data_bytes,
+                                      page->chunk_width * page->element_bytes, scratch->recipe, capacity);
+    }
+    else
+    {
+        recipe = tiff_zstd_record(scratch->packed, bytes, scratch->inflated, data_bytes, &scratch->zstd_try,
+                                  scratch->recipe, capacity);
+    }
+    *recipe_bytes = (recipe >= 0LL) ? (unsigned long long)recipe : 0ULL;
+    return recipe >= 0LL;
+}
+
 int tiff_chunk_record(TiffFile *file, const TiffPage *page, TiffScratch *scratch, unsigned long long offset,
                       unsigned long long bytes, unsigned long long rows, unsigned long long columns)
 {
@@ -525,9 +568,13 @@ int tiff_chunk_record(TiffFile *file, const TiffPage *page, TiffScratch *scratch
     const unsigned long long samples = scratch->chunk_bytes / element_bytes;
     const unsigned long long data_bytes = samples * element_bytes;
     const unsigned int deflated = (page->compression == 8ULL) || (page->compression == 32946ULL);
-    // a page of another compression, or a Deflate chunk no zlib setting writes, has no record and leaves the file
-    // without side bytes
-    const int found = !deflated || tiff_deflate_found(file, page, scratch, bytes, rows, data_bytes);
+    const unsigned int replayed = tiff_compression_replayed(page->compression);
+    unsigned long long recipe_bytes = 0ULL;
+    // a page of another compression, or a chunk that no setting or record writes again, has no record and leaves the
+    // file without side bytes
+    const int found =
+        (!deflated || tiff_deflate_found(file, page, scratch, bytes, rows, data_bytes)) &&
+        (!replayed || tiff_replay_found(file, page, scratch, offset, bytes, rows, data_bytes, &recipe_bytes));
     if (!tiff_compression_bridged(page->compression) || !found)
     {
         scratch->record = 0u;
@@ -563,6 +610,11 @@ int tiff_chunk_record(TiffFile *file, const TiffPage *page, TiffScratch *scratch
             (unsigned char)scratch->deflate_recipe.window_bits, (unsigned char)scratch->deflate_recipe.strategy};
         tiff_part_number(file, scratch, TIFF_DEFLATE_SETTINGS);
         return tiff_part_put(file, scratch, settings, TIFF_DEFLATE_SETTINGS);
+    }
+    if (replayed)
+    {
+        tiff_part_number(file, scratch, recipe_bytes);
+        return tiff_part_put(file, scratch, scratch->recipe, recipe_bytes);
     }
     const unsigned long long capacity = (2ULL * bytes) + TIFF_RECIPE_MARGIN;
     if (!tiff_reserve(file, &scratch->recipe, &scratch->recipe_capacity, capacity))
@@ -652,6 +704,25 @@ int tiff_chunk_encode(TiffFile *file, const TiffPage *page, TiffScratch *scratch
     if ((page->compression == 8ULL) || (page->compression == 32946ULL))
     {
         return tiff_deflate_encode(file, page, scratch, other, extra, target, bytes, rows, data_bytes);
+    }
+    if (tiff_compression_replayed(page->compression))
+    {
+        tiff_stored_order(file, page, scratch->chunk, rows);
+        long long written = -1LL;
+        if (page->compression == 5ULL)
+        {
+            written = tiff_lzw_replay(other, extra, scratch->chunk, data_bytes, target, bytes);
+        }
+        else if (page->compression == 32773ULL)
+        {
+            written = tiff_packbits_replay(other, extra, scratch->chunk, data_bytes, target, bytes);
+        }
+        else
+        {
+            written = tiff_zstd_replay(other, extra, scratch->chunk, data_bytes, target, bytes);
+        }
+        return (written == (long long)bytes) ? (file->reason == EMBED_NULL)
+                                             : tiff_fail(file, "a chunk's record writes again to other than its bytes");
     }
     const char *reason = EMBED_NULL;
     const EngineBytesRequest request = {other, extra, target, bytes};

@@ -25,6 +25,7 @@ typedef struct
     ParquetFooter *footer;
     unsigned int leaf;
     int leafed;
+    int whole;
     ParquetColumn column;
     int valid;
 } ParquetResident;
@@ -70,6 +71,55 @@ static int parquet_member_find(const ParquetFooter *footer, const char *member, 
         }
     }
     return 0;
+}
+
+// The leaf whose path is the whole of `member`, a shard's member of every row group. 1, or 0 where no leaf has it
+static int parquet_leaf_find(const ParquetFooter *footer, const char *member, unsigned int *leaf)
+{
+    for (unsigned int place = 0u; place < footer->leaf_count; place += 1u)
+    {
+        if (EMBED_CALL(cellul.eq, CatenaFinitaCfg, .src = footer->leaf[place].path, .cap = PLATFORM_TEXT_TO_TERMINATOR,
+                       .other = member, .ci = EMBED_FALSE))
+        {
+            *leaf = place;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// The values of `leaf` in every row group, one after the other, into the resident column. The first pass counts their
+// bytes, and the second fills one cell taken at that count. Each row group's column goes back after its turn
+static int parquet_whole_leaf_read(const EngineIngestTools *tools, const char *path, unsigned int leaf,
+                                   EngineError *error)
+{
+    ParquetResident *const resident = &s_parquet_resident;
+    ParquetBytes *const values = &resident->column.values;
+    unsigned long long total = 0ULL;
+    int ok = 1;
+    for (unsigned int pass = 0u; ok && (pass < 2u); pass += 1u)
+    {
+        if (pass == 1u)
+        {
+            // the leaf's values go back through parquet_resident_release: the persistent tier
+            values->room = total;
+            values->bytes = (unsigned char *)platform_cell_taken((embed_word)total + 1u, platform_place_g_program_owner,
+                                                                 PLATFORM_TIER_PERSISTENT);
+            values->count = 0ULL;
+            ok = PARQUET_CHECK(values->bytes != EMBED_NULL, values, error, ENGINE_ERROR_RESOURCE);
+        }
+        for (unsigned int group = 0u; ok && (group < resident->footer->row_group_count); group += 1u)
+        {
+            ParquetColumn column;
+            ok = parquet_column_read(tools, path, resident->footer, group, leaf, &column, error);
+            total += ok ? column.values.count : 0ULL;
+            ok = ok &&
+                 ((pass == 0u) || PARQUET_CHECK(parquet_bytes_append(values, column.values.bytes, column.values.count),
+                                                values, error, ENGINE_ERROR_LOGIC));
+            parquet_column_release(&column);
+        }
+    }
+    return ok && PARQUET_CHECK(values->count == values->room, values, error, ENGINE_ERROR_LOGIC);
 }
 
 // a copy of `text`. The resident member and the list of members keep it past the call, and no call holds that life:
@@ -137,6 +187,12 @@ static int parquet_open(const EngineIngestTools *tools, const char *path, const 
             ok = PARQUET_CHECK(tools->read(&range) == (long long)values->count, path, error, ENGINE_ERROR_REQUEST);
         }
     }
+    else if (parquet_leaf_find(resident->footer, member, &resident->leaf))
+    {
+        // a leaf's path alone names its values in every row group, a shard's member
+        resident->whole = 1;
+        ok = parquet_whole_leaf_read(tools, path, resident->leaf, error);
+    }
     else
     {
         unsigned int row_group = 0u;
@@ -154,11 +210,28 @@ static int parquet_open(const EngineIngestTools *tools, const char *path, const 
     return 1;
 }
 
-// the lanes the cached member's bytes take, two bytes to a lane and one lane where it has none
+// The element of the cached member. A shard's member of an INT32, INT64, FLOAT or DOUBLE leaf takes the value's own
+// width and type. Every other member is its bytes, two to an unsigned element
+static void parquet_element(unsigned int *bytes, EngineElementType *type)
+{
+    const ParquetResident *const resident = &s_parquet_resident;
+    const ParquetPhysical physical =
+        (resident->whole != 0) ? resident->footer->leaf[resident->leaf].physical : PARQUET_BYTE_ARRAY;
+    const int floating = (physical == PARQUET_FLOAT) || (physical == PARQUET_DOUBLE);
+    const int typed = floating || (physical == PARQUET_INT32) || (physical == PARQUET_INT64);
+    *bytes = typed ? (((physical == PARQUET_INT32) || (physical == PARQUET_FLOAT)) ? 4u : 8u) : 2u;
+    *type = floating ? ENGINE_ELEMENT_FLOAT : (typed ? ENGINE_ELEMENT_SIGNED : ENGINE_ELEMENT_UNSIGNED);
+}
+
+// The elements the cached member's bytes take, and one element where it has none. A last part of an element takes a
+// pad of 0
 static unsigned long long parquet_lanes(void)
 {
+    unsigned int width = 0u;
+    EngineElementType type = ENGINE_ELEMENT_UNSIGNED;
+    parquet_element(&width, &type);
     const unsigned long long bytes = s_parquet_resident.column.values.count;
-    return (bytes == 0ULL) ? 1ULL : ((bytes / 2ULL) + (bytes % 2ULL));
+    return (bytes == 0ULL) ? 1ULL : ((bytes / width) + (((bytes % width) != 0ULL) ? 1ULL : 0ULL));
 }
 
 static void parquet_extent(EngineArrayExtent *extent)
@@ -167,8 +240,7 @@ static void parquet_extent(EngineArrayExtent *extent)
     extent->rank = 1u;
     extent->sizes[0] = parquet_lanes();
     extent->axes[0] = 'x';
-    extent->element_bytes = 2u;
-    extent->element_type = ENGINE_ELEMENT_UNSIGNED;
+    parquet_element(&extent->element_bytes, &extent->element_type);
 }
 
 long parquet_describe(const EngineDescribeRequest *request)
@@ -294,7 +366,7 @@ long long parquet_read(const EngineArrayRead *request)
     }
     EngineArrayExtent found;
     parquet_extent(&found);
-    const unsigned long long total = 2ULL * found.sizes[0];
+    const unsigned long long total = (unsigned long long)found.element_bytes * found.sizes[0];
     const int agrees = (found.rank == request->extent->rank) && (found.sizes[0] == request->extent->sizes[0]) &&
                        (found.element_bytes == request->extent->element_bytes) &&
                        (found.element_type == request->extent->element_type) && (request->first == 0ULL) &&
@@ -312,7 +384,10 @@ long long parquet_read(const EngineArrayRead *request)
     }
     EMBED_CALL(memor.set, MemoriaCfg, .dst = request->out + values->count, .bytes = (embed_word)(total - values->count),
                .val = 0);
-    const int sided = (request->side == EMBED_NULL) || parquet_side_fill(request->side, error);
+    // a shard's member has its side in the shard's construction set (parquet_shard_side)
+    const int sided = (request->side == EMBED_NULL) ||
+                      (PARQUET_CHECK(s_parquet_resident.whole == 0, request->member, error, ENGINE_ERROR_REQUEST) &&
+                       parquet_side_fill(request->side, error));
     parquet_resident_release();
     // the total fits the caller's capacity, a size in memory, and so fits a long long
     return sided ? (long long)total : -1LL;
@@ -364,6 +439,44 @@ unsigned int parquet_members(const EngineIngestTools *tools, const char *path, c
             }
             at += 1u;
         }
+    }
+    platform_cell_released(footer, platform_place_g_program_owner);
+    if (!ok)
+    {
+        for (unsigned int index = 0u; (listed != EMBED_NULL) && (index < count); index += 1u)
+        {
+            platform_cell_released(listed[index], platform_place_g_program_owner);
+        }
+        platform_cell_released(listed, platform_place_g_program_owner);
+        return 0u;
+    }
+    *names = listed;
+    return count;
+}
+
+unsigned int parquet_leaves(const EngineIngestTools *tools, const char *path, char ***names)
+{
+    *names = EMBED_NULL;
+    EngineError probe;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &probe, .bytes = EMBED_SIZEOF(probe), .val = 0);
+    // the footer ends with this call: the temporary tier
+    ParquetFooter *const footer = (ParquetFooter *)platform_cell_taken(
+        EMBED_SIZEOF(ParquetFooter), platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+    if ((footer == EMBED_NULL) || !parquet_footer_read(tools, path, footer, &probe))
+    {
+        platform_cell_released(footer, platform_place_g_program_owner);
+        return 0u;
+    }
+    const unsigned int count = footer->leaf_count;
+    // the list and its names go back to the caller, which gives them back. No call holds that life: the persistent
+    // tier
+    char **const listed = (char **)platform_cell_cleared((embed_word)count + 1u, EMBED_SIZEOF(char *),
+                                                         platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
+    int ok = (listed != EMBED_NULL) && (count != 0u);
+    for (unsigned int leaf = 0u; ok && (leaf < count); leaf += 1u)
+    {
+        listed[leaf] = parquet_copy(footer->leaf[leaf].path);
+        ok = (listed[leaf] != EMBED_NULL);
     }
     platform_cell_released(footer, platform_place_g_program_owner);
     if (!ok)

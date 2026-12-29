@@ -105,20 +105,34 @@ extern "C"
     // are its file's bytes.
     //
     // A record is little-endian 64-bit words. The first is the kind, then the zstd level as a two's complement word.
-    // The checksum flag, the big-endian flag, the image and the bytes of an element follow. Then come the fill value's
-    // bits, the rank and the c axis, or the rank where the array has none.
+    // The checksum flag follows, with the release of libzstd that wrote the chunks in its bit 1 (zstd.h). Its bit 8
+    // marks the block of an N5 dataset, whose file starts with a header. The block holds the elements inside the array
+    // alone (N5, "Chunk storage"). Its bit 9 marks a block that holds the whole chunk, as zarr-python writes one at the
+    // array's edge. Then come the
+    // big-endian flag, the image and the bytes of an element. The fill value's bits, the rank and the c axis come last,
+    // or the rank where the array has no c axis.
     //
     // Each axis then gives four words. They are its size, its chunk's size, the chunk's first place on it and the size
     // of a tile of the image on it. A blosc chunk's
     // record then holds the chunk's parse (blosc.h), from which the writer writes the chunk again out of its elements.
+    // A zlib or gzip chunk's record holds a parse too: its form, 1 for zlib and 2 for gzip, then zlib's four settings
+    // (deflate.h). A gzip chunk's parse ends with the bytes of its header, and the writer reckons its trailer.
     //
     // The tile is 0 on every axis where the image goes whole. Else each axis but the c axis has a tile. The image
     // then goes as the grid of its tiles in the array's order, the last axis the fastest
 #define ZARR_SHARD_RAW 1ULL
 #define ZARR_SHARD_ZSTD 2ULL
 #define ZARR_SHARD_BLOSC 3ULL
+#define ZARR_SHARD_DEFLATE 4ULL
+#define ZARR_SHARD_FLAG_N5 (1ULL << 8u)
+#define ZARR_SHARD_FLAG_N5_WHOLE (1ULL << 9u)
 #define ZARR_SHARD_HEAD_WORDS 9u
 #define ZARR_SHARD_AXIS_WORDS 4u
+
+    // 1 where zlib 1.3.1 writes the first chunk of a zlib or gzip array again from its elements. 1 also where the
+    // array has no such chunk file. `array_root` is the array's folder. A store whose writer was another library,
+    // zlib-ng among them, then goes with no bridge. A later chunk that zlib 1.3.1 does not write ends the shard's side
+    int zarr_shard_deflate_tested(const ZarrLayout *layout, const char *array_root);
 
     // One of the store's arrays as a shard takes it. It holds its path under the store's root, empty at the root. It
     // also holds its layout, its first image and its c axis, or -1. Each channel of the c axis is an image, in order.

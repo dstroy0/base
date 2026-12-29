@@ -65,7 +65,7 @@ static long long hdf5_lz4_frames(const Hdf5File *file, const unsigned char *in, 
     return (long long)made;
 }
 
-static long long hdf5_unshuffle(const unsigned char *in, embed_word length, unsigned char *out, unsigned int width)
+long long hdf5_unshuffle(const unsigned char *in, embed_word length, unsigned char *out, unsigned int width)
 {
     const embed_word count = (width > 1u) ? (length / width) : 0u;
     for (embed_word lane = 0u; lane < ((count > 0u) ? width : 0u); lane += 1u)
@@ -218,8 +218,18 @@ int hdf5_chunk_place(Hdf5Gather *gather, const unsigned long long *origin, unsig
     unsigned char *spare = filtered ? (unsigned char *)platform_cell_taken(capacity, platform_place_g_program_owner,
                                                                            PLATFORM_TIER_TEMPORARY)
                                     : EMBED_NULL;
-    int ok = (data != EMBED_NULL) && (!filtered || (spare != EMBED_NULL));
+    // the unfilter writes over the stored bytes, and the bridge keeps a copy of them that ends with this call
+    unsigned char *const kept =
+        (gather->bridge != EMBED_NULL)
+            ? (unsigned char *)platform_cell_taken(capacity, platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY)
+            : EMBED_NULL;
+    int ok = (data != EMBED_NULL) && (!filtered || (spare != EMBED_NULL)) &&
+             ((gather->bridge == EMBED_NULL) || (kept != EMBED_NULL));
     ok = ok ? hdf5_fetch(file, address, stored, data) : hdf5_error(file, "no memory for a chunk");
+    if (ok && (kept != EMBED_NULL))
+    {
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = kept, .src = data, .bytes = (embed_word)stored);
+    }
     embed_word length = (embed_word)stored;
     ok = ok && (!filtered || hdf5_unfilter(gather, &data, &spare, &length, capacity, mask));
     ok = ok && ((length == gather->chunk_bytes) || hdf5_error(file, "a chunk that does not decode to the chunk size"));
@@ -227,6 +237,9 @@ int hdf5_chunk_place(Hdf5Gather *gather, const unsigned long long *origin, unsig
     {
         hdf5_chunk_copy(gather, data, origin, low, high);
     }
+    ok = ok && ((gather->bridge == EMBED_NULL) ||
+                hdf5_bridge_chunk(gather, origin, address, kept, stored, mask, filtered, data));
+    platform_cell_released(kept, platform_place_g_program_owner);
     platform_cell_released(data, platform_place_g_program_owner);
     platform_cell_released(spare, platform_place_g_program_owner);
     return ok;

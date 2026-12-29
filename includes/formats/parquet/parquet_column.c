@@ -5,49 +5,10 @@
 #include "memoria_operor/memoria_operor.h"
 #include "parquet_internal.h"
 
-// page types
-#define PARQUET_DATA_PAGE 0u
-#define PARQUET_DICTIONARY_PAGE 2u
-#define PARQUET_DATA_PAGE_V2 3u
-
-// encodings
-#define PARQUET_PLAIN 0u
-#define PARQUET_PLAIN_DICTIONARY 2u
-#define PARQUET_RLE 3u
-#define PARQUET_RLE_DICTIONARY 8u
-
-// the widest level or dictionary index the hybrid decoder carries, in bits
-#define PARQUET_HYBRID_BITS_MAX 32u
-
 _Static_assert(PARQUET_HYBRID_BITS_MAX <= (EMBED_SIZEOF(unsigned int) * 8),
                "PARQUET_HYBRID_BITS_MAX: a decoded level or index must fit the unsigned int it is stored in");
 _Static_assert((PARQUET_HYBRID_BITS_MAX + 7u) <= 64u,
                "PARQUET_HYBRID_BITS_MAX: a bit-packed value and its 7-bit offset must fit one 64-bit window");
-
-// every field a page header carries that this reader reads
-typedef struct
-{
-    unsigned int page_type;
-    unsigned long long uncompressed_bytes;
-    unsigned long long compressed_bytes;
-    unsigned long long level_count;
-    unsigned int encoding;
-    unsigned int definition_encoding;
-    unsigned int repetition_encoding;
-    unsigned long long definition_bytes;
-    unsigned long long repetition_bytes;
-    unsigned int values_compressed;
-} ParquetPageHeader;
-
-// one run of RLE and bit-packed hybrid levels or dictionary indices, and where it decodes to
-typedef struct
-{
-    const unsigned char *bytes;
-    unsigned long long byte_count;
-    unsigned int bit_width;
-    unsigned long long value_count;
-    unsigned int *out;
-} ParquetHybridRead;
 
 // each thing that the decode of one column chunk carries from page to page. `scratch` holds the levels or indices of
 // one page at a time. The column stores the levels of each page at levels_done
@@ -69,7 +30,7 @@ typedef struct
 } ParquetColumnWalk;
 
 // the stored width of one fixed-width value, or zero for a BYTE_ARRAY and a type this reader does not carry
-static unsigned int parquet_value_width(const ParquetLeaf *leaf)
+unsigned int parquet_value_width(const ParquetLeaf *leaf)
 {
     switch (leaf->physical)
     {
@@ -89,7 +50,7 @@ static unsigned int parquet_value_width(const ParquetLeaf *leaf)
 }
 
 // the bit width of a level whose ceiling is `max`: the fewest bits that represent 0 through max
-static unsigned int parquet_level_width(unsigned int max)
+unsigned int parquet_level_width(unsigned int max)
 {
     unsigned int width = 0u;
     while ((1ULL << width) <= max)
@@ -101,7 +62,7 @@ static unsigned int parquet_level_width(unsigned int max)
 
 // one hybrid run of RLE runs and bit-packed groups into read->out, up to read->value_count. The call reads bit-packed
 // values least significant bit first
-static int parquet_hybrid_decode(const ParquetHybridRead *read)
+int parquet_hybrid_decode(const ParquetHybridRead *read)
 {
     if (read->bit_width > PARQUET_HYBRID_BITS_MAX)
     {
@@ -179,7 +140,7 @@ static int parquet_hybrid_decode(const ParquetHybridRead *read)
 }
 
 // one page header: its type, sizes, level count and encodings, for all three page types
-static int parquet_page_header_read(ParquetCursor *cursor, ParquetPageHeader *header)
+int parquet_page_header_read(ParquetCursor *cursor, ParquetPageHeader *header)
 {
     long long field_id = 0LL;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = header, .bytes = EMBED_SIZEOF(*header), .val = 0);
@@ -272,7 +233,7 @@ static int parquet_page_header_read(ParquetCursor *cursor, ParquetPageHeader *he
 
 // one page body through the codec of the chunk, which fills request->out_capacity exactly. The call reads
 // uncompressed, Snappy and Zstd pages, through the own decoders of the engine
-static int parquet_body_inflate(const EngineIngestTools *tools, const EngineBytesRequest *request, ParquetCodec codec)
+int parquet_body_inflate(const EngineIngestTools *tools, const EngineBytesRequest *request, ParquetCodec codec)
 {
     const int carried = (codec == PARQUET_UNCOMPRESSED) || (codec == PARQUET_SNAPPY) || (codec == PARQUET_ZSTD);
     const EngineCodec engine_codec = (codec == PARQUET_SNAPPY)

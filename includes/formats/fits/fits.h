@@ -98,8 +98,8 @@ extern "C"
     long fits_grid_tile_read(const FitsGrid *grid, const char *path, const EngineIngestTools *tools,
                              unsigned long long tile, unsigned char *out, EngineError *error);
 
-    // The bytes a writer gives, `count` of them that lie at `at` in the file: 1 to go on, 0 to stop with the error the
-    // callee set. A grid's tiles come in their own order, and so each piece names its place
+    // The bytes a writer gives, `count` of them that lie at `at` in the file. The answer is 1 to go on, or 0 to stop
+    // with the error the callee set. A grid's tiles come in their own order, and so each piece names its place
     typedef int (*FitsShardSink)(void *context, unsigned long long at, const unsigned char *bytes,
                                  unsigned long long count);
 

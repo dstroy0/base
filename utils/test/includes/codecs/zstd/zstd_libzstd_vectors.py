@@ -2,75 +2,95 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 # zstd_libzstd_vectors.py: the frames that libzstd itself writes, for zstd_libzstd_check to match byte for byte.
 #
-#     python3 -I zstd_libzstd_vectors.py <folder> <libzstd.so> <a text file>
+#     python3 -I zstd_libzstd_vectors.py <folder> <libzstd.so | compression.zstd> <a text file>
 #
 # The script writes each input to <folder>/in_<n> and every frame to <folder>/frames.bin. A record there holds the
 # index of the input in 4 bytes and the level in 4. Then it holds the checksum flag, and a byte of 1 where libzstd
-# searches that level by double-fast. Two bytes of 0 and the frame's bytes in 8 follow, then the frame. Every number is least byte
-# first. libzstd takes the input whole in one ZSTD_compress2 call, as a zarr writer gives a chunk.
+# searches that level by fast or double-fast. A byte gives the release, 0 for 1.5.2 to 1.5.6 and 1 for 1.5.7, and a
+# byte of 0 follows it. The frame's bytes in 8 follow, then the frame. Every number is least byte first. libzstd takes
+# the input whole in one call, as a zarr writer gives a chunk and a parquet writer gives a page.
 #
-# The expected frames come from the libzstd at <libzstd.so>, outside this tree. Releases 1.5.2 to 1.5.6 write the same
-# frames at these levels, and 1.5.7 searches level 3 otherwise. The script refuses any other release.
+# The expected frames come from outside this tree: the libzstd at <libzstd.so>, or the compression.zstd of this
+# python. Releases 1.5.2 to 1.5.6 write the same frames at these levels, and 1.5.7 writes others. The script refuses
+# any other release.
 import ctypes
 import os
 import random
 import struct
 import sys
 
-folder, library_path, text_path = sys.argv[1], sys.argv[2], sys.argv[3]
-lib = ctypes.CDLL(library_path)
-lib.ZSTD_versionNumber.restype = ctypes.c_uint
-version = lib.ZSTD_versionNumber()
-if not 10502 <= version <= 10506:
-    print("  FAIL: %s is libzstd %d, and the vectors need 1.5.2 to 1.5.6" % (library_path, version))
-    sys.exit(3)
+folder, source, text_path = sys.argv[1], sys.argv[2], sys.argv[3]
+
+# The strategy of each level of clevels.h, from the base row for the levels below 0 to level 5, in the four tables:
+# inputs past 256 KiB, to 256 KiB, to 128 KiB and to 16 KiB. 1 is fast, 2 double-fast, and 3 a search past them
+STRATEGIES = ((1, 1, 1, 2, 2, 3), (1, 1, 2, 2, 3, 3), (1, 1, 1, 2, 2, 3), (1, 1, 1, 2, 3, 3))
+LEVEL_DEFAULT = 3
 
 
-class CParams(ctypes.Structure):
-    _fields_ = [(name, ctypes.c_uint) for name in
-                ("windowLog", "chainLog", "hashLog", "searchLog", "minMatch", "targetLength", "strategy")]
+def strategy_of(level, size):
+    # ZSTD_getCParams_internal: the table by the input's size, and the row by the level
+    table = (size <= 256 * 1024) + (size <= 128 * 1024) + (size <= 16 * 1024)
+    row = LEVEL_DEFAULT if level == 0 else max(level, 0)
+    return STRATEGIES[table][row]
 
 
-lib.ZSTD_getCParams.restype = CParams
-lib.ZSTD_getCParams.argtypes = [ctypes.c_int, ctypes.c_ulonglong, ctypes.c_size_t]
-lib.ZSTD_compressBound.restype = ctypes.c_size_t
-lib.ZSTD_compressBound.argtypes = [ctypes.c_size_t]
-lib.ZSTD_isError.restype = ctypes.c_uint
-lib.ZSTD_isError.argtypes = [ctypes.c_size_t]
-lib.ZSTD_createCCtx.restype = ctypes.c_void_p
-lib.ZSTD_freeCCtx.argtypes = [ctypes.c_void_p]
-lib.ZSTD_CCtx_setParameter.restype = ctypes.c_size_t
-lib.ZSTD_CCtx_setParameter.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
-lib.ZSTD_compress2.restype = ctypes.c_size_t
-lib.ZSTD_compress2.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t]
-lib.ZSTD_compress.restype = ctypes.c_size_t
-lib.ZSTD_compress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int]
-ZSTD_C_COMPRESSION_LEVEL = 100
-ZSTD_C_CHECKSUM_FLAG = 201
-ZSTD_DFAST = 2
+if source == "compression.zstd":
+    import compression.zstd as zstd
 
+    version = zstd.zstd_version_info[0] * 10000 + zstd.zstd_version_info[1] * 100 + zstd.zstd_version_info[2]
 
-def frame_of(data, level, checksum):
-    room = lib.ZSTD_compressBound(len(data))
-    out = ctypes.create_string_buffer(room)
-    context = lib.ZSTD_createCCtx()
-    lib.ZSTD_CCtx_setParameter(context, ZSTD_C_COMPRESSION_LEVEL, level)
-    lib.ZSTD_CCtx_setParameter(context, ZSTD_C_CHECKSUM_FLAG, checksum)
-    size = lib.ZSTD_compress2(context, out, room, data, len(data))
-    lib.ZSTD_freeCCtx(context)
-    if lib.ZSTD_isError(size):
-        print("  FAIL: libzstd gave an error at level %d" % level)
-        sys.exit(3)
-    frame = out.raw[:size]
-    if checksum == 0:
-        # the simple call writes the same frame, which the check takes as ZSTD_compress's
-        simple = ctypes.create_string_buffer(room)
-        simple_size = lib.ZSTD_compress(simple, room, data, len(data), level)
-        if simple.raw[:simple_size] != frame:
-            print("  FAIL: ZSTD_compress and ZSTD_compress2 differ at level %d" % level)
+    def frame_of(data, level, checksum):
+        options = {zstd.CompressionParameter.compression_level: level,
+                   zstd.CompressionParameter.checksum_flag: checksum}
+        return zstd.compress(data, options=options)
+else:
+    lib = ctypes.CDLL(source)
+    lib.ZSTD_versionNumber.restype = ctypes.c_uint
+    version = lib.ZSTD_versionNumber()
+    lib.ZSTD_compressBound.restype = ctypes.c_size_t
+    lib.ZSTD_compressBound.argtypes = [ctypes.c_size_t]
+    lib.ZSTD_isError.restype = ctypes.c_uint
+    lib.ZSTD_isError.argtypes = [ctypes.c_size_t]
+    lib.ZSTD_createCCtx.restype = ctypes.c_void_p
+    lib.ZSTD_freeCCtx.argtypes = [ctypes.c_void_p]
+    lib.ZSTD_CCtx_setParameter.restype = ctypes.c_size_t
+    lib.ZSTD_CCtx_setParameter.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+    lib.ZSTD_compress2.restype = ctypes.c_size_t
+    lib.ZSTD_compress2.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p,
+                                   ctypes.c_size_t]
+    lib.ZSTD_compress.restype = ctypes.c_size_t
+    lib.ZSTD_compress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int]
+    ZSTD_C_COMPRESSION_LEVEL = 100
+    ZSTD_C_CHECKSUM_FLAG = 201
+
+    def frame_of(data, level, checksum):
+        room = lib.ZSTD_compressBound(len(data))
+        out = ctypes.create_string_buffer(room)
+        context = lib.ZSTD_createCCtx()
+        lib.ZSTD_CCtx_setParameter(context, ZSTD_C_COMPRESSION_LEVEL, level)
+        lib.ZSTD_CCtx_setParameter(context, ZSTD_C_CHECKSUM_FLAG, checksum)
+        size = lib.ZSTD_compress2(context, out, room, data, len(data))
+        lib.ZSTD_freeCCtx(context)
+        if lib.ZSTD_isError(size):
+            print("  FAIL: libzstd gave an error at level %d" % level)
             sys.exit(3)
-    return frame
+        frame = out.raw[:size]
+        if checksum == 0:
+            # the simple call writes the same frame, which the check takes as ZSTD_compress's
+            simple = ctypes.create_string_buffer(room)
+            simple_size = lib.ZSTD_compress(simple, room, data, len(data), level)
+            if simple.raw[:simple_size] != frame:
+                print("  FAIL: ZSTD_compress and ZSTD_compress2 differ at level %d" % level)
+                sys.exit(3)
+        return frame
 
+if 10502 <= version <= 10506:
+    release = 0
+elif version == 10507:
+    release = 1
+else:
+    print("  FAIL: %s is libzstd %d, and the vectors need 1.5.2 to 1.5.7" % (source, version))
+    sys.exit(3)
 
 os.makedirs(folder, exist_ok=True)
 rng = random.Random(8878)
@@ -105,6 +125,8 @@ inputs = [
     text[:1000],
     text[:20000] if len(text) >= 20000 else (text * 20)[:20000],
     (text * 8)[:200000],
+    # text, then image rows from byte 200000 inside the second full block, then text: 1.5.7 cuts that block near there
+    (text * 8)[:200000] + raw_rows[:100000] + (text * 8)[:100000],
 ]
 
 levels = (-1, 0, 1, 2, 3, 4, 5)
@@ -114,10 +136,11 @@ with open(os.path.join(folder, "frames.bin"), "wb") as frames:
         with open(os.path.join(folder, "in_%d" % index), "wb") as f:
             f.write(data)
         for level in levels:
-            dfast = lib.ZSTD_getCParams(level, max(len(data), 1), 0).strategy == ZSTD_DFAST
+            written = strategy_of(level, len(data)) <= 2
             for checksum in (0, 1):
-                frame = frame_of(data, level, checksum) if dfast else b""
-                frames.write(struct.pack("<IiBBHQ", index, level, checksum, 1 if dfast else 0, 0, len(frame)))
+                frame = frame_of(data, level, checksum) if written else b""
+                frames.write(struct.pack("<IiBBBBQ", index, level, checksum, 1 if written else 0, release, 0,
+                                         len(frame)))
                 frames.write(frame)
                 count += 1
 print("  vectors: %d inputs, %d frames, libzstd %d" % (len(inputs), count, version))

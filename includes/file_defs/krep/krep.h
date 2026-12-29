@@ -93,6 +93,11 @@ extern "C"
     // shard's base: all 0 for the first crystal, then the first crystal's words (kcr.h)
     unsigned long long krep_crystal_bytes(const EngineStream *stream, const unsigned long long *base);
 
+    // 1 where the ranks of `stream` are a part that a crystal's head can hold. That is no ranks and no rank bits, or
+    // ranks of an element of 4 or 8 bytes with no basis. Then the ranks' bits are not 0, and the table starts at the
+    // next limb inside the stream. A coder keeps a stream of ranks only where this holds
+    int krep_ranks_held(const EngineStream *stream);
+
     int krep_crystal_write(const KrepCrystalRequest *request);
 
     int krep_crystal_read(const KrepCrystalRequest *request);

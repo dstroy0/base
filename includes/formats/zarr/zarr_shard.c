@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // zarr_shard.c: a store's shard. It gives the construction set, and the writer of the store from its images
 #include "../../codecs/blosc/blosc.h"
+#include "codecs/deflate/deflate.h"
+#include "codecs/inflate/inflate.h"
 #include "codecs/zip/zip.h"
 #include "codecs/zstd/zstd.h"
 #include "platform/platform.h"
@@ -98,14 +100,16 @@ static void zarr_shard_entry(void *context, const char *name, int folder)
 // the order of two names by their bytes, each as an unsigned value
 static int zarr_shard_name_order(const void *left, const void *right)
 {
-    const unsigned char *one = *(const unsigned char *const *)left;
-    const unsigned char *other = *(const unsigned char *const *)right;
-    while ((*one != 0u) && (*one == *other))
-    {
-        one += 1;
-        other += 1;
-    }
-    return (int)*one - (int)*other;
+    const char *const one = *(const char *const *)left;
+    const char *const other = *(const char *const *)right;
+    const embed_word one_length =
+        EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = one, .cap = PLATFORM_TEXT_TO_TERMINATOR);
+    const embed_word other_length =
+        EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = other, .cap = PLATFORM_TEXT_TO_TERMINATOR);
+    // the shorter name's terminator, 0, comes before each byte of the longer one, and so it takes part in the compare
+    const embed_word shorter = (one_length < other_length) ? one_length : other_length;
+    const embed_iword order = EMBED_CALL(memor.cmp, MemoriaCfg, .src = one, .other = other, .bytes = shorter + 1u);
+    return (order < 0) ? -1 : ((order > 0) ? 1 : 0);
 }
 
 // The place on each axis of the chunk of `array` whose key is `name`. The answer is 1, or 0 where `name` is the key of
@@ -176,12 +180,16 @@ static int zarr_shard_recorded(const ZarrShardArray *array, const unsigned long 
         fill |= (unsigned long long)layout->fill[place] << (8u * place);
     }
     int ok = (channel < 0) || (((unsigned int)channel < rank) && (layout->chunk[channel] == 1ULL));
-    const unsigned long long kind = (layout->chain.count == 0u)                      ? ZARR_SHARD_RAW
-                                    : (layout->chain.codec[0] == ENGINE_CODEC_BLOSC) ? ZARR_SHARD_BLOSC
-                                                                                     : ZARR_SHARD_ZSTD;
+    const EngineCodec codec = layout->chain.codec[0];
+    const unsigned long long kind = (layout->chain.count == 0u)     ? ZARR_SHARD_RAW
+                                    : (codec == ENGINE_CODEC_BLOSC) ? ZARR_SHARD_BLOSC
+                                    : ((codec == ENGINE_CODEC_ZLIB) || (codec == ENGINE_CODEC_GZIP))
+                                        ? ZARR_SHARD_DEFLATE
+                                        : ZARR_SHARD_ZSTD;
     zarr_shard_word_put(record, 0ULL, kind);
     zarr_shard_word_put(record, 1ULL, (unsigned long long)(long long)layout->chain.zstd_level);
-    zarr_shard_word_put(record, 2ULL, layout->chain.zstd_checksum);
+    zarr_shard_word_put(record, 2ULL,
+                        layout->chain.zstd_checksum | ((layout->format == ZARR_FORMAT_N5) ? ZARR_SHARD_FLAG_N5 : 0ULL));
     zarr_shard_word_put(record, 3ULL, layout->big_endian);
     zarr_shard_word_put(record, 4ULL, array->image + ((ok && (channel >= 0)) ? places[channel] : 0ULL));
     zarr_shard_word_put(record, 5ULL, layout->extent.element_bytes);
@@ -249,13 +257,190 @@ static int zarr_shard_side_taken(EngineSideBytes *side, unsigned long long leave
            (side->names != EMBED_NULL) && (side->bytes != EMBED_NULL);
 }
 
-// The bytes of the parse that a chunk's record holds after its words. A blosc chunk has one (blosc.h), and a chunk of
-// another kind has 0. The chunk's `size` bytes lie in `scratch`. The parse goes to `into` where it is not EMBED_NULL,
-// in its `room` bytes. The answer is the bytes, or -1 for a chunk that the writer cannot write again
-static long long zarr_shard_parse(const ZarrLayout *layout, const unsigned char *record, const unsigned char *scratch,
-                                  unsigned long long size, unsigned char *into, unsigned long long room)
+// the bytes of a zlib or gzip chunk's parse before its gzip header: its form, then zlib's four settings
+#define ZARR_SHARD_DEFLATE_HEAD 5ULL
+// the forms of a zlib or gzip chunk's parse
+#define ZARR_SHARD_FORM_ZLIB 1u
+#define ZARR_SHARD_FORM_GZIP 2u
+// the bytes of a gzip member's trailer: the CRC-32 of its content, then the content's bytes (RFC 1952, Section 2.3)
+#define ZARR_SHARD_GZIP_TRAILER 8ULL
+
+// The bytes of the header of an N5 block of mode 0 and `rank` axes. The mode and the count of axes take two bytes each.
+// Four bytes of the block's extent on each axis follow. All of them are big-endian (N5, "Chunk storage")
+static unsigned long long zarr_shard_n5_head_bytes(unsigned int rank)
 {
-    if (zarr_shard_word(record, 0ULL) != ZARR_SHARD_BLOSC)
+    return 4ULL + (4ULL * rank);
+}
+
+// The bytes of the header of the N5 block at `file`, of `size` bytes. The answer is -1 where the header is not of mode
+// 0 and `rank` axes. A block of mode 1 holds a count of elements of its own, and the writer gives no such block
+static long long zarr_shard_n5_head(unsigned int rank, const unsigned char *file, unsigned long long size)
+{
+    const unsigned long long head = zarr_shard_n5_head_bytes(rank);
+    const int headed = (size >= head) &&
+                       (EMBED_CALL(magna_extremitas.rd, EndianCfg, .src = file, .width = MMGR_ENDIAN_16) == 0ULL) &&
+                       (EMBED_CALL(magna_extremitas.rd, EndianCfg, .src = &file[2], .width = MMGR_ENDIAN_16) == rank);
+    return headed ? (long long)head : -1LL;
+}
+
+// The flag of the N5 block at `file`, `size` bytes, whose record is `record`. It is ZARR_SHARD_FLAG_N5_WHOLE where the
+// header names the whole chunk on each axis, and 0 where it names the box inside the array. An inner block is both,
+// and takes 0. The answer is ~0 where the header is of neither
+static unsigned long long zarr_shard_n5_kind(const unsigned char *record, const unsigned char *file,
+                                             unsigned long long size)
+{
+    const unsigned long long rank = zarr_shard_word(record, 7ULL);
+    if ((rank == 0ULL) || (rank > ENGINE_ARRAY_RANK) || (zarr_shard_n5_head((unsigned int)rank, file, size) < 0LL))
+    {
+        return ~0ULL;
+    }
+    int whole = 1;
+    int boxed = 1;
+    for (unsigned long long axis = 0ULL; axis < rank; axis += 1ULL)
+    {
+        const unsigned long long word = ZARR_SHARD_HEAD_WORDS + (ZARR_SHARD_AXIS_WORDS * axis);
+        const unsigned long long length = zarr_shard_word(record, word);
+        const unsigned long long chunk = zarr_shard_word(record, word + 1ULL);
+        const unsigned long long start = zarr_shard_word(record, word + 2ULL);
+        const unsigned long long left = (start < length) ? (length - start) : 0ULL;
+        // the header names the axes in the order of N5, the last axis of the record first
+        const unsigned long long extent =
+            EMBED_CALL(magna_extremitas.rd, EndianCfg, .src = &file[4ULL + (4ULL * (rank - 1ULL - axis))],
+                       .width = MMGR_ENDIAN_32);
+        whole = whole && (extent == chunk);
+        boxed = boxed && (extent == ((left < chunk) ? left : chunk));
+    }
+    return boxed ? 0ULL : (whole ? ZARR_SHARD_FLAG_N5_WHOLE : ~0ULL);
+}
+
+// The bytes of the elements of the N5 block whose header zarr_shard_n5_head read at `file`. They are the product of
+// the extents that its header names, each at most the layout's chunk. 0 where an extent is 0 or passes the chunk
+static unsigned long long zarr_shard_n5_box_bytes(const ZarrLayout *layout, const unsigned char *file)
+{
+    const unsigned int rank = layout->extent.rank;
+    unsigned long long bytes = layout->extent.element_bytes;
+    for (unsigned int axis = 0u; axis < rank; axis += 1u)
+    {
+        // the header names the axes in the order of N5, the last axis of the layout first
+        const unsigned long long extent =
+            EMBED_CALL(magna_extremitas.rd, EndianCfg, .src = &file[4u + (4u * axis)], .width = MMGR_ENDIAN_32);
+        const int inside = (extent != 0ULL) && (extent <= layout->chunk[rank - 1u - axis]);
+        bytes = inside ? (bytes * extent) : 0ULL;
+    }
+    return bytes;
+}
+
+// The parse of the zlib or gzip chunk of `size` bytes at `file`. Where `into` is EMBED_NULL the answer is the bytes of
+// the parse alone, and no stream decodes. Else the chunk decodes into `raw`, which holds its `raw_bytes` elements, and
+// the search finds zlib's settings for it. The parse then goes to `into`, in its `room` bytes. The answer is the bytes,
+// or -1 for a chunk that zlib 1.3.1 did not write or a single gzip member does not hold
+static long long zarr_shard_deflate_parse(EngineCodec codec, const unsigned char *file, unsigned long long size,
+                                          unsigned char *raw, unsigned long long raw_bytes, unsigned char *into,
+                                          unsigned long long room)
+{
+    const unsigned int gzip = (codec == ENGINE_CODEC_GZIP) ? 1u : 0u;
+    const long long header = (gzip != 0u) ? inflate_gzip_header(file, size) : 0LL;
+    if ((header < 0LL) || ((gzip != 0u) && ((size - (unsigned long long)header) < ZARR_SHARD_GZIP_TRAILER)))
+    {
+        return -1LL;
+    }
+    const unsigned long long parse_bytes = ZARR_SHARD_DEFLATE_HEAD + (unsigned long long)header;
+    if (into == EMBED_NULL)
+    {
+        return (long long)parse_bytes;
+    }
+    if ((room < parse_bytes) || (raw == EMBED_NULL))
+    {
+        return -1LL;
+    }
+    const EngineBytesRequest decode = {file, size, raw, raw_bytes};
+    const long long decoded = (gzip != 0u) ? inflate_gzip_decode(&decode) : inflate_zlib_decode(&decode);
+    DeflateZlibRecipe recipe = {0u, 0u, 0u, 0u};
+    // a gzip chunk's stream lies between its header and its trailer, and so a chunk of two members matches no stream
+    const unsigned long long stream_bytes =
+        (gzip != 0u) ? (size - (unsigned long long)header - ZARR_SHARD_GZIP_TRAILER) : size;
+    const int found = (decoded == (long long)raw_bytes) &&
+                      ((gzip != 0u) ? deflate_zlib_raw_found(raw, raw_bytes, &file[header], stream_bytes, &recipe)
+                                    : deflate_zlib_found(raw, raw_bytes, file, size, &recipe));
+    if (!found)
+    {
+        return -1LL;
+    }
+    into[0] = (unsigned char)((gzip != 0u) ? ZARR_SHARD_FORM_GZIP : ZARR_SHARD_FORM_ZLIB);
+    into[1] = (unsigned char)recipe.level;
+    into[2] = (unsigned char)recipe.memory_level;
+    into[3] = (unsigned char)recipe.window_bits;
+    into[4] = (unsigned char)recipe.strategy;
+    if (header > 0LL)
+    {
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = &into[ZARR_SHARD_DEFLATE_HEAD], .src = file,
+                   .bytes = (embed_word)header);
+    }
+    return (long long)parse_bytes;
+}
+
+// The zlib or gzip chunk written again into `frame`, `frame_bytes` of it, from its `raw_bytes` elements at `raw` and
+// its parse. The answer is the bytes written, or -1 where the parse is not one of a zlib or gzip chunk
+static long long zarr_shard_deflate_written(const unsigned char *parse, unsigned long long parse_bytes,
+                                            const unsigned char *raw, unsigned long long raw_bytes,
+                                            unsigned char *frame, unsigned long long frame_bytes)
+{
+    const unsigned int form = (parse_bytes >= ZARR_SHARD_DEFLATE_HEAD) ? parse[0] : 0u;
+    const unsigned long long header = parse_bytes - ZARR_SHARD_DEFLATE_HEAD;
+    const unsigned long long framing = header + ZARR_SHARD_GZIP_TRAILER;
+    if (((form == ZARR_SHARD_FORM_ZLIB) && (header != 0ULL)) ||
+        ((form == ZARR_SHARD_FORM_GZIP) && ((header == 0ULL) || (framing > frame_bytes))) ||
+        ((form != ZARR_SHARD_FORM_ZLIB) && (form != ZARR_SHARD_FORM_GZIP)))
+    {
+        return -1LL;
+    }
+    const DeflateZlibRecipe recipe = {parse[1], parse[2], parse[3], parse[4]};
+    if (form == ZARR_SHARD_FORM_ZLIB)
+    {
+        const DeflateZlibRequest request = {raw, raw_bytes, frame, frame_bytes, EMBED_NULL, 0ULL, recipe};
+        return deflate_zlib_encode(&request);
+    }
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = frame, .src = &parse[ZARR_SHARD_DEFLATE_HEAD],
+               .bytes = (embed_word)header);
+    const DeflateZlibRequest request = {raw,        raw_bytes, &frame[header], frame_bytes - framing,
+                                        EMBED_NULL, 0ULL,      recipe};
+    const long long stream = deflate_zlib_raw_encode(&request);
+    if (stream < 0LL)
+    {
+        return -1LL;
+    }
+    unsigned char *const trailer = &frame[header + (unsigned long long)stream];
+    (void)EMBED_CALL(parva_extremitas.wr, EndianCfg, .dst = trailer, .val = zip_crc32(raw, raw_bytes),
+                     .width = MMGR_ENDIAN_32);
+    (void)EMBED_CALL(parva_extremitas.wr, EndianCfg, .dst = &trailer[4], .val = raw_bytes & 0xFFFFFFFFULL,
+                     .width = MMGR_ENDIAN_32);
+    return (long long)(framing + (unsigned long long)stream);
+}
+
+// The bytes of the parse that a chunk's record holds after its words. A blosc chunk has one (blosc.h), a zlib or gzip
+// chunk one too, and a chunk of another kind has 0. The chunk's `size` bytes lie in `scratch`, and `raw` holds room for
+// its `raw_bytes` elements. The parse goes to `into` where it is not EMBED_NULL, in its `room` bytes. The answer is the
+// bytes, or -1 for a chunk that the writer cannot write again
+static long long zarr_shard_parse(const ZarrLayout *layout, const unsigned char *record, const unsigned char *scratch,
+                                  unsigned long long size, unsigned char *raw, unsigned long long raw_bytes,
+                                  unsigned char *into, unsigned long long room)
+{
+    const unsigned long long kind = zarr_shard_word(record, 0ULL);
+    // an N5 block's stream follows its header, and the block holds the elements of its box alone
+    const long long head =
+        (layout->format == ZARR_FORMAT_N5) ? zarr_shard_n5_head(layout->extent.rank, scratch, size) : 0LL;
+    if (head < 0LL)
+    {
+        return -1LL;
+    }
+    if (kind == ZARR_SHARD_DEFLATE)
+    {
+        const unsigned long long box_bytes =
+            (layout->format == ZARR_FORMAT_N5) ? zarr_shard_n5_box_bytes(layout, scratch) : raw_bytes;
+        return zarr_shard_deflate_parse(layout->chain.codec[0], &scratch[head], size - (unsigned long long)head, raw,
+                                        (box_bytes <= raw_bytes) ? box_bytes : 0ULL, into, room);
+    }
+    if (kind != ZARR_SHARD_BLOSC)
     {
         return 0LL;
     }
@@ -264,10 +449,64 @@ static long long zarr_shard_parse(const ZarrLayout *layout, const unsigned char 
     return (bytes > 0LL) ? bytes : -1LL;
 }
 
+int zarr_shard_deflate_tested(const ZarrLayout *layout, const char *array_root)
+{
+    const unsigned int rank = layout->extent.rank;
+    const unsigned long long origin[ENGINE_ARRAY_RANK] = {0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL};
+    char path[ZARR_PATH_CAPACITY];
+    unsigned long long size = 0ULL;
+    unsigned long long elements = layout->extent.element_bytes;
+    for (unsigned int axis = 0u; axis < rank; axis += 1u)
+    {
+        elements = (layout->chunk[axis] <= (ZARR_SHARD_CHUNK_ELEMENTS_MAX / elements))
+                       ? (elements * layout->chunk[axis])
+                       : 0ULL;
+    }
+    if ((rank == 0u) || (elements == 0ULL) || !zarr_key(layout, array_root, origin, rank, path))
+    {
+        return 0;
+    }
+    // an array whose first chunk is its fill value alone keeps no file of it, and its other chunks check in the side
+    if (!platform_file_size(path, &size))
+    {
+        return 1;
+    }
+    // The chunk's file, its elements and its parse end with this call: cells of the temporary tier
+    unsigned char *const file = (unsigned char *)platform_cell_taken(
+        (embed_word)size + 1u, platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+    unsigned char *const raw = (unsigned char *)platform_cell_taken(
+        (embed_word)elements + 1u, platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+    unsigned long long got = 0ULL;
+    const int read =
+        (file != EMBED_NULL) && (raw != EMBED_NULL) && platform_file_read(path, file, size, &got) && (got == size);
+    // an N5 block's stream follows its header, and the block holds the elements of its box alone
+    const int n5 = layout->format == ZARR_FORMAT_N5;
+    const long long head = (read && n5) ? zarr_shard_n5_head(rank, file, size) : 0LL;
+    const unsigned long long stream_at = (head > 0LL) ? (unsigned long long)head : 0ULL;
+    const unsigned long long box_bytes = (head > 0LL) ? zarr_shard_n5_box_bytes(layout, file) : elements;
+    const long long parse_bytes = (read && (head >= 0LL) && (box_bytes != 0ULL))
+                                      ? zarr_shard_deflate_parse(layout->chain.codec[0], &file[stream_at],
+                                                                 size - stream_at, EMBED_NULL, 0ULL, EMBED_NULL, 0ULL)
+                                      : -1LL;
+    unsigned char *const parse =
+        (parse_bytes > 0LL) ? (unsigned char *)platform_cell_taken(
+                                  (embed_word)parse_bytes, platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY)
+                            : EMBED_NULL;
+    const int found = (parse != EMBED_NULL) &&
+                      (zarr_shard_deflate_parse(layout->chain.codec[0], &file[stream_at], size - stream_at, raw,
+                                                box_bytes, parse, (unsigned long long)parse_bytes) == parse_bytes);
+    platform_cell_released(parse, platform_place_g_program_owner);
+    platform_cell_released(raw, platform_place_g_program_owner);
+    platform_cell_released(file, platform_place_g_program_owner);
+    return found;
+}
+
 // The members put in the side in the order of `sorted`: names, sizes, records and the whole files' bytes. The file of
-// a chunk goes into `scratch` for its CRC-32 and its parse. The answer is 1, or 0 with the error set
+// a chunk goes into `scratch` for its CRC-32 and its parse, and a zlib or gzip chunk decodes into `raw`, which holds
+// `raw_room` bytes. The answer is 1, or 0 with the error set
 static int zarr_shard_members(const ZarrShardRequest *request, const char *const *sorted, unsigned char *scratch,
-                              unsigned long long scratch_bytes, unsigned long long side_bytes)
+                              unsigned long long scratch_bytes, unsigned char *raw, unsigned long long raw_room,
+                              unsigned long long side_bytes)
 {
     EngineSideBytes *const side = request->side;
     EngineError *const error = request->error;
@@ -278,11 +517,8 @@ static int zarr_shard_members(const ZarrShardRequest *request, const char *const
     for (unsigned long long member = 0ULL; ok && (member < side->leaves); member += 1ULL)
     {
         const char *const name = sorted[member];
-        unsigned long long length = 0ULL;
-        while (name[length] != '\0')
-        {
-            length += 1ULL;
-        }
+        const unsigned long long length =
+            EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = name, .cap = PLATFORM_TEXT_TO_TERMINATOR);
         side->name_start[member] = name_at;
         side->byte_start[member] = byte_at;
         EMBED_CALL(memor.cpy, MemoriaCfg, .dst = &side->names[name_at], .src = name, .bytes = (embed_word)length);
@@ -302,18 +538,98 @@ static int zarr_shard_members(const ZarrShardRequest *request, const char *const
         side->member_bytes[member] = size;
         side->member_crc[member] = ok ? zip_crc32(into, size) : 0ULL;
         side->pixel_stored[member] = chunk ? elements : 0ULL;
+        // an N5 block's header shows whether it holds the whole chunk or the box inside the array
+        unsigned char *const kept = &side->bytes[byte_at];
+        const int n5 = ok && chunk && ((zarr_shard_word(kept, 2ULL) & ZARR_SHARD_FLAG_N5) != 0ULL);
+        const unsigned long long n5_kind = n5 ? zarr_shard_n5_kind(kept, scratch, size) : 0ULL;
+        ok = ok && ZARR_CHECK(n5_kind != ~0ULL, name, error, ENGINE_ERROR_REQUEST);
+        if (ok && n5)
+        {
+            zarr_shard_word_put(kept, 2ULL, zarr_shard_word(kept, 2ULL) | n5_kind);
+        }
         const unsigned long long words =
             chunk ? zarr_shard_record_bytes(request->arrays[array].layout->extent.rank) : 0ULL;
         const unsigned long long parse_at = byte_at + words;
-        const long long parsed = (ok && chunk)
-                                     ? zarr_shard_parse(request->arrays[array].layout, &side->bytes[byte_at], scratch,
-                                                        size, &side->bytes[parse_at], side_bytes - parse_at)
-                                     : 0LL;
+        // a zlib or gzip chunk alone decodes in its parse
+        const int deflated = ok && chunk && (zarr_shard_word(&side->bytes[byte_at], 0ULL) == ZARR_SHARD_DEFLATE);
+        const unsigned long long raw_bytes =
+            deflated ? (elements * request->arrays[array].layout->extent.element_bytes) : 0ULL;
+        ok = ok && ZARR_CHECK(raw_bytes <= raw_room, name, error, ENGINE_ERROR_LOGIC);
+        const long long parsed =
+            (ok && chunk) ? zarr_shard_parse(request->arrays[array].layout, &side->bytes[byte_at], scratch, size, raw,
+                                             raw_bytes, &side->bytes[parse_at], side_bytes - parse_at)
+                          : 0LL;
         ok = ok && ZARR_CHECK(parsed >= 0LL, name, error, ENGINE_ERROR_REQUEST);
         byte_at += chunk ? (words + (ok ? (unsigned long long)parsed : 0ULL)) : size;
     }
     side->name_start[side->leaves] = name_at;
     side->byte_start[side->leaves] = byte_at;
+    return ok;
+}
+
+// The release of libzstd that wrote the zstd chunks of array `array`, put into the record of each of them. The chunks
+// of `sorted` go in order through zstd_decode into `raw`, and the writer codes each again under each release. The first
+// chunk that one release alone writes again names it, and the array's chunks then take it. A store has no release of
+// its own. Where each chunk is the same under both, or under neither, the records keep release 0. The writer
+// then checks each chunk. `scratch` holds the largest chunk's file, and `raw` the largest chunk's elements. The answer
+// is 1, or 0 with the error set
+static int zarr_shard_released_by(const ZarrShardRequest *request, const char *const *sorted, unsigned int array,
+                                  unsigned char *scratch, unsigned long long scratch_bytes, unsigned char *raw,
+                                  unsigned long long raw_room)
+{
+    EngineSideBytes *const side = request->side;
+    EngineError *const error = request->error;
+    const ZarrLayout *const layout = request->arrays[array].layout;
+    char path[ZARR_PATH_CAPACITY];
+    unsigned char record[8u * (ZARR_SHARD_HEAD_WORDS + (ZARR_SHARD_AXIS_WORDS * ENGINE_ARRAY_RANK))];
+    unsigned long long release = ZSTD_LIBZSTD_RELEASES;
+    int ok = 1;
+    for (unsigned long long member = 0ULL; ok && (release == ZSTD_LIBZSTD_RELEASES) && (member < side->leaves);
+         member += 1ULL)
+    {
+        unsigned long long elements = 0ULL;
+        int recorded = 0;
+        if ((zarr_shard_member(request, sorted[member], record, &elements, &recorded) != (int)array) || !recorded ||
+            (zarr_shard_word(record, 0ULL) != ZARR_SHARD_ZSTD))
+        {
+            continue;
+        }
+        const unsigned long long size = side->member_bytes[member];
+        const unsigned long long raw_bytes = elements * layout->extent.element_bytes;
+        unsigned long long got = 0ULL;
+        ok = ZARR_IO(zarr_shard_path(request->root, sorted[member], path) && (size <= scratch_bytes) &&
+                         platform_file_read(path, scratch, scratch_bytes, &got) && (got == size),
+                     sorted[member], error) &&
+             ZARR_CHECK(raw_bytes <= raw_room, sorted[member], error, ENGINE_ERROR_LOGIC);
+        const EngineBytesRequest decode = {scratch, size, raw, raw_room};
+        if (!ok || (zstd_decode(&decode) != (long long)raw_bytes))
+        {
+            continue;
+        }
+        unsigned int matched[ZSTD_LIBZSTD_RELEASES];
+        for (unsigned int one = 0u; one < ZSTD_LIBZSTD_RELEASES; one += 1u)
+        {
+            // Explicit casts narrow the level and the checksum, which zarr_shard_recorded takes from the layout
+            const ZstdLibzstdRecipe recipe = {(int)(long long)zarr_shard_word(record, 1ULL),
+                                              (unsigned int)zarr_shard_word(record, 2ULL), one};
+            const ZstdLibzstdRequest encode = {raw, raw_bytes, EMBED_NULL, 0ULL, scratch, size, recipe};
+            matched[one] = (zstd_libzstd_encode(&encode) == (long long)size) ? 1u : 0u;
+        }
+        release = (matched[0] != matched[1]) ? matched[1] : release;
+    }
+    release = (release == ZSTD_LIBZSTD_RELEASES) ? ZSTD_LIBZSTD_RELEASE_156 : release;
+    for (unsigned long long member = 0ULL; ok && (release != ZSTD_LIBZSTD_RELEASE_156) && (member < side->leaves);
+         member += 1ULL)
+    {
+        unsigned long long elements = 0ULL;
+        int recorded = 0;
+        if ((zarr_shard_member(request, sorted[member], record, &elements, &recorded) == (int)array) && recorded &&
+            (zarr_shard_word(record, 0ULL) == ZARR_SHARD_ZSTD))
+        {
+            unsigned char *const kept = &side->bytes[side->byte_start[member]];
+            zarr_shard_word_put(kept, 2ULL, zarr_shard_word(kept, 2ULL) | (release << 1u));
+        }
+    }
     return ok;
 }
 
@@ -381,9 +697,11 @@ long zarr_shard_side(const ZarrShardRequest *request)
                                      .count = (embed_word)files, .bytes = EMBED_SIZEOF(const char *),
                                      .order = zarr_shard_name_order),
                           sorted, error, ENGINE_ERROR_LOGIC);
-    // the first pass over the members sizes the side bytes and the largest chunk's file
+    // the first pass over the members sizes the side bytes, the largest chunk's file and the largest zstd chunk's
+    // elements
     unsigned long long side_bytes = 0ULL;
     unsigned long long scratch_bytes = 0ULL;
+    unsigned long long raw_room = 0ULL;
     char path[ZARR_PATH_CAPACITY];
     unsigned char record[8u * (ZARR_SHARD_HEAD_WORDS + (ZARR_SHARD_AXIS_WORDS * ENGINE_ARRAY_RANK))];
     for (unsigned long long file = 0ULL; ok && (file < files); file += 1ULL)
@@ -396,19 +714,25 @@ long zarr_shard_side(const ZarrShardRequest *request)
                      sorted[file], error);
         side_bytes += (array >= 0) ? zarr_shard_record_bytes(request->arrays[array].layout->extent.rank) : size;
         scratch_bytes = ((array >= 0) && (size > scratch_bytes)) ? size : scratch_bytes;
+        const unsigned long long kind = ((array >= 0) && recorded) ? zarr_shard_word(record, 0ULL) : 0ULL;
+        const unsigned long long raw_bytes = ((kind == ZARR_SHARD_ZSTD) || (kind == ZARR_SHARD_DEFLATE))
+                                                 ? (elements * request->arrays[array].layout->extent.element_bytes)
+                                                 : 0ULL;
+        raw_room = (raw_bytes > raw_room) ? raw_bytes : raw_room;
     }
     unsigned char *const scratch =
         ok ? (unsigned char *)platform_cell_taken((embed_word)scratch_bytes + 1u, platform_place_g_program_owner,
                                                   PLATFORM_TIER_TEMPORARY)
            : EMBED_NULL;
     ok = ok && ZARR_CHECK(scratch != EMBED_NULL, &scratch, error, ENGINE_ERROR_RESOURCE);
-    // a blosc chunk's record holds its parse, whose bytes come from the chunk's file
+    // a blosc, zlib or gzip chunk's record holds its parse, whose bytes come from the chunk's file
     for (unsigned long long file = 0ULL; ok && (file < files); file += 1ULL)
     {
         unsigned long long elements = 0ULL;
         int recorded = 0;
         const int array = zarr_shard_member(request, sorted[file], record, &elements, &recorded);
-        if ((array < 0) || !recorded || (zarr_shard_word(record, 0ULL) != ZARR_SHARD_BLOSC))
+        const unsigned long long kind = ((array >= 0) && recorded) ? zarr_shard_word(record, 0ULL) : 0ULL;
+        if ((kind != ZARR_SHARD_BLOSC) && (kind != ZARR_SHARD_DEFLATE))
         {
             continue;
         }
@@ -418,15 +742,28 @@ long zarr_shard_side(const ZarrShardRequest *request)
                          (size <= scratch_bytes) && platform_file_read(path, scratch, scratch_bytes, &got) &&
                          (got == size),
                      sorted[file], error);
-        const long long parsed =
-            ok ? zarr_shard_parse(request->arrays[array].layout, record, scratch, size, EMBED_NULL, 0ULL) : -1LL;
+        const long long parsed = ok ? zarr_shard_parse(request->arrays[array].layout, record, scratch, size, EMBED_NULL,
+                                                       0ULL, EMBED_NULL, 0ULL)
+                                    : -1LL;
         ok = ok && ZARR_CHECK(parsed >= 0LL, sorted[file], error, ENGINE_ERROR_REQUEST);
         side_bytes += ok ? (unsigned long long)parsed : 0ULL;
     }
+    // the elements of one zstd, zlib or gzip chunk end with this call: a cell of the temporary tier
+    unsigned char *const raw =
+        (ok && (raw_room != 0ULL))
+            ? (unsigned char *)platform_cell_taken((embed_word)raw_room + 1u, platform_place_g_program_owner,
+                                                   PLATFORM_TIER_TEMPORARY)
+            : EMBED_NULL;
+    ok = ok && ZARR_CHECK((raw_room == 0ULL) || (raw != EMBED_NULL), &raw, error, ENGINE_ERROR_RESOURCE);
     ok = ok &&
          ZARR_CHECK(zarr_shard_side_taken(request->side, files, name_bytes, side_bytes), &scratch, error,
                     ENGINE_ERROR_RESOURCE) &&
-         zarr_shard_members(request, sorted, scratch, scratch_bytes, side_bytes);
+         zarr_shard_members(request, sorted, scratch, scratch_bytes, raw, raw_room, side_bytes);
+    for (unsigned int array = 0u; ok && (raw != EMBED_NULL) && (array < request->count); array += 1u)
+    {
+        ok = zarr_shard_released_by(request, sorted, array, scratch, scratch_bytes, raw, raw_room);
+    }
+    platform_cell_released(raw, platform_place_g_program_owner);
     platform_cell_released(scratch, platform_place_g_program_owner);
     platform_cell_released(merged, platform_place_g_program_owner);
     platform_cell_released(sorted, platform_place_g_program_owner);
@@ -441,6 +778,10 @@ typedef struct
     unsigned long long kind;
     long long level;
     unsigned long long checksum;
+    unsigned long long release;
+    // 1 where the chunk is the block of an N5 dataset, and 1 in `n5_whole` where the block holds the whole chunk
+    unsigned long long n5;
+    unsigned long long n5_whole;
     unsigned long long big_endian;
     unsigned long long image;
     unsigned long long element_bytes;
@@ -471,7 +812,11 @@ static int zarr_shard_chunk_read(const EngineSideBytes *side, unsigned long long
     chunk->parse = &record[zarr_shard_record_bytes(rank)];
     chunk->parse_bytes = length - zarr_shard_record_bytes(rank);
     chunk->level = (long long)zarr_shard_word(record, 1ULL);
-    chunk->checksum = zarr_shard_word(record, 2ULL);
+    const unsigned long long flags = zarr_shard_word(record, 2ULL);
+    chunk->checksum = flags & 1ULL;
+    chunk->release = (flags & ~(ZARR_SHARD_FLAG_N5 | ZARR_SHARD_FLAG_N5_WHOLE)) >> 1u;
+    chunk->n5 = ((flags & ZARR_SHARD_FLAG_N5) != 0ULL) ? 1ULL : 0ULL;
+    chunk->n5_whole = ((flags & ZARR_SHARD_FLAG_N5_WHOLE) != 0ULL) ? 1ULL : 0ULL;
     chunk->big_endian = zarr_shard_word(record, 3ULL);
     chunk->image = zarr_shard_word(record, 4ULL);
     chunk->element_bytes = zarr_shard_word(record, 5ULL);
@@ -480,9 +825,10 @@ static int zarr_shard_chunk_read(const EngineSideBytes *side, unsigned long long
     const unsigned long long channel = zarr_shard_word(record, 8ULL);
     chunk->channel_axis = (unsigned int)((channel <= rank) ? channel : rank);
     const unsigned long long bytes = chunk->element_bytes;
-    // a blosc chunk's record alone holds a parse after its words
-    ok = ((chunk->kind == ZARR_SHARD_RAW) || (chunk->kind == ZARR_SHARD_ZSTD) || (chunk->kind == ZARR_SHARD_BLOSC)) &&
-         ((chunk->kind == ZARR_SHARD_BLOSC) == (chunk->parse_bytes != 0ULL)) && (chunk->checksum <= 1ULL) &&
+    // a blosc, zlib or gzip chunk's record alone holds a parse after its words
+    const int parsed = (chunk->kind == ZARR_SHARD_BLOSC) || (chunk->kind == ZARR_SHARD_DEFLATE);
+    ok = ((chunk->kind == ZARR_SHARD_RAW) || (chunk->kind == ZARR_SHARD_ZSTD) || parsed) &&
+         (parsed == (chunk->parse_bytes != 0ULL)) && (chunk->release < ZSTD_LIBZSTD_RELEASES) &&
          (chunk->big_endian <= 1ULL) && ((bytes == 1ULL) || (bytes == 2ULL) || (bytes == 4ULL) || (bytes == 8ULL)) &&
          (channel <= rank) && (chunk->level >= -(1LL << 17u)) && (chunk->level <= 22LL);
     unsigned long long elements = 1ULL;
@@ -596,36 +942,110 @@ static int zarr_shard_frame_given(ZarrShardWriter *writer, unsigned long long me
     return ok;
 }
 
-// The chunk of member `member` coded again from its elements in `raw`, in the chunk's own order. Its bytes and its
-// CRC-32 must equal the member's, and it then goes to the sink. 1, or 0 with the error set
+// The box of an N5 block, cut in place from the chunk's elements in `raw`, in the chunk's own order. The block's
+// header goes into `head`. The box holds the elements of the chunk inside the array alone (N5, "Chunk storage"), or the
+// whole chunk where the record says so. Each row of the box lies at or below its place in the chunk, and so each row
+// moves down. The answer is the box's elements
+static unsigned long long zarr_shard_n5_cut(const ZarrShardChunk *chunk, unsigned char *raw, unsigned char *head)
+{
+    const unsigned int rank = chunk->rank;
+    const unsigned int last = rank - 1u;
+    const unsigned long long bytes = chunk->element_bytes;
+    unsigned long long box[ENGINE_ARRAY_RANK];
+    (void)EMBED_CALL(magna_extremitas.wr, EndianCfg, .dst = head, .val = 0ULL, .width = MMGR_ENDIAN_16);
+    (void)EMBED_CALL(magna_extremitas.wr, EndianCfg, .dst = &head[2], .val = rank, .width = MMGR_ENDIAN_16);
+    for (unsigned int axis = 0u; axis < rank; axis += 1u)
+    {
+        const unsigned long long left = chunk->size[axis] - chunk->start[axis];
+        box[axis] = ((chunk->n5_whole == 0ULL) && (left < chunk->chunk[axis])) ? left : chunk->chunk[axis];
+    }
+    // the header names the axes in the order of N5, the last axis of the layout first
+    for (unsigned int axis = 0u; axis < rank; axis += 1u)
+    {
+        (void)EMBED_CALL(magna_extremitas.wr, EndianCfg, .dst = &head[4u + (4u * axis)], .val = box[last - axis],
+                         .width = MMGR_ENDIAN_32);
+    }
+    unsigned long long rows = 1ULL;
+    for (unsigned int axis = 0u; axis < last; axis += 1u)
+    {
+        rows *= box[axis];
+    }
+    unsigned long long counter[ENGINE_ARRAY_RANK] = {0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL};
+    for (unsigned long long row = 0ULL; row < rows; row += 1ULL)
+    {
+        unsigned long long from = 0ULL;
+        for (unsigned int axis = 0u; axis < last; axis += 1u)
+        {
+            from = (from + counter[axis]) * chunk->chunk[axis + 1u];
+        }
+        EMBED_CALL(memor.move_down, MemoriaCfg, .dst = &raw[row * box[last] * bytes], .src = &raw[from * bytes],
+                   .bytes = (embed_word)(box[last] * bytes));
+        // the places of the axes before the last count as an odometer over the box, the last of them the fastest
+        for (unsigned int axis = last; axis > 0u; axis -= 1u)
+        {
+            counter[axis - 1u] += 1ULL;
+            if (counter[axis - 1u] < box[axis - 1u])
+            {
+                break;
+            }
+            counter[axis - 1u] = 0ULL;
+        }
+    }
+    return rows * box[last];
+}
+
+// The chunk of member `member` coded again from its elements in `raw`, in the chunk's own order. An N5 block takes
+// its header, then the elements of its box. Its bytes and its CRC-32 must equal the member's, and it then goes to the
+// sink. 1, or 0 with the error set
 static int zarr_shard_chunk_given(ZarrShardWriter *writer, unsigned long long member, const ZarrShardChunk *chunk,
                                   unsigned char *raw, EngineError *error)
 {
     const EngineSideBytes *const side = writer->side;
-    const unsigned long long raw_bytes = side->pixel_stored[member] * chunk->element_bytes;
     const unsigned long long frame_bytes = side->member_bytes[member];
-    const int coded = chunk->kind != ZARR_SHARD_RAW;
+    const int n5 = chunk->n5 != 0ULL;
+    const unsigned long long head = n5 ? zarr_shard_n5_head_bytes(chunk->rank) : 0ULL;
+    const int coded = (chunk->kind != ZARR_SHARD_RAW) || n5;
     unsigned char *const frame =
         coded ? (unsigned char *)platform_cell_taken((embed_word)frame_bytes + 1u, platform_place_g_program_owner,
                                                      PLATFORM_TIER_TEMPORARY)
               : EMBED_NULL;
-    int ok = ZARR_CHECK(!coded || (frame != EMBED_NULL), &frame, error, ENGINE_ERROR_RESOURCE);
+    int ok =
+        ZARR_CHECK((!coded || (frame != EMBED_NULL)) && (head <= frame_bytes), &frame, error, ENGINE_ERROR_RESOURCE);
     if (ok && (chunk->big_endian != 0ULL))
     {
         zarr_swap(raw, side->pixel_stored[member], (unsigned int)chunk->element_bytes);
     }
+    const unsigned long long elements = (ok && n5) ? zarr_shard_n5_cut(chunk, raw, frame) : side->pixel_stored[member];
+    const unsigned long long raw_bytes = elements * chunk->element_bytes;
+    unsigned char *const out = coded ? &frame[head] : EMBED_NULL;
+    const unsigned long long room = frame_bytes - head;
     long long written = (long long)raw_bytes;
-    if (ok && (chunk->kind == ZARR_SHARD_ZSTD))
+    if (ok && (chunk->kind == ZARR_SHARD_RAW) && n5)
     {
-        const ZstdLibzstdRequest request = {
-            raw, raw_bytes, frame, frame_bytes, EMBED_NULL, 0ULL, {(int)chunk->level, (unsigned int)chunk->checksum}};
+        written = (raw_bytes <= room) ? (long long)raw_bytes : -1LL;
+        if (written >= 0LL)
+        {
+            EMBED_CALL(memor.cpy, MemoriaCfg, .dst = out, .src = raw, .bytes = (embed_word)raw_bytes);
+        }
+    }
+    else if (ok && (chunk->kind == ZARR_SHARD_ZSTD))
+    {
+        // Explicit casts narrow the level, the checksum and the release, which zarr_shard_chunk_read holds in range
+        const ZstdLibzstdRecipe recipe = {(int)chunk->level, (unsigned int)chunk->checksum,
+                                          (unsigned int)chunk->release};
+        const ZstdLibzstdRequest request = {raw, raw_bytes, out, room, EMBED_NULL, 0ULL, recipe};
         written = zstd_libzstd_encode(&request);
     }
     else if (ok && (chunk->kind == ZARR_SHARD_BLOSC))
     {
-        const BloscReplayRequest request = {raw, raw_bytes, chunk->parse, chunk->parse_bytes, frame, frame_bytes};
+        const BloscReplayRequest request = {raw, raw_bytes, chunk->parse, chunk->parse_bytes, out, room};
         written = blosc_replay(&request);
     }
+    else if (ok && (chunk->kind == ZARR_SHARD_DEFLATE))
+    {
+        written = zarr_shard_deflate_written(chunk->parse, chunk->parse_bytes, raw, raw_bytes, out, room);
+    }
+    written = (written >= 0LL) ? (written + (long long)head) : written;
     ok = ok && zarr_shard_frame_given(writer, member, coded ? frame : raw, written, error);
     platform_cell_released(frame, platform_place_g_program_owner);
     return ok;
@@ -1025,7 +1445,9 @@ static ZarrShardOpen *zarr_shard_opened(ZarrShardWriter *writer, unsigned long l
     if (streamed)
     {
         const unsigned long long frame_bytes = writer->side->member_bytes[member];
-        const ZstdLibzstdRecipe recipe = {(int)chunk->level, (unsigned int)chunk->checksum};
+        // Explicit casts narrow the level, the checksum and the release, which zarr_shard_chunk_read holds in range
+        const ZstdLibzstdRecipe recipe = {(int)chunk->level, (unsigned int)chunk->checksum,
+                                          (unsigned int)chunk->release};
         open->frame = (unsigned char *)platform_cell_taken((embed_word)frame_bytes + 1u, platform_place_g_program_owner,
                                                            PLATFORM_TIER_PERSISTENT);
         const int begun =

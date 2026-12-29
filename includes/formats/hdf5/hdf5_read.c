@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // hdf5_read.c: the chunk grid, the gather and the entry points
 #include "../../base/error_frame/error_note.h"
+#include "../splice/splice.h"
 #include "hdf5_internal.h"
 #include "memoria_operor/memoria_operor.h"
 
@@ -153,11 +154,19 @@ static int hdf5_gather_chunks(Hdf5Gather *gather)
         return hdf5_undefined(gather->file, object->data_address) ||
                hdf5_chunk_tree(gather, object->data_address, 0u, 1, 0u);
     }
+    if (object->chunk_index == HDF5_INDEX_TREE2)
+    {
+        return hdf5_chunk_tree2(gather);
+    }
+    if (object->chunk_index == HDF5_INDEX_EXTENSIBLE)
+    {
+        return hdf5_chunk_extensible(gather);
+    }
     return hdf5_chunk_grid(gather);
 }
 
 static long long hdf5_gather(Hdf5File *file, const Hdf5Object *object, const EngineArrayRead *request,
-                             unsigned long long bytes)
+                             unsigned long long bytes, Hdf5Bridge *bridge)
 {
     if (bytes == 0ULL)
     {
@@ -167,6 +176,7 @@ static long long hdf5_gather(Hdf5File *file, const Hdf5Object *object, const Eng
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &gather, .bytes = EMBED_SIZEOF(gather), .val = 0);
     gather.file = file;
     gather.object = object;
+    gather.bridge = bridge;
     gather.first = request->first;
     gather.end = request->end;
     gather.out = request->out;
@@ -285,7 +295,42 @@ long long hdf5_read(const EngineArrayRead *request)
     ok = ok && hdf5_object_open(&file, address, &object);
     ok = ok && hdf5_dataset_check(&file, &object);
     ok = ok && hdf5_request_check(&file, &object, request, &bytes);
-    const long long written = ok ? hdf5_gather(&file, &object, request, bytes) : -1LL;
+    if (request->side != EMBED_NULL)
+    {
+        EMBED_CALL(memor.set, MemoriaCfg, .dst = request->side, .bytes = EMBED_SIZEOF(*request->side), .val = 0);
+    }
+    // A whole read of a chunked dataset with a side records each chunk, where the bridge writes its filters
+    const int whole = ok && (request->side != EMBED_NULL) && (request->first == 0ULL) &&
+                      (request->end == object.extent[0u]) && (bytes != 0ULL);
+    const int chunked = whole && (object.layout_class == 2u) && hdf5_bridge_filters(&object);
+    Hdf5Bridge bridge;
+    hdf5_bridge_begun(&bridge);
+    long long written = ok ? hdf5_gather(&file, &object, request, bytes, chunked ? &bridge : EMBED_NULL) : -1LL;
+    if ((written >= 0LL) && chunked && !hdf5_bridge_side(&file, &object, &bridge, request->side, request->error))
+    {
+        written = -1LL;
+    }
+    hdf5_bridge_ended(&bridge);
+    // a contiguous or compact dataset whose data the file holds is one run of the samples
+    const unsigned long long data_address = (object.layout_class == 0u) ? object.compact_address : object.data_address;
+    const int run = whole && (written >= 0LL) && (object.layout_class <= 1u) &&
+                    ((object.layout_class == 0u) || !hdf5_undefined(&file, object.data_address)) &&
+                    (object.data_bytes >= bytes);
+    const SpliceSource splice = {request->tools,
+                                 request->path,
+                                 file.file_bytes,
+                                 file.base + data_address,
+                                 bytes,
+                                 EMBED_NULL,
+                                 0ULL,
+                                 0ULL,
+                                 (object.big_endian && (object.element_bytes > 1u)) ? 1u : 0u,
+                                 0u,
+                                 request->extent};
+    if (run && !splice_side_taken(&splice, request->side, request->error))
+    {
+        written = -1LL;
+    }
     hdf5_object_close(&object);
     if (written < 0LL)
     {

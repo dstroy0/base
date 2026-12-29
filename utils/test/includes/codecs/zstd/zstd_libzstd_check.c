@@ -1,12 +1,13 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// zstd_libzstd_check.c: zstd_libzstd_encode writes the frames of libzstd 1.5.2 to 1.5.6 byte for byte (zstd_libzstd.c).
+// zstd_libzstd_check.c: zstd_libzstd_encode writes the frames of libzstd 1.5.2 to 1.5.7 byte for byte (zstd_libzstd.c).
 //
 // The expected frames come from libzstd itself, which zstd_libzstd_vectors.py runs outside this tree, and none is in
-// this source. Each input goes through levels -1 to 5, with a checksum and without. A level that libzstd searches by
-// another strategy than double-fast must be an error, since the writer has no search for it. Some inputs are empty or
-// tiny, and some are one repeated byte over several blocks. Others are random bytes, text, and image rows raw and under
-// Predictor 2. The last are long runs of two bytes, and a repeat past the window of 2 MiB.
+// this source. Each record names the release that wrote it. Each input goes through levels -1 to 5, with a checksum
+// and without. A level that libzstd searches by a strategy past double-fast must be an error, since the writer has no
+// search for it. Some inputs are empty or tiny, and some are one repeated byte over several blocks. Others are random
+// bytes, text, and image rows raw and under Predictor 2. Then come long runs of two bytes, and a repeat past the window
+// of 2 MiB. The last input changes from text to image rows inside a full block, which 1.5.7 then cuts.
 //
 // A frame to match gives its bytes where it matches, and also where bytes follow it. A changed byte, a cut frame
 // and a frame past the room for it each give their result. Settings out of libzstd's range give an error.
@@ -22,8 +23,8 @@
 #include "memoria_operor/memoria_operor.h"
 
 #define CHECK_INPUTS_MAX 32u
-// a record's head in frames.bin: the input's index, the level, the checksum, double-fast or not, 2 bytes of 0, and
-// the frame's bytes
+// a record's head in frames.bin. It holds the input's index, the level, the checksum, and 1 where the writer has the
+// level's search. The release, a byte of 0 and the frame's bytes follow
 #define CHECK_RECORD_HEAD 20ULL
 // the input of the frame checks past the vectors: the text
 #define CHECK_TEXT_INPUT 8u
@@ -142,7 +143,7 @@ static void check_vectors(const unsigned char *const *inputs, const unsigned lon
         {
             break;
         }
-        const ZstdLibzstdRecipe recipe = {(int)(unsigned int)check_word(&head[4], 4u), head[8]};
+        const ZstdLibzstdRecipe recipe = {(int)(unsigned int)check_word(&head[4], 4u), head[8], head[10]};
         const long long written =
             check_encode(inputs[index], input_bytes[index], out, capacity, EMBED_NULL, 0ULL, recipe);
         if (head[9] == 0u)
@@ -224,7 +225,7 @@ static void check_own_frames(const unsigned char *const *inputs, const unsigned 
 static void check_against(const unsigned char *text, unsigned long long text_bytes, unsigned char *out,
                           unsigned long long capacity, unsigned char *copy)
 {
-    const ZstdLibzstdRecipe level_3 = {3, 0u};
+    const ZstdLibzstdRecipe level_3 = {3, 0u, ZSTD_LIBZSTD_RELEASE_156};
     const long long length = check_encode(text, text_bytes, out, capacity, EMBED_NULL, 0ULL, level_3);
     if ((length < 16LL) || (((unsigned long long)length + 3ULL) > capacity))
     {
@@ -250,10 +251,10 @@ static void check_against(const unsigned char *text, unsigned long long text_byt
                    check_encode(text, text_bytes, EMBED_NULL, 0ULL, copy, bytes, level_3) == ZSTD_LIBZSTD_DIFFERS);
         copy[places[place]] ^= 0x01u;
     }
-    const ZstdLibzstdRecipe level_4 = {4, 0u};
+    const ZstdLibzstdRecipe level_4 = {4, 0u, ZSTD_LIBZSTD_RELEASE_156};
     check_line("another level's frame differs from level 3's: bytes", bytes,
                check_encode(text, text_bytes, EMBED_NULL, 0ULL, copy, bytes, level_4) == ZSTD_LIBZSTD_DIFFERS);
-    const ZstdLibzstdRecipe summed = {3, 1u};
+    const ZstdLibzstdRecipe summed = {3, 1u, ZSTD_LIBZSTD_RELEASE_156};
     check_line("the frame with a checksum differs from the one without: bytes", bytes,
                check_encode(text, text_bytes, EMBED_NULL, 0ULL, copy, bytes, summed) == ZSTD_LIBZSTD_DIFFERS);
     check_line("a frame past its room is an error: room", bytes - 1ULL,
@@ -265,13 +266,14 @@ static void check_against(const unsigned char *text, unsigned long long text_byt
 static void check_refusals(const unsigned char *text, unsigned long long text_bytes, unsigned char *out,
                            unsigned long long capacity)
 {
-    const ZstdLibzstdRecipe outside[4] = {{3, 2u}, {-131073, 0u}, {19, 0u}, {3, 4294967295u}};
-    for (unsigned int at = 0u; at < 4u; at += 1u)
+    const ZstdLibzstdRecipe outside[5] = {
+        {3, 2u, 0u}, {-131073, 0u, 0u}, {19, 0u, 0u}, {3, 4294967295u, 0u}, {3, 0u, ZSTD_LIBZSTD_RELEASES}};
+    for (unsigned int at = 0u; at < 5u; at += 1u)
     {
         check_line("settings out of range, or a search the writer lacks, are an error, case", at,
                    check_encode(text, text_bytes, out, capacity, EMBED_NULL, 0ULL, outside[at]) == ENGINE_BYTES_ERROR);
     }
-    const ZstdLibzstdRecipe level_3 = {3, 0u};
+    const ZstdLibzstdRecipe level_3 = {3, 0u, ZSTD_LIBZSTD_RELEASE_156};
     check_line("no output and no frame to match is an error: bytes", text_bytes,
                check_encode(text, text_bytes, EMBED_NULL, 0ULL, EMBED_NULL, 0ULL, level_3) == ENGINE_BYTES_ERROR);
     check_line("no input with bytes to read is an error: bytes", text_bytes,
@@ -290,7 +292,7 @@ static int check_pairs(int count, char **words)
         unsigned long long frame_bytes = 0ULL;
         unsigned char *const decoded = check_file(words[at], &decoded_bytes);
         unsigned char *const frame = check_file(words[at + 1], &frame_bytes);
-        const ZstdLibzstdRecipe level_3 = {3, 0u};
+        const ZstdLibzstdRecipe level_3 = {3, 0u, ZSTD_LIBZSTD_RELEASE_156};
         const long long written =
             ((decoded != EMBED_NULL) && (frame != EMBED_NULL))
                 ? check_encode(decoded, decoded_bytes, EMBED_NULL, 0ULL, frame, frame_bytes, level_3)

@@ -35,6 +35,12 @@ static int hdf5_heap_open(Hdf5File *file, unsigned long long address, Hdf5Heap *
     heap->width = hdf5_take(&cursor, 2u);
     heap->start_block = hdf5_take(&cursor, length_bytes);
     heap->largest_direct = hdf5_take(&cursor, length_bytes);
+    // libhdf5 writes the size in the bytes of a length and drops its high bits. A size of 2 to the power of 8 times
+    // those bytes thus reads as 0, and the reader takes that size back
+    if ((heap->largest_direct == 0ULL) && (length_bytes < 8u))
+    {
+        heap->largest_direct = 1ULL << (8u * length_bytes);
+    }
     heap->heap_bits = (unsigned int)hdf5_take(&cursor, 2u);
     (void)hdf5_take(&cursor, 2u);
     heap->root = hdf5_take(&cursor, offset_bytes);
@@ -333,9 +339,10 @@ static Hdf5Walk hdf5_tree2_node(Hdf5File *file, Hdf5Tree2 *tree, unsigned long l
         const int matches =
             !tree->hashed || ((place < records) && ((embed_u32)EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = record,
                                                                           .width = MMGR_ENDIAN_32) == tree->hash));
+        // the records of a hashed tree begin with their hash, which the walk checks. Other records go to the visit
         if ((step == HDF5_WALK_ON) && (place < records) && matches)
         {
-            step = hdf5_tree2_ordered(tree, record)
+            step = (!tree->hashed || hdf5_tree2_ordered(tree, record))
                        ? tree->visit(file, tree->state, record, tree->record_bytes)
                        : hdf5_walk_error(file, "version 2 B-tree records that repeat or run out of order");
         }
@@ -344,8 +351,8 @@ static Hdf5Walk hdf5_tree2_node(Hdf5File *file, Hdf5Tree2 *tree, unsigned long l
     return step;
 }
 
-static Hdf5Walk hdf5_tree2_walk(Hdf5File *file, unsigned long long address, unsigned int type, Hdf5RecordVisit visit,
-                                void *state, int hashed, embed_u32 hash)
+Hdf5Walk hdf5_tree2_walk(Hdf5File *file, unsigned long long address, unsigned int type, Hdf5RecordVisit visit,
+                         void *state, int hashed, embed_u32 hash)
 {
     if (hdf5_undefined(file, address))
     {

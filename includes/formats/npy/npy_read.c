@@ -7,8 +7,9 @@
 #include "embed_types.h"
 #include "memoria_operor/memoria_operor.h"
 #include "npy_internal.h"
+#include "../splice/splice.h"
 
-static const NpySource npy_empty_source = {EMBED_NULL, EMBED_NULL, 0ULL, 0ULL, EMBED_NULL};
+static const NpySource npy_empty_source = {EMBED_NULL, EMBED_NULL, 0ULL, 0ULL, EMBED_NULL, 0ULL, 0ULL, 0ULL};
 
 static const NpyLayout npy_empty_layout = {{0u, {0ULL}, {'\0'}, 0u, ENGINE_ELEMENT_UNSIGNED}, 0u, 0u, 0ULL, 0ULL};
 
@@ -96,9 +97,16 @@ static unsigned int npy_zip_open(const EngineIngestTools *tools, const char *pat
         {
             return 0u;
         }
-        const NpySource stored = {tools, path, data_start, entry->uncompressed, EMBED_NULL};
+        const NpySource stored = {tools, path, data_start, entry->uncompressed, EMBED_NULL, archive->file_bytes,
+                                  0ULL,  0ULL};
         *source = stored;
         return 1u;
+    }
+    // the member's stream of Deflate, which the bridge writes again (zip method 8)
+    unsigned long long run_at = 0ULL;
+    if ((entry->method == 8ULL) && !zip_member_data(tools, path, archive, entry, &run_at, error))
+    {
+        return 0u;
     }
     unsigned char *const unpacked = npy_fits_memory(entry->uncompressed + 1ULL)
                                         ? platform_cell_taken((embed_word)entry->uncompressed + 1u,
@@ -113,7 +121,10 @@ static unsigned int npy_zip_open(const EngineIngestTools *tools, const char *pat
         platform_cell_released(unpacked, platform_place_g_program_owner);
         return 0u;
     }
-    const NpySource inflated = {tools, path, 0ULL, entry->uncompressed, unpacked};
+    const NpySource inflated = {tools,    path,
+                                0ULL,     entry->uncompressed,
+                                unpacked, archive->file_bytes,
+                                run_at,   (entry->method == 8ULL) ? entry->compressed : 0ULL};
     *source = inflated;
     *owned = unpacked;
     return 1u;
@@ -261,7 +272,7 @@ static unsigned int npy_resolve(const char *path, const char *member, const Engi
     const unsigned long long file_bytes = (unsigned long long)size;
     if (EMBED_CALL(memor.cmp, MemoriaCfg, .src = magic, .other = npy_magic, .bytes = EMBED_SIZEOF(magic)) == 0)
     {
-        const NpySource entire_file = {tools, path, 0ULL, file_bytes, EMBED_NULL};
+        const NpySource entire_file = {tools, path, 0ULL, file_bytes, EMBED_NULL, file_bytes, 0ULL, 0ULL};
         *source = entire_file;
         return NPY_CHECK((member == EMBED_NULL) && npy_layout(source, layout), path, error, ENGINE_ERROR_REQUEST) ? 1u
                                                                                                                   : 0u;
@@ -418,8 +429,29 @@ long long npy_read(const EngineArrayRead *request)
         (layout.fortran_order != 0u)
             ? npy_fortran_copy(&source, &layout, request->first, count, request->out)
             : npy_source_fetch(&source, layout.data_offset + (request->first * row_bytes), wanted, request->out);
+    // The side of a whole read. The samples of a file or of a stored member lie in the file. Those of a member of
+    // Deflate lie in its stream. A member of another method leaves the side empty, and has no bridge
+    const int whole = (request->first == 0ULL) && (request->end == layout.extent.sizes[0u]);
+    const int stored = (source.memory == EMBED_NULL);
+    const SpliceSource splice = {request->tools,
+                                 request->path,
+                                 source.file_bytes,
+                                 stored ? (source.base + layout.data_offset) : source.run_at,
+                                 stored ? layout.data_bytes : source.run_bytes,
+                                 source.memory,
+                                 stored ? 0ULL : source.length,
+                                 stored ? 0ULL : layout.data_offset,
+                                 layout.big_endian,
+                                 layout.fortran_order,
+                                 &layout.extent};
+    if (request->side != EMBED_NULL)
+    {
+        EMBED_CALL(memor.set, MemoriaCfg, .dst = request->side, .bytes = EMBED_SIZEOF(*request->side), .val = 0);
+    }
+    const int sided = !copied || (request->side == EMBED_NULL) || !whole || (!stored && (source.run_bytes == 0ULL)) ||
+                      splice_side_taken(&splice, request->side, request->error);
     platform_cell_released(owned, platform_place_g_program_owner);
-    if (!copied)
+    if (!copied || !sided)
     {
         EMBED_CALL(memor.set, MemoriaCfg, .dst = request->out, .bytes = (embed_word)wanted, .val = 0);
         return -1LL;

@@ -15,6 +15,9 @@
 #define NPY_FORTRAN_BLOCK 16777216ULL
 #define NPY_BYTES_LIMIT 9223372036854775807ULL
 
+// The bytes of the array: `length` of them from `base` in the file, or from `memory` where an npz member inflates.
+// `file_bytes` is the whole file's. The member's stream of Deflate starts `run_at` bytes into the file and holds
+// `run_bytes`. Both are 0 where the member has no compression, the zip method 0
 typedef struct
 {
     const EngineIngestTools *tools;
@@ -22,6 +25,9 @@ typedef struct
     unsigned long long base;
     unsigned long long length;
     const unsigned char *memory;
+    unsigned long long file_bytes;
+    unsigned long long run_at;
+    unsigned long long run_bytes;
 } NpySource;
 
 typedef struct

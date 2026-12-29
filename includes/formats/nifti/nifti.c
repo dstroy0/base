@@ -7,6 +7,7 @@
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "embed_types.h"
 #include "memoria_operor/memoria_operor.h"
+#include "../splice/splice.h"
 
 #define NIFTI_ONE_HEADER 348ULL
 #define NIFTI_TWO_HEADER 540ULL
@@ -457,6 +458,44 @@ long nifti_describe(const EngineDescribeRequest *request)
     return 0L;
 }
 
+// The side of a whole read of one file: its raw samples, or the stream of its gzip member. A pair of .hdr and .img
+// makes the parent two files, and the bridge writes one. Such a pair leaves the side empty
+static unsigned int nifti_side(const EngineArrayRead *request, const NiftiLayout *layout, const NiftiSource *data)
+{
+    if (request->side == EMBED_NULL)
+    {
+        return 1u;
+    }
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = request->side, .bytes = EMBED_SIZEOF(*request->side), .val = 0);
+    const int whole = (request->first == 0ULL) && (request->end == layout->extent.sizes[0u]);
+    const long long size = request->tools->size(request->path);
+    if (!whole || (layout->paired != 0u) || (size < 0LL))
+    {
+        return 1u;
+    }
+    // a size of 0 or more converts to unsigned long long exactly
+    const unsigned long long file_bytes = (unsigned long long)size;
+    const int gzip = (data->memory != EMBED_NULL);
+    unsigned long long run_at = layout->data_offset;
+    unsigned long long run_bytes = layout->data_bytes;
+    if (gzip && !splice_gzip_run(request->tools, request->path, 0ULL, file_bytes, &run_at, &run_bytes))
+    {
+        return 1u;
+    }
+    const SpliceSource splice = {request->tools,
+                                 request->path,
+                                 file_bytes,
+                                 run_at,
+                                 run_bytes,
+                                 gzip ? data->memory : EMBED_NULL,
+                                 gzip ? data->length : 0ULL,
+                                 gzip ? layout->data_offset : 0ULL,
+                                 layout->big_endian,
+                                 0u,
+                                 &layout->extent};
+    return splice_side_taken(&splice, request->side, request->error) ? 1u : 0u;
+}
+
 long long nifti_read(const EngineArrayRead *request)
 {
     NiftiLayout layout = nifti_empty_layout;
@@ -471,7 +510,8 @@ long long nifti_read(const EngineArrayRead *request)
                        (request->end <= layout.extent.sizes[0u]);
     const unsigned long long wanted = agrees ? ((request->end - request->first) * row_bytes) : 0ULL;
     const int copied = agrees && (wanted <= request->out_capacity) &&
-                       nifti_fetch(&data, layout.data_offset + (request->first * row_bytes), wanted, request->out);
+                       nifti_fetch(&data, layout.data_offset + (request->first * row_bytes), wanted, request->out) &&
+                       nifti_side(request, &layout, &data);
     platform_cell_released(data.memory, platform_place_g_program_owner);
     platform_cell_released(image_path, platform_place_g_program_owner);
     if (!copied)

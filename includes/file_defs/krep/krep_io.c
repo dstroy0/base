@@ -495,17 +495,21 @@ int krep_crystal_head_from(const void *subject, KrepFileRead *crystal, const uns
         ((element_bytes == 1u) || (element_bytes == 2u) || (element_bytes == 4u) || (element_bytes == 8u)) &&
         (KREP_PARENT_ELEMENT_TYPE(stream->parent.element) <= 2u) && (stream->parent.channels != 0ULL) &&
         (stream->parent.channel < stream->parent.channels);
+    return ok && KREP_CHECK((lanes != 0ULL) && (stream->chunks <= lanes) && (stream->bits <= (64ULL * lanes)) &&
+                                parented && based && krep_ranks_held(stream),
+                            head, error, ENGINE_ERROR_LOGIC);
+}
+
+int krep_ranks_held(const EngineStream *stream)
+{
     // A stream of ranks codes an element of 4 or 8 bytes, with no basis. Its ranks' part ends within the stream, and
     // its table starts at the next limb. A head of no ranks holds no rank bits
+    const unsigned int element_bytes = KREP_PARENT_ELEMENT_BYTES(stream->parent.element);
     const unsigned long long rank_limb_bits = 32ULL * ((stream->rank_bits + 31ULL) / 32ULL);
-    const int ranked =
-        (stream->ranks == 0ULL)
-            ? (stream->rank_bits == 0ULL)
-            : ((stream->ranks <= KREP_RANKS_MOST) && (element_bytes >= 4u) && (stream->basis == 0ULL) &&
-               (stream->rank_bits != 0ULL) && (stream->rank_bits <= stream->bits) && (rank_limb_bits < stream->bits));
-    return ok && KREP_CHECK((lanes != 0ULL) && (stream->chunks <= lanes) && (stream->bits <= (64ULL * lanes)) &&
-                                parented && based && ranked,
-                            head, error, ENGINE_ERROR_LOGIC);
+    return (stream->ranks == 0ULL) ? (stream->rank_bits == 0ULL)
+                                   : ((stream->ranks <= KREP_RANKS_MOST) && (element_bytes >= 4u) &&
+                                      (stream->basis == 0ULL) && (stream->rank_bits != 0ULL) &&
+                                      (stream->rank_bits <= stream->bits) && (rank_limb_bits < stream->bits));
 }
 
 // the bytes of the file that a read has not reached; a read never passes the size

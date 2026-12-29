@@ -20,14 +20,16 @@ extern "C"
 
     long long blosclz_decode(const EngineBytesRequest *request);
 
-    // The parse of a Blosc1 chunk of LZ4 streams, which blosc_replay writes again from the bytes the chunk decodes to.
-    // The record holds the chunk's 16-byte header and its blocks' starts as the chunk holds them. Each stream of each
-    // block then gives its 4-byte size. A stream that LZ4 coded follows its size with a 4-byte acceleration.
+    // The parse of a Blosc1 chunk of LZ4 or blosclz streams, which blosc_replay writes again from the bytes the chunk
+    // decodes to. The record holds the chunk's 16-byte header and its blocks' starts as the chunk holds them. Each
+    // stream of each block then gives its 4-byte size. A stream that the codec coded follows its size with a 4-byte
+    // acceleration.
     //
     // Blosc codes a stream by LZ4's fast compressor at the acceleration its level gives. Where lz4_block_fast at the
     // acceleration writes the stream again, the record holds no more of it. After an acceleration of 0 comes the
-    // stream's LZ4 record (lz4.h). A stream that Blosc kept raw has neither, and nor has a chunk that Blosc copied
-    // whole. The parse tries `acceleration`, and 0 tries none
+    // stream's LZ4 record (lz4.h). A blosclz stream has an acceleration of 0, and the stream with the bytes of its
+    // literals taken out follows. A stream that Blosc kept raw has neither, and nor has a chunk that Blosc copied
+    // whole. The parse tries `acceleration` on LZ4 streams, and 0 tries none
     typedef struct
     {
         const unsigned char *chunk;

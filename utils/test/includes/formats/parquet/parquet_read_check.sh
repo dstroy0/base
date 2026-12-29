@@ -14,7 +14,8 @@ source "$TOP/utils/tools/toolchain_where.sh"
 source "$TOP/includes/build_sources.sh"
 cc -std=c11 "${FILE_DEFS_LTO_CC[@]}" "${PLATFORM_LINUX_WORDS[@]+"${PLATFORM_LINUX_WORDS[@]}"}" -O2 -Wall -Wextra \
     "${EXACT_TYPES_FLAGS[@]}" -o "$OUT/parquet_read_check" "$HERE/parquet_read_check.c" \
-    "$TOP/includes/formats/parquet"/parquet_*.c \
+    "$TOP/includes/formats/parquet"/parquet_*.c "$TOP/includes/codecs/snappy/snappy.c" \
+    "$TOP"/includes/codecs/zstd/zstd_*.c "$TOP"/deps/export/includes/codecs/zstd/zstd_*.c "$TOP/deps/export/includes/codecs/zip/zip_crc.c" \
     "${EXACT_TYPES_PLATFORM_PROGRAM[@]}" ||
     { echo "  build failed: parquet_read_check did not compile"; exit 2; }
 "$OUT/parquet_read_check" "$OUT/files"
