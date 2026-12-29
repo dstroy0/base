@@ -1,7 +1,8 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// windows_keychain.c: a secret in Windows' Credential Manager. It is a generic credential with the name "orior", its
-// service and its account, as "orior database" and a connection's account. It stays on this machine alone
+// windows_keychain.c: a secret in Windows' Credential Manager. It is a generic credential with the name of the program,
+// its service and its account, as "base database" and a connection's account. It stays on this machine alone. A program
+// with a second name reads and forgets a secret under that name too
 #include "base/pool/pool.h"
 #include "base/system_calls/system_calls.h"
 #include "program/program_names.h"
@@ -19,18 +20,30 @@
 typedef struct
 {
 #if (defined(_WIN32))
+    const char *front;
     const char *service;
     const char *account;
     wchar_t *name;
 #endif
 } WindowsKeychainCtx;
 
-// the credential's name for `account` of `service`, wide, into `name`, sized for PATH_MAX_LEN
+// the names that a secret can have: the name of the program, then its second name where it has one
+static const char *const s_keychain_fronts[] = {
+    PROGRAM_NAME,
+#if defined(PROGRAM_NAME_ALSO)
+    PROGRAM_NAME_ALSO,
+#endif
+};
+
+#define KEYCHAIN_FRONTS (EMBED_SIZEOF(s_keychain_fronts) / EMBED_SIZEOF(s_keychain_fronts[0]))
+
+// the credential's name for `account` of `service` under `front`, wide, into `name`, sized for PATH_MAX_LEN
 EMBED_INLINE void keychain_target(const WindowsKeychainCtx *args)
 {
     char text[PATH_MAX_LEN];
     VerbaLinea line = {text, EMBED_SIZEOF(text), 0ULL};
-    mmgr_line_put(&line, PROGRAM_NAME " ");
+    mmgr_line_put(&line, args->front);
+    mmgr_line_ch(&line, ' ');
     mmgr_line_put(&line, args->service);
     mmgr_line_ch(&line, ' ');
     mmgr_line_put(&line, args->account);
@@ -42,7 +55,8 @@ int command_line_keychain_store(const ErrMsgServiceCtx *args)
 {
     wchar_t name[PATH_MAX_LEN];
     wchar_t user[PATH_MAX_LEN];
-    EMBED_CALL(keychain_target, WindowsKeychainCtx, .service = args->service, .account = args->account, .name = name);
+    EMBED_CALL(keychain_target, WindowsKeychainCtx, .front = PROGRAM_NAME, .service = args->service,
+               .account = args->account, .name = name);
     (void)MultiByteToWideChar(CP_UTF8, 0u, args->account, -1, user, PATH_MAX_LEN);
     CREDENTIALW credential;
     memor.set(&(MemoriaCfg){.dst = &credential, .val = 0, .bytes = EMBED_SIZEOF(credential)});
@@ -70,9 +84,14 @@ int command_line_keychain_read(const ServiceCtx *args)
 {
     char *out = args->out;
     wchar_t name[PATH_MAX_LEN];
-    EMBED_CALL(keychain_target, WindowsKeychainCtx, .service = args->service, .account = args->account, .name = name);
     PCREDENTIALW found = EMBED_NULL;
-    if (!CredReadW(name, CRED_TYPE_GENERIC, 0u, &found) || (found == EMBED_NULL))
+    for (unsigned int at = 0u; (found == EMBED_NULL) && (at < KEYCHAIN_FRONTS); at += 1u)
+    {
+        EMBED_CALL(keychain_target, WindowsKeychainCtx, .front = s_keychain_fronts[at], .service = args->service,
+                   .account = args->account, .name = name);
+        found = CredReadW(name, CRED_TYPE_GENERIC, 0u, &found) ? found : EMBED_NULL;
+    }
+    if (found == EMBED_NULL)
     {
         return 0;
     }
@@ -87,8 +106,12 @@ int command_line_keychain_read(const ServiceCtx *args)
 int command_line_keychain_forget(const ErrMsgServiceCtx *args)
 {
     wchar_t name[PATH_MAX_LEN];
-    EMBED_CALL(keychain_target, WindowsKeychainCtx, .service = args->service, .account = args->account, .name = name);
-    (void)CredDeleteW(name, CRED_TYPE_GENERIC, 0u);
+    for (unsigned int at = 0u; at < KEYCHAIN_FRONTS; at += 1u)
+    {
+        EMBED_CALL(keychain_target, WindowsKeychainCtx, .front = s_keychain_fronts[at], .service = args->service,
+                   .account = args->account, .name = name);
+        (void)CredDeleteW(name, CRED_TYPE_GENERIC, 0u);
+    }
     return 1;
 }
 #endif
