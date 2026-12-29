@@ -1,10 +1,11 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// zstd_libzstd_check.c: zstd_libzstd_encode writes the frames of libzstd 1.5.2 to 1.5.7 byte for byte (zstd_libzstd.c).
+// zstd_libzstd_check.c: zstd_libzstd_encode writes the frames of libzstd 1.4.5 and 1.5.2 to 1.5.7 byte for byte
+// (zstd_libzstd.c).
 //
 // The expected frames come from libzstd itself, which zstd_libzstd_vectors.py runs outside this tree, and none is in
-// this source. Each record names the release that wrote it. Each input goes through levels -1 to 16, with a checksum
-// and without. A level that libzstd parses by btopt or past it must be an error, since the writer has no parse for it.
+// this source. Each record names the release that wrote it. Each input goes through levels -1 to 22, with a checksum
+// and without. A record of a path that the writer does not keep must be an error.
 //
 // Some inputs are empty or tiny, and some are one repeated byte over several blocks. Others are random bytes, text,
 // and image rows raw and under Predictor 2. Then come long runs of two bytes, and a repeat past the window of 2 MiB.

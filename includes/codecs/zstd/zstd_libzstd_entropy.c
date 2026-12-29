@@ -1,7 +1,7 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// zstd_libzstd_entropy.c: the literals and the sequences of a block coded as libzstd 1.5.2 to 1.5.7 code them, byte for
-// byte
+// zstd_libzstd_entropy.c: the literals and the sequences of a block coded as libzstd 1.4.5 and 1.5.2 to 1.5.7 code
+// them, byte for byte
 //
 // RFC 8878 fixes how a decoder reads a Huffman table and a table of a code's states, and leaves the writer free to
 // choose them. A block comes back byte for byte only where the writer makes the same choices as the one that wrote it.
@@ -10,6 +10,10 @@
 // of the Huffman nodes and the limit on the bits of a code. It also keeps the normalized counts and the choice of each
 // table. The order of the bits within each stream is the order libzstd writes them in, and where libzstd flushes them
 // changes no bit.
+//
+// Release 1.4.5 sorts the Huffman nodes by an insertion within buckets, and equal counts keep the order of their
+// symbols. It gives a rare symbol of each table of states the count -1. It reads no sample of the literals first, and
+// codes them by the rules of 1.5.2 otherwise.
 //
 // libzstd checks the room left at each step. A writer whose room is ZSTD_compressBound of its input never runs short,
 // and so the room changes none of its choices. This file writes as that writer does
@@ -29,6 +33,8 @@
 // the buckets of HUF_sort: one for each count below the cutoff, then one for each power of 2 above it
 #define ZSTD_LIBZSTD_RANKS 192u
 #define ZSTD_LIBZSTD_LOG_BUCKETS 158u
+// the buckets of HUF_sort of libzstd 1.4.5 (RANK_POSITION_TABLE_SIZE): one for the bits of each count
+#define ZSTD_LIBZSTD_RANKS_145 32u
 // the bits of each table of the sequences, then the largest code of each, and the largest offset code the predefined
 // distribution holds
 #define ZSTD_LIBZSTD_LL_LOG 9u
@@ -627,6 +633,41 @@ static void zstd_libzstd_sorted(ZstdLibzstdNode *nodes, const unsigned int *coun
     }
 }
 
+// HUF_sort of libzstd 1.4.5: a bucket for the bits of each count plus 1, the greatest first. Each symbol goes in after
+// each symbol of its bucket whose count is not less, and so equal counts keep the order of the symbols
+static void zstd_libzstd_sorted_145(ZstdLibzstdNode *nodes, const unsigned int *count, unsigned int max_symbol)
+{
+    ZstdLibzstdRank ranks[ZSTD_LIBZSTD_RANKS_145];
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = ranks, .bytes = EMBED_SIZEOF(ranks), .val = 0);
+    for (unsigned int n = 0u; n <= max_symbol; n += 1u)
+    {
+        const unsigned int rank = zstd_libzstd_high(count[n] + 1u);
+        ranks[rank].base = (unsigned short)(ranks[rank].base + 1u);
+    }
+    for (unsigned int n = ZSTD_LIBZSTD_RANKS_145 - 2u; n > 0u; n -= 1u)
+    {
+        ranks[n - 1u].base = (unsigned short)(ranks[n - 1u].base + ranks[n].base);
+    }
+    for (unsigned int n = 0u; n < ZSTD_LIBZSTD_RANKS_145; n += 1u)
+    {
+        ranks[n].curr = ranks[n].base;
+    }
+    for (unsigned int n = 0u; n <= max_symbol; n += 1u)
+    {
+        const unsigned int value = count[n];
+        const unsigned int rank = zstd_libzstd_high(value + 1u) + 1u;
+        unsigned int place = ranks[rank].curr;
+        ranks[rank].curr = (unsigned short)(ranks[rank].curr + 1u);
+        while ((place > ranks[rank].base) && (value > nodes[place - 1u].count))
+        {
+            nodes[place] = nodes[place - 1u];
+            place -= 1u;
+        }
+        nodes[place].count = value;
+        nodes[place].byte = (unsigned char)n;
+    }
+}
+
 // HUF_buildTree: the parents of the sorted nodes, and each node's bits from the root. Where libzstd reads a barrier
 // node of the largest count before the first symbol, the test of low_s >= 0 makes the same choice. The answer is the
 // last symbol that occurs, or -1 where fewer than two symbols occur. A literals' section of one symbol goes as one
@@ -795,14 +836,21 @@ static unsigned int zstd_libzstd_height_set(ZstdLibzstdNode *nodes, unsigned int
     return target;
 }
 
-// HUF_buildCTable_wksp: the Huffman table of `count`, its codes in symbol order within each length. The answer is
-// its most bits, or 0 where libzstd gives an error
+// HUF_buildCTable_wksp: the Huffman table of `count`, its codes in symbol order within each length. The sort is the
+// sort of the release. The answer is its most bits, or 0 where libzstd gives an error
 static unsigned int zstd_libzstd_huffman_built(ZstdLibzstdHuffman *table, const unsigned int *count,
-                                               unsigned int max_symbol, unsigned int bits_max)
+                                               unsigned int max_symbol, unsigned int bits_max, unsigned int release)
 {
     ZstdLibzstdNode nodes[ZSTD_LIBZSTD_NODES];
     EMBED_CALL(memor.set, MemoriaCfg, .dst = nodes, .bytes = EMBED_SIZEOF(nodes), .val = 0);
-    zstd_libzstd_sorted(nodes, count, max_symbol);
+    if (release == ZSTD_LIBZSTD_RELEASE_145)
+    {
+        zstd_libzstd_sorted_145(nodes, count, max_symbol);
+    }
+    else
+    {
+        zstd_libzstd_sorted(nodes, count, max_symbol);
+    }
     const int non_null = zstd_libzstd_tree_built(nodes, max_symbol);
     if (non_null < 0)
     {
@@ -920,9 +968,10 @@ static unsigned long long zstd_libzstd_fse_coded(unsigned char *out, unsigned lo
 }
 
 // HUF_compressWeights: the weights coded by a table of states into `out`. Its bytes, 1 where one weight fills them,
-// 0 where coding saves nothing, or ZSTD_LIBZSTD_HUF_FAILED
+// 0 where coding saves nothing, or ZSTD_LIBZSTD_HUF_FAILED. A rare weight takes the count -1 in 1.4.5 only
 static unsigned long long zstd_libzstd_weights_coded(unsigned char *out, unsigned long long room,
-                                                     const unsigned char *weights, unsigned long long length)
+                                                     const unsigned char *weights, unsigned long long length,
+                                                     unsigned int release)
 {
     if (length <= 1ULL)
     {
@@ -941,7 +990,8 @@ static unsigned long long zstd_libzstd_weights_coded(unsigned char *out, unsigne
     }
     const unsigned int log = zstd_libzstd_fse_log(ZSTD_LIBZSTD_WEIGHTS_LOG, length, max_symbol, 2u);
     short norm[ZSTD_LIBZSTD_HUFFMAN_LOG_MAX + 1u] = {0};
-    if (zstd_libzstd_normalized(norm, log, count, length, max_symbol, 0u) != 0)
+    if (zstd_libzstd_normalized(norm, log, count, length, max_symbol,
+                                (release == ZSTD_LIBZSTD_RELEASE_145) ? 1u : 0u) != 0)
     {
         return ZSTD_LIBZSTD_HUF_FAILED;
     }
@@ -958,7 +1008,8 @@ static unsigned long long zstd_libzstd_weights_coded(unsigned char *out, unsigne
 
 // HUF_writeCTable_wksp: the description of `table` into `out`, its weights coded by a table of states where that is
 // short enough, and 4 bits each where it is not. Its bytes, or ZSTD_LIBZSTD_HUF_FAILED
-static unsigned long long zstd_libzstd_huffman_written(unsigned char *out, const ZstdLibzstdHuffman *table)
+static unsigned long long zstd_libzstd_huffman_written(unsigned char *out, const ZstdLibzstdHuffman *table,
+                                                       unsigned int release)
 {
     unsigned char weight_of[ZSTD_LIBZSTD_HUFFMAN_LOG_MAX + 1u];
     unsigned char weights[ZSTD_HUFFMAN_WEIGHTS];
@@ -973,7 +1024,7 @@ static unsigned long long zstd_libzstd_huffman_written(unsigned char *out, const
         weights[n] = weight_of[table->bits[n]];
     }
     // libzstd keeps coded weights only below 128 bytes. A room of 128 therefore changes no choice of libzstd
-    const unsigned long long coded = zstd_libzstd_weights_coded(out + 1, 128ULL, weights, max_symbol);
+    const unsigned long long coded = zstd_libzstd_weights_coded(out + 1, 128ULL, weights, max_symbol, release);
     if (coded == ZSTD_LIBZSTD_HUF_FAILED)
     {
         return ZSTD_LIBZSTD_HUF_FAILED;
@@ -999,7 +1050,7 @@ static unsigned long long zstd_libzstd_huffman_written(unsigned char *out, const
 // HUF_optimalTableLog with HUF_flags_optimalDepth, which btultra and btultra2 set. Each try builds the table at a most
 // bits from the fewest that hold the symbols up to 11. The answer is the most bits whose table and description take the
 // fewest bytes. A table that takes fewer bits than its try, or bytes that grow past the best by 2, end the search
-static unsigned int zstd_libzstd_huffman_depth(const unsigned int *count, unsigned int max_symbol)
+static unsigned int zstd_libzstd_huffman_depth(const unsigned int *count, unsigned int max_symbol, unsigned int release)
 {
     unsigned int symbols = 0u;
     for (unsigned int s = 0u; s <= max_symbol; s += 1u)
@@ -1013,7 +1064,7 @@ static unsigned int zstd_libzstd_huffman_depth(const unsigned int *count, unsign
     {
         ZstdLibzstdHuffman probe;
         EMBED_CALL(memor.set, MemoriaCfg, .dst = &probe, .bytes = EMBED_SIZEOF(probe), .val = 0);
-        const unsigned int most = zstd_libzstd_huffman_built(&probe, count, max_symbol, log);
+        const unsigned int most = zstd_libzstd_huffman_built(&probe, count, max_symbol, log, release);
         if (most == 0u)
         {
             continue;
@@ -1023,7 +1074,7 @@ static unsigned int zstd_libzstd_huffman_depth(const unsigned int *count, unsign
             break;
         }
         unsigned char description[ZSTD_HUFFMAN_WEIGHTS];
-        const unsigned long long described = zstd_libzstd_huffman_written(description, &probe);
+        const unsigned long long described = zstd_libzstd_huffman_written(description, &probe, release);
         if (described == ZSTD_LIBZSTD_HUF_FAILED)
         {
             continue;
@@ -1101,13 +1152,14 @@ static unsigned long long zstd_libzstd_huffman_streams(ZstdWriter *writer, unsig
 }
 
 // HUF_compress_internal: the literals coded behind a new table, or behind the one before where that is no longer. The
-// writer stands past the literals' header. A new table tries each depth where `deep` is 1. The answer is the bytes
-// written, 1 where one byte fills the literals, 0 where coding saves too little, or ZSTD_LIBZSTD_HUF_FAILED
+// writer stands past the literals' header. A new table tries each depth where `deep` is 1, and takes the sort of
+// `release`. The answer is the bytes written, 1 where one byte fills the literals, 0 where coding saves too little, or
+// ZSTD_LIBZSTD_HUF_FAILED
 static unsigned long long zstd_libzstd_huffman_coded(ZstdWriter *writer, const unsigned char *bytes,
                                                      unsigned long long length, unsigned int four,
                                                      ZstdLibzstdHuffman *table, unsigned int *repeat,
                                                      unsigned int prefer_repeat, unsigned int suspect,
-                                                     unsigned int deep)
+                                                     unsigned int deep, unsigned int release)
 {
     if ((prefer_repeat != 0u) && (*repeat == ZSTD_LIBZSTD_REPEAT_VALID))
     {
@@ -1146,18 +1198,18 @@ static unsigned long long zstd_libzstd_huffman_coded(ZstdWriter *writer, const u
     {
         return zstd_libzstd_huffman_streams(writer, 0ULL, bytes, length, four, table);
     }
-    const unsigned int log = (deep != 0u) ? zstd_libzstd_huffman_depth(count, max_symbol)
+    const unsigned int log = (deep != 0u) ? zstd_libzstd_huffman_depth(count, max_symbol, release)
                                           : zstd_libzstd_fse_log(ZSTD_LIBZSTD_HUFFMAN_LOG, length, max_symbol, 1u);
     // the new table's codes past its largest symbol stay 0, which libzstd's leaves as they fell
     ZstdLibzstdHuffman fresh;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &fresh, .bytes = EMBED_SIZEOF(fresh), .val = 0);
-    const unsigned int most = zstd_libzstd_huffman_built(&fresh, count, max_symbol, log);
+    const unsigned int most = zstd_libzstd_huffman_built(&fresh, count, max_symbol, log, release);
     if (most == 0u)
     {
         return ZSTD_LIBZSTD_HUF_FAILED;
     }
     unsigned char description[ZSTD_HUFFMAN_WEIGHTS];
-    const unsigned long long described = zstd_libzstd_huffman_written(description, &fresh);
+    const unsigned long long described = zstd_libzstd_huffman_written(description, &fresh, release);
     if (described == ZSTD_LIBZSTD_HUF_FAILED)
     {
         return ZSTD_LIBZSTD_HUF_FAILED;
@@ -1245,10 +1297,16 @@ unsigned long long zstd_libzstd_gain(unsigned long long size, unsigned int strat
     return (size >> shift) + 2ULL;
 }
 
+// 1 where the release is 1.5.2 or 1.4.5. These two releases code the literals by the same rules
+static unsigned int zstd_libzstd_before_154(unsigned int release)
+{
+    return ((release == ZSTD_LIBZSTD_RELEASE_152) || (release == ZSTD_LIBZSTD_RELEASE_145)) ? 1u : 0u;
+}
+
 // 1 where the Huffman table of the literals tries each depth (HUF_flags_optimalDepth): btultra and btultra2 from 1.5.4
 static unsigned int zstd_libzstd_deep(unsigned int strategy, unsigned int release)
 {
-    return ((strategy >= ZSTD_LIBZSTD_BTULTRA) && (release != ZSTD_LIBZSTD_RELEASE_152)) ? 1u : 0u;
+    return ((strategy >= ZSTD_LIBZSTD_BTULTRA) && (zstd_libzstd_before_154(release) == 0u)) ? 1u : 0u;
 }
 
 // ZSTD_compressLiterals: the literals' section, raw, one repeated byte, or coded by Huffman. `next` takes the table
@@ -1261,12 +1319,12 @@ int zstd_libzstd_literals_put(ZstdWriter *writer, const unsigned char *literals,
     unsigned int single = (count < 256ULL) ? 1u : 0u;
     next->huffman = previous->huffman;
     next->huffman_repeat = previous->huffman_repeat;
-    // ZSTD_minLiteralsToCompress: fewer literals than this are not worth a table. 1.5.2 sends 63 literals or fewer raw,
-    // and 6 or fewer after a valid table
+    // ZSTD_minLiteralsToCompress: fewer literals than this are not worth a table. 1.5.2 and 1.4.5 send 63 literals or
+    // fewer raw, and 6 or fewer after a valid table
     const unsigned int valid = (previous->huffman_repeat == ZSTD_LIBZSTD_REPEAT_VALID) ? 1u : 0u;
     const unsigned int shift = ((9u - strategy) < 3u) ? (9u - strategy) : 3u;
     unsigned long long least = (valid != 0u) ? 6ULL : (8ULL << shift);
-    least = (release == ZSTD_LIBZSTD_RELEASE_152) ? ((valid != 0u) ? 7ULL : 64ULL) : least;
+    least = (zstd_libzstd_before_154(release) != 0u) ? ((valid != 0u) ? 7ULL : 64ULL) : least;
     if ((raw != 0u) || (count < least))
     {
         zstd_libzstd_literals_raw(writer, literals, count);
@@ -1287,7 +1345,7 @@ int zstd_libzstd_literals_put(ZstdWriter *writer, const unsigned char *literals,
     }
     const unsigned long long coded =
         zstd_libzstd_huffman_coded(writer, literals, count, (single != 0u) ? 0u : 1u, &next->huffman, &repeat,
-                                   prefer_repeat, suspect, zstd_libzstd_deep(strategy, release));
+                                   prefer_repeat, suspect, zstd_libzstd_deep(strategy, release), release);
     const unsigned int type =
         (repeat != ZSTD_LIBZSTD_REPEAT_NONE) ? ZSTD_LIBZSTD_SET_REPEAT : ZSTD_LIBZSTD_SET_COMPRESSED;
     writer->written = start;
@@ -1298,9 +1356,9 @@ int zstd_libzstd_literals_put(ZstdWriter *writer, const unsigned char *literals,
         zstd_libzstd_literals_raw(writer, literals, count);
         return writer->overflow == 0;
     }
-    // 1.5.2 sends one repeated byte wherever Huffman codes the literals in 1 byte
+    // 1.5.2 and 1.4.5 send one repeated byte wherever Huffman codes the literals in 1 byte
     if ((coded == 1ULL) &&
-        ((release == ZSTD_LIBZSTD_RELEASE_152) || (count >= 8ULL) || zstd_libzstd_all_same(literals, count)))
+        ((zstd_libzstd_before_154(release) != 0u) || (count >= 8ULL) || zstd_libzstd_all_same(literals, count)))
     {
         next->huffman = previous->huffman;
         zstd_libzstd_plain_head(writer, ZSTD_LIBZSTD_SET_RLE, count);
@@ -1474,14 +1532,22 @@ static unsigned long long zstd_libzstd_cost_repeat(const ZstdLibzstdFse *table, 
     return cost >> 8u;
 }
 
+// ZSTD_useLowProbCount: 1 where a rare code of a table of `total` sequences takes the count -1, and 0 where it takes
+// 1. From 1.5.2, a table of 2048 sequences or more takes -1. Release 1.4.5 gives -1 to each rare code
+static unsigned int zstd_libzstd_low_share(unsigned long long total, unsigned int release)
+{
+    return ((release == ZSTD_LIBZSTD_RELEASE_145) || (total >= 2048ULL)) ? 1u : 0u;
+}
+
 // ZSTD_NCountCost, then ZSTD_entropyCost: the bits of the description of a table of the counts, and of the counts
 // under that table by their shares alone
 static unsigned long long zstd_libzstd_cost_compressed(const ZstdLibzstdCode *code, const unsigned int *count,
-                                                       unsigned int max, unsigned long long sequences)
+                                                       unsigned int max, unsigned long long sequences,
+                                                       unsigned int release)
 {
     short norm[ZSTD_LIBZSTD_FSE_SYMBOLS] = {0};
     const unsigned int log = zstd_libzstd_fse_log(code->log, sequences, max, 2u);
-    if (zstd_libzstd_normalized(norm, log, count, sequences, max, (sequences >= 2048ULL) ? 1u : 0u) != 0)
+    if (zstd_libzstd_normalized(norm, log, count, sequences, max, zstd_libzstd_low_share(sequences, release)) != 0)
     {
         return ZSTD_LIBZSTD_COST_FAILED;
     }
@@ -1506,14 +1572,15 @@ static unsigned long long zstd_libzstd_cost_compressed(const ZstdLibzstdCode *co
 // predefined table, the table before and a new table wins, in that order where two cost the same
 static unsigned int zstd_libzstd_table_weighed(unsigned int *repeat, const unsigned int *count, unsigned int max,
                                                unsigned long long sequences, const ZstdLibzstdCode *code,
-                                               unsigned int default_allowed, const ZstdLibzstdFse *previous)
+                                               unsigned int default_allowed, const ZstdLibzstdFse *previous,
+                                               unsigned int release)
 {
     const unsigned long long basic =
         (default_allowed != 0u) ? zstd_libzstd_cost_basic(code, count, max) : ZSTD_LIBZSTD_COST_FAILED;
     const unsigned long long again = (*repeat != ZSTD_LIBZSTD_REPEAT_NONE)
                                          ? zstd_libzstd_cost_repeat(previous, count, max)
                                          : ZSTD_LIBZSTD_COST_FAILED;
-    const unsigned long long fresh = zstd_libzstd_cost_compressed(code, count, max, sequences);
+    const unsigned long long fresh = zstd_libzstd_cost_compressed(code, count, max, sequences, release);
     if ((basic <= again) && (basic <= fresh))
     {
         *repeat = ZSTD_LIBZSTD_REPEAT_NONE;
@@ -1532,7 +1599,7 @@ static unsigned int zstd_libzstd_table_weighed(unsigned int *repeat, const unsig
 static long long zstd_libzstd_code_table(ZstdWriter *writer, ZstdLibzstdFse *table, unsigned int type,
                                          unsigned int *count, unsigned int max, const unsigned char *codes,
                                          unsigned long long sequences, const ZstdLibzstdCode *code,
-                                         const ZstdLibzstdFse *previous)
+                                         const ZstdLibzstdFse *previous, unsigned int release)
 {
     short norm[ZSTD_LIBZSTD_FSE_SYMBOLS] = {0};
     if (type == ZSTD_LIBZSTD_SET_RLE)
@@ -1563,7 +1630,7 @@ static long long zstd_libzstd_code_table(ZstdWriter *writer, ZstdLibzstdFse *tab
         count[codes[sequences - 1ULL]] -= 1u;
         total -= 1ULL;
     }
-    if (zstd_libzstd_normalized(norm, log, count, total, max, (total >= 2048ULL) ? 1u : 0u) != 0)
+    if (zstd_libzstd_normalized(norm, log, count, total, max, zstd_libzstd_low_share(total, release)) != 0)
     {
         return -1LL;
     }
@@ -1622,7 +1689,8 @@ static unsigned long long zstd_libzstd_sequences_coded(ZstdWriter *writer, const
 static int zstd_libzstd_code_put(ZstdWriter *writer, const unsigned char *codes, unsigned long long sequences,
                                  const ZstdLibzstdCode *code, const ZstdLibzstdFse *previous,
                                  unsigned int previous_repeat, ZstdLibzstdFse *table, unsigned int *repeat,
-                                 unsigned int strategy, unsigned int *mode, unsigned long long *last_count)
+                                 unsigned int strategy, unsigned int release, unsigned int *mode,
+                                 unsigned long long *last_count)
 {
     unsigned int count[ZSTD_LIBZSTD_FSE_SYMBOLS];
     unsigned int max = code->max;
@@ -1631,8 +1699,9 @@ static int zstd_libzstd_code_put(ZstdWriter *writer, const unsigned char *codes,
     *repeat = previous_repeat;
     *mode = ((strategy < ZSTD_LIBZSTD_LAZY) || (most == sequences))
                 ? zstd_libzstd_table_chosen(repeat, most, sequences, code->default_log, default_allowed, strategy)
-                : zstd_libzstd_table_weighed(repeat, count, max, sequences, code, default_allowed, previous);
-    const long long size = zstd_libzstd_code_table(writer, table, *mode, count, max, codes, sequences, code, previous);
+                : zstd_libzstd_table_weighed(repeat, count, max, sequences, code, default_allowed, previous, release);
+    const long long size =
+        zstd_libzstd_code_table(writer, table, *mode, count, max, codes, sequences, code, previous, release);
     if (size < 0LL)
     {
         return 0;
@@ -1648,24 +1717,25 @@ static int zstd_libzstd_code_put(ZstdWriter *writer, const unsigned char *codes,
 // takes the mode of each. 0 where libzstd gives an error
 static int zstd_libzstd_tables_put(ZstdWriter *writer, const ZstdLibzstdSequences *block,
                                    const ZstdLibzstdEntropy *previous, ZstdLibzstdEntropy *next, unsigned int strategy,
-                                   unsigned int *modes, unsigned long long *last_count)
+                                   unsigned int release, unsigned int *modes, unsigned long long *last_count)
 {
     const unsigned long long count = block->count;
     return zstd_libzstd_code_put(writer, block->literal_codes, count, &zstd_libzstd_literal_table,
                                  &previous->literal_lengths, previous->literal_lengths_repeat, &next->literal_lengths,
-                                 &next->literal_lengths_repeat, strategy, &modes[0], last_count) &&
+                                 &next->literal_lengths_repeat, strategy, release, &modes[0], last_count) &&
            zstd_libzstd_code_put(writer, block->offset_codes, count, &zstd_libzstd_offset_table, &previous->offsets,
-                                 previous->offsets_repeat, &next->offsets, &next->offsets_repeat, strategy, &modes[1],
-                                 last_count) &&
+                                 previous->offsets_repeat, &next->offsets, &next->offsets_repeat, strategy, release,
+                                 &modes[1], last_count) &&
            zstd_libzstd_code_put(writer, block->match_codes, count, &zstd_libzstd_match_table, &previous->match_lengths,
                                  previous->match_lengths_repeat, &next->match_lengths, &next->match_lengths_repeat,
-                                 strategy, &modes[2], last_count);
+                                 strategy, release, &modes[2], last_count);
 }
 
 // ZSTD_entropyCompressSeqStore_internal past the literals: the count of the sequences, their tables and their stream.
 // The answer is 1, 0 where the block must go raw instead, or -1 where libzstd gives an error
 int zstd_libzstd_sequences_put(ZstdWriter *writer, const ZstdLibzstdSequences *block,
-                               const ZstdLibzstdEntropy *previous, ZstdLibzstdEntropy *next, unsigned int strategy)
+                               const ZstdLibzstdEntropy *previous, ZstdLibzstdEntropy *next, unsigned int strategy,
+                               unsigned int release)
 {
     const unsigned long long count = block->count;
     if (count < 128ULL)
@@ -1697,7 +1767,7 @@ int zstd_libzstd_sequences_put(ZstdWriter *writer, const ZstdLibzstdSequences *b
     zstd_bytes_put(writer, 0ULL, 1u);
     unsigned int modes[3] = {0u, 0u, 0u};
     unsigned long long last_count = 0ULL;
-    if (!zstd_libzstd_tables_put(writer, block, previous, next, strategy, modes, &last_count))
+    if (!zstd_libzstd_tables_put(writer, block, previous, next, strategy, release, modes, &last_count))
     {
         return -1;
     }
@@ -1745,16 +1815,16 @@ static unsigned long long zstd_libzstd_literals_estimated(const unsigned char *l
         repeat = ZSTD_LIBZSTD_REPEAT_NONE;
     }
     const unsigned int log = (zstd_libzstd_deep(strategy, release) != 0u)
-                                 ? zstd_libzstd_huffman_depth(histogram, max_symbol)
+                                 ? zstd_libzstd_huffman_depth(histogram, max_symbol, release)
                                  : zstd_libzstd_fse_log(ZSTD_LIBZSTD_HUFFMAN_LOG, count, max_symbol, 1u);
     ZstdLibzstdHuffman fresh;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &fresh, .bytes = EMBED_SIZEOF(fresh), .val = 0);
-    if (zstd_libzstd_huffman_built(&fresh, histogram, max_symbol, log) == 0u)
+    if (zstd_libzstd_huffman_built(&fresh, histogram, max_symbol, log, release) == 0u)
     {
         return ZSTD_LIBZSTD_COST_FAILED;
     }
     unsigned char description[ZSTD_HUFFMAN_WEIGHTS];
-    const unsigned long long described = zstd_libzstd_huffman_written(description, &fresh);
+    const unsigned long long described = zstd_libzstd_huffman_written(description, &fresh, release);
     if (described == ZSTD_LIBZSTD_HUF_FAILED)
     {
         return ZSTD_LIBZSTD_COST_FAILED;
@@ -1831,7 +1901,7 @@ unsigned long long zstd_libzstd_block_estimated(const unsigned char *literals, u
     ZstdLibzstdEntropy next;
     unsigned int modes[3] = {0u, 0u, 0u};
     unsigned long long last_count = 0ULL;
-    if (!zstd_libzstd_tables_put(&writer, block, previous, &next, strategy, modes, &last_count))
+    if (!zstd_libzstd_tables_put(&writer, block, previous, &next, strategy, release, modes, &last_count))
     {
         return ZSTD_LIBZSTD_ESTIMATE_FAILED;
     }

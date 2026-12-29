@@ -18,10 +18,10 @@
 // each depth of the Huffman table of the literals. Btultra2 parses the first block twice. Where the window holds 128
 // KiB, the parsed block can split into parts, and each part goes as a block of its own.
 //
-// Releases 1.5.2 and 1.5.4 to 1.5.7 write frames of their own. The recipe's release 0 names 1.5.6, 1 names 1.5.7, 2
-// names 1.5.5, 3 names 1.5.4 and 4 names 1.5.2. Below btopt, 1.5.5 and 1.5.6 write the same frames. From btopt up,
-// 1.5.2, 1.5.4 and 1.5.5 parse by sequences, a match and the literals before it. Releases 1.5.6 and 1.5.7 parse by
-// stretches, a match and the literals after it.
+// Releases 1.4.5, 1.5.2 and 1.5.4 to 1.5.7 write frames of their own. The recipe's release 0 names 1.5.6, 1 names
+// 1.5.7, 2 names 1.5.5, 3 names 1.5.4, 4 names 1.5.2 and 5 names 1.4.5. Below btopt, 1.5.5 and 1.5.6 write the same
+// frames. From btopt up, 1.5.2, 1.5.4 and 1.5.5 parse by sequences, a match and the literals before it. Releases 1.5.6
+// and 1.5.7 parse by stretches, a match and the literals after it.
 //
 // Release 1.5.4 differs from 1.5.5 in its lazy searches. Its row search takes no salt, and it keeps the head of each
 // row apart from the tags. It has no lazy skip. Its split reads the literals' length of a sequence in 16 bits.
@@ -33,6 +33,11 @@
 // The optimal parse of 1.5.2 takes fixed prices up to a first block of 1 KiB. There, each byte counts 1 at least, and
 // a literal can cost less than a bit. Its literals take no table below 64 bytes, and btultra tries one depth of the
 // table only.
+//
+// Release 1.4.5 takes a table of levels of its own. Its lazy search has no rows, and its chain never reaches the
+// window's lowest index. Its parse and its repeat offsets follow 1.5.2. Its Huffman tables and its tables
+// of states differ, as zstd_libzstd_entropy.c states. Of 1.4.5, the writer gives the greedy, lazy and lazy2 searches,
+// and refuses each other strategy.
 //
 // Release 1.5.7 differs from 1.5.6 in two more ways. Its double-fast search takes a match at the lowest index of the
 // window too. It takes a long match a byte on only where it is longer than the short match. Each full block after the
@@ -213,6 +218,41 @@ static const unsigned short zstd_libzstd_levels[4][ZSTD_LIBZSTD_LEVEL_MAX + 1][7
      {14u, 15u, 15u, 7u, 3u, 256u, 9u}, {14u, 15u, 15u, 8u, 3u, 256u, 9u}, {14u, 15u, 15u, 8u, 3u, 512u, 9u},
      {14u, 15u, 15u, 9u, 3u, 512u, 9u}, {14u, 15u, 15u, 10u, 3u, 999u, 9u}}};
 
+// The same table of libzstd 1.4.5 (zstd_compress.c), in the same shape
+static const unsigned short zstd_libzstd_levels_145[4][ZSTD_LIBZSTD_LEVEL_MAX + 1][7] = {
+    {{19u, 12u, 13u, 1u, 6u, 1u, 1u},   {19u, 13u, 14u, 1u, 7u, 0u, 1u},   {20u, 15u, 16u, 1u, 6u, 0u, 1u},
+     {21u, 16u, 17u, 1u, 5u, 0u, 2u},   {21u, 18u, 18u, 1u, 5u, 0u, 2u},   {21u, 18u, 19u, 2u, 5u, 2u, 3u},
+     {21u, 19u, 19u, 3u, 5u, 4u, 3u},   {21u, 19u, 19u, 3u, 5u, 8u, 4u},   {21u, 19u, 19u, 3u, 5u, 16u, 5u},
+     {21u, 19u, 20u, 4u, 5u, 16u, 5u},  {22u, 20u, 21u, 4u, 5u, 16u, 5u},  {22u, 21u, 22u, 4u, 5u, 16u, 5u},
+     {22u, 21u, 22u, 5u, 5u, 16u, 5u},  {22u, 21u, 22u, 5u, 5u, 32u, 6u},  {22u, 22u, 23u, 5u, 5u, 32u, 6u},
+     {22u, 23u, 23u, 6u, 5u, 32u, 6u},  {22u, 22u, 22u, 5u, 5u, 48u, 7u},  {23u, 23u, 22u, 5u, 4u, 64u, 7u},
+     {23u, 23u, 22u, 6u, 3u, 64u, 8u},  {23u, 24u, 22u, 7u, 3u, 256u, 9u}, {25u, 25u, 23u, 7u, 3u, 256u, 9u},
+     {26u, 26u, 24u, 7u, 3u, 512u, 9u}, {27u, 27u, 25u, 9u, 3u, 999u, 9u}},
+    {{18u, 12u, 13u, 1u, 5u, 1u, 1u},    {18u, 13u, 14u, 1u, 6u, 0u, 1u},   {18u, 14u, 14u, 1u, 5u, 0u, 2u},
+     {18u, 16u, 16u, 1u, 4u, 0u, 2u},    {18u, 16u, 17u, 2u, 5u, 2u, 3u},   {18u, 18u, 18u, 3u, 5u, 2u, 3u},
+     {18u, 18u, 19u, 3u, 5u, 4u, 4u},    {18u, 18u, 19u, 4u, 4u, 4u, 4u},   {18u, 18u, 19u, 4u, 4u, 8u, 5u},
+     {18u, 18u, 19u, 5u, 4u, 8u, 5u},    {18u, 18u, 19u, 6u, 4u, 8u, 5u},   {18u, 18u, 19u, 5u, 4u, 12u, 6u},
+     {18u, 19u, 19u, 7u, 4u, 12u, 6u},   {18u, 18u, 19u, 4u, 4u, 16u, 7u},  {18u, 18u, 19u, 4u, 3u, 32u, 7u},
+     {18u, 18u, 19u, 6u, 3u, 128u, 7u},  {18u, 19u, 19u, 6u, 3u, 128u, 8u}, {18u, 19u, 19u, 8u, 3u, 256u, 8u},
+     {18u, 19u, 19u, 6u, 3u, 128u, 9u},  {18u, 19u, 19u, 8u, 3u, 256u, 9u}, {18u, 19u, 19u, 10u, 3u, 512u, 9u},
+     {18u, 19u, 19u, 12u, 3u, 512u, 9u}, {18u, 19u, 19u, 13u, 3u, 999u, 9u}},
+    {{17u, 12u, 12u, 1u, 5u, 1u, 1u},    {17u, 12u, 13u, 1u, 6u, 0u, 1u},   {17u, 13u, 15u, 1u, 5u, 0u, 1u},
+     {17u, 15u, 16u, 2u, 5u, 0u, 2u},    {17u, 17u, 17u, 2u, 4u, 0u, 2u},   {17u, 16u, 17u, 3u, 4u, 2u, 3u},
+     {17u, 17u, 17u, 3u, 4u, 4u, 4u},    {17u, 17u, 17u, 3u, 4u, 8u, 5u},   {17u, 17u, 17u, 4u, 4u, 8u, 5u},
+     {17u, 17u, 17u, 5u, 4u, 8u, 5u},    {17u, 17u, 17u, 6u, 4u, 8u, 5u},   {17u, 17u, 17u, 5u, 4u, 8u, 6u},
+     {17u, 18u, 17u, 7u, 4u, 12u, 6u},   {17u, 18u, 17u, 3u, 4u, 12u, 7u},  {17u, 18u, 17u, 4u, 3u, 32u, 7u},
+     {17u, 18u, 17u, 6u, 3u, 256u, 7u},  {17u, 18u, 17u, 6u, 3u, 128u, 8u}, {17u, 18u, 17u, 8u, 3u, 256u, 8u},
+     {17u, 18u, 17u, 10u, 3u, 512u, 8u}, {17u, 18u, 17u, 5u, 3u, 256u, 9u}, {17u, 18u, 17u, 7u, 3u, 512u, 9u},
+     {17u, 18u, 17u, 9u, 3u, 512u, 9u},  {17u, 18u, 17u, 11u, 3u, 999u, 9u}},
+    {{14u, 12u, 13u, 1u, 5u, 1u, 1u},   {14u, 14u, 15u, 1u, 5u, 0u, 1u},   {14u, 14u, 15u, 1u, 4u, 0u, 1u},
+     {14u, 14u, 15u, 2u, 4u, 0u, 2u},   {14u, 14u, 14u, 4u, 4u, 2u, 3u},   {14u, 14u, 14u, 3u, 4u, 4u, 4u},
+     {14u, 14u, 14u, 4u, 4u, 8u, 5u},   {14u, 14u, 14u, 6u, 4u, 8u, 5u},   {14u, 14u, 14u, 8u, 4u, 8u, 5u},
+     {14u, 15u, 14u, 5u, 4u, 8u, 6u},   {14u, 15u, 14u, 9u, 4u, 8u, 6u},   {14u, 15u, 14u, 3u, 4u, 12u, 7u},
+     {14u, 15u, 14u, 4u, 3u, 24u, 7u},  {14u, 15u, 14u, 5u, 3u, 32u, 8u},  {14u, 15u, 15u, 6u, 3u, 64u, 8u},
+     {14u, 15u, 15u, 7u, 3u, 256u, 8u}, {14u, 15u, 15u, 5u, 3u, 48u, 9u},  {14u, 15u, 15u, 6u, 3u, 128u, 9u},
+     {14u, 15u, 15u, 7u, 3u, 256u, 9u}, {14u, 15u, 15u, 8u, 3u, 256u, 9u}, {14u, 15u, 15u, 8u, 3u, 512u, 9u},
+     {14u, 15u, 15u, 9u, 3u, 512u, 9u}, {14u, 15u, 15u, 10u, 3u, 999u, 9u}}};
+
 // The repeat offsets and the entropy tables a block leaves (ZSTD_compressedBlockState_t)
 typedef struct
 {
@@ -358,21 +398,30 @@ typedef struct
     unsigned int overflow;
 } ZstdLibzstdFrame;
 
-// 1 where the frame's release is 1.5.4 or 1.5.2, which share the rows, the parse and the split of 1.5.4
+// 1 where the frame's release is 1.5.2 or 1.4.5, which share the lazy parse and its repeat offsets
+static int zstd_libzstd_before_154(const ZstdLibzstdFrame *f)
+{
+    return (f->release == ZSTD_LIBZSTD_RELEASE_152) || (f->release == ZSTD_LIBZSTD_RELEASE_145);
+}
+
+// 1 where the frame's release is 1.5.4, 1.5.2 or 1.4.5. These take no salt in a row and no lazy skip. 1.5.4 and 1.5.2
+// share the rows, the optimal parse and the split of 1.5.4. Release 1.4.5 has no rows, and the writer refuses its
+// optimal parse
 static int zstd_libzstd_before_155(const ZstdLibzstdFrame *f)
 {
-    return (f->release == ZSTD_LIBZSTD_RELEASE_154) || (f->release == ZSTD_LIBZSTD_RELEASE_152);
+    return (f->release == ZSTD_LIBZSTD_RELEASE_154) || zstd_libzstd_before_154(f);
 }
 
 // The repeat offsets that a search of fast, double fast or lazy leaves in `rep`. The search keeps an offset that starts
 // out of the window, and takes it back where it finds none in its place. From 1.5.4, an offset that comes
-// back in moves the saved one down a place. 1.5.2 keeps one saved offset, the second where the first is not out
+// back in moves the saved one down a place. 1.5.2 and 1.4.5 keep one saved offset, the second where the first is not
+// out
 static void zstd_libzstd_repeats_kept(const ZstdLibzstdFrame *f, unsigned int *rep, unsigned int offset_1,
                                       unsigned int offset_2, unsigned int saved_1, unsigned int saved_2)
 {
     unsigned int first = saved_1;
     unsigned int second = ((saved_1 != 0u) && (offset_1 != 0u)) ? saved_1 : saved_2;
-    if (f->release == ZSTD_LIBZSTD_RELEASE_152)
+    if (zstd_libzstd_before_154(f))
     {
         first = (saved_1 != 0u) ? saved_1 : saved_2;
         second = first;
@@ -973,12 +1022,14 @@ static unsigned int zstd_libzstd_chain_first(ZstdLibzstdFrame *f, unsigned long 
 }
 
 // ZSTD_HcFindBestMatch: the longest match at `ip` among the places of its key's chain, 2 to the power of the search
-// bits of them at most. The answer is its bytes, or 3 where the search finds none. `*off_base` takes its offset
+// bits of them at most. The answer is its bytes, or 3 where the search finds none. `*off_base` takes its offset. The
+// chain of 1.4.5 ends at the floor, and so it never takes the window's lowest index
 static unsigned long long zstd_libzstd_chain_best(ZstdLibzstdFrame *f, unsigned long long ip, unsigned long long end,
                                                   unsigned int *off_base)
 {
     const unsigned int current = (unsigned int)ip + ZSTD_LIBZSTD_START;
-    const unsigned int floor = zstd_libzstd_search_floor(f, current);
+    const unsigned int floor =
+        zstd_libzstd_search_floor(f, current) + ((f->release == ZSTD_LIBZSTD_RELEASE_145) ? 1u : 0u);
     const unsigned int size = 1u << f->chain_log;
     const unsigned int least = (current > size) ? (current - size) : 0u;
     unsigned long long best = 3ULL;
@@ -1321,15 +1372,15 @@ typedef struct
 
 // One step of the lazy search past the match it holds, at `ip`. The repeat offset wins where it gains more, by
 // `repeat_weight` per byte and `repeat_bonus`. A match of the search wins where it gains more, by 4 per byte and
-// `search_bonus`. 1 where the match of the search wins, and the search must step again. 1.5.2 tries no repeat offset
-// where the match it holds is a repeat of the first offset
+// `search_bonus`. 1 where the match of the search wins, and the search must step again. 1.5.2 and 1.4.5 try no repeat
+// offset where the match they hold is a repeat of the first offset
 static int zstd_libzstd_lazy_step(ZstdLibzstdFrame *f, unsigned long long ip, unsigned long long end,
                                   unsigned int offset_1, ZstdLibzstdMatch *held, long long repeat_weight,
                                   long long repeat_bonus, long long search_bonus)
 {
     const unsigned char *const in = f->in;
     const unsigned int repeat_tried =
-        ((f->release != ZSTD_LIBZSTD_RELEASE_152) || (held->off_base != ZSTD_LIBZSTD_REPEAT_ONE)) ? 1u : 0u;
+        (!zstd_libzstd_before_154(f) || (held->off_base != ZSTD_LIBZSTD_REPEAT_ONE)) ? 1u : 0u;
     if ((repeat_tried != 0u) && zstd_libzstd_repeat_four(in, ip, offset_1))
     {
         // Explicit casts take a match of one block at most as signed, which holds it
@@ -3010,14 +3061,17 @@ static long long zstd_libzstd_part_coded(ZstdLibzstdFrame *f, const unsigned cha
                                          unsigned long long size)
 {
     ZstdWriter writer = {f->block, ZSTD_LIBZSTD_BLOCK_ROOM, 0ULL, 0ULL, 0u, 0};
-    const unsigned int suspect = ((part->count == 0ULL) || ((count / part->count) >= 20ULL)) ? 1u : 0u;
+    // From 1.5.2, a block of 20 literals or more to a sequence reads a sample of its literals first. 1.4.5 reads none
+    const unsigned int suspect =
+        ((f->release != ZSTD_LIBZSTD_RELEASE_145) && ((part->count == 0ULL) || ((count / part->count) >= 20ULL))) ? 1u
+                                                                                                                  : 0u;
     // ZSTD_literalsCompressionIsDisabled: a fast search with a target length sends its literals raw
     const unsigned int raw = ((f->strategy == ZSTD_LIBZSTD_FAST) && (f->target_length > 0u)) ? 1u : 0u;
     (void)zstd_libzstd_literals_put(&writer, literals, count, &f->previous->entropy, &f->next->entropy, f->strategy,
                                     f->release, suspect, raw);
     const int coded = (writer.overflow != 0) ? 0
                                              : zstd_libzstd_sequences_put(&writer, part, &f->previous->entropy,
-                                                                          &f->next->entropy, f->strategy);
+                                                                          &f->next->entropy, f->strategy, f->release);
     if (coded < 0)
     {
         return -1LL;
@@ -3371,7 +3425,8 @@ static void zstd_libzstd_parameters(ZstdLibzstdFrame *f, int level)
     {
         row = ZSTD_LIBZSTD_LEVEL_MAX;
     }
-    const unsigned short *const chosen = zstd_libzstd_levels[table][row];
+    const unsigned short *const chosen = (f->release == ZSTD_LIBZSTD_RELEASE_145) ? zstd_libzstd_levels_145[table][row]
+                                                                                  : zstd_libzstd_levels[table][row];
     f->window_log = chosen[0];
     f->chain_log = chosen[1];
     f->hash_log = chosen[2];
@@ -3385,7 +3440,9 @@ static void zstd_libzstd_parameters(ZstdLibzstdFrame *f, int level)
         // Explicit cast takes the level's size, which the request's floor holds to 131072 at most
         f->target_length = (unsigned int)(-level);
     }
-    if (size <= ZSTD_LIBZSTD_WINDOW_RESIZE)
+    // ZSTD_adjustCParams_internal: before 1.5.4, an input of exactly the resize's bytes keeps its window. From 1.5.4,
+    // that input takes the resize too
+    if ((size < ZSTD_LIBZSTD_WINDOW_RESIZE) || ((size == ZSTD_LIBZSTD_WINDOW_RESIZE) && !zstd_libzstd_before_154(f)))
     {
         const unsigned int total = (unsigned int)size;
         const unsigned int source_log = (total < (1u << ZSTD_LIBZSTD_HASH_LOG_MIN))
@@ -3401,9 +3458,9 @@ static void zstd_libzstd_parameters(ZstdLibzstdFrame *f, int level)
     }
     f->window_log = (f->window_log < ZSTD_LIBZSTD_WINDOW_LOG_MIN) ? ZSTD_LIBZSTD_WINDOW_LOG_MIN : f->window_log;
     // ZSTD_resolveRowMatchFinderMode: the lazy search takes rows past a window of 2 to the power 14, and a chain
-    // otherwise. A row holds 2 to the power of the search bits, from 16 to 64
+    // otherwise. A row holds 2 to the power of the search bits, from 16 to 64. Release 1.4.5 has no rows
     f->row = ((f->strategy >= ZSTD_LIBZSTD_GREEDY) && (f->strategy <= ZSTD_LIBZSTD_LAZY2) &&
-              (f->window_log > ZSTD_LIBZSTD_ROW_WINDOW_LOG))
+              (f->window_log > ZSTD_LIBZSTD_ROW_WINDOW_LOG) && (f->release != ZSTD_LIBZSTD_RELEASE_145))
                  ? 1u
                  : 0u;
     f->row_log = (f->search_log < ZSTD_LIBZSTD_ROW_LOG_MIN) ? ZSTD_LIBZSTD_ROW_LOG_MIN : f->search_log;
@@ -3611,13 +3668,16 @@ static int zstd_libzstd_begun(ZstdLibzstdFrame *f)
 
 // 1 where the frame takes a path of libzstd that this writer does not keep. A stream of unknown size buffers the
 // window and one block. Past them its buffer starts again from its first byte, and its search then reads two segments.
-// The first parse of btultra2 moves libzstd's indexes on by one block, and so their correction comes that much sooner
+// The first parse of btultra2 moves libzstd's indexes on by one block, and so their correction comes that much sooner.
+// Of release 1.4.5, the writer keeps the greedy, lazy and lazy2 searches only
 static int zstd_libzstd_refused(const ZstdLibzstdFrame *f)
 {
     const int wrapped = (f->unsized != 0u) && (f->in_bytes > ((1ULL << f->window_log) + f->block_size));
     const int shifted =
         (f->strategy == ZSTD_LIBZSTD_BTULTRA2) && (f->in_bytes > (ZSTD_LIBZSTD_INPUT_MAX - ZSTD_BLOCK_MAXIMUM));
-    return wrapped || shifted;
+    const int unkept = (f->release == ZSTD_LIBZSTD_RELEASE_145) &&
+                       ((f->strategy < ZSTD_LIBZSTD_GREEDY) || (f->strategy > ZSTD_LIBZSTD_LAZY2));
+    return wrapped || shifted || unkept;
 }
 
 long long zstd_libzstd_encode(const ZstdLibzstdRequest *request)

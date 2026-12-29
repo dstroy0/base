@@ -59,8 +59,10 @@ static const int PARQUET_SHARD_ZSTD_LEVELS[] = {1,  3,  2,  4,  5,  6,  7,  8,  
 #define PARQUET_SHARD_ZSTD_LEVEL_COUNT                                                                                 \
     (EMBED_SIZEOF(PARQUET_SHARD_ZSTD_LEVELS) / EMBED_SIZEOF(PARQUET_SHARD_ZSTD_LEVELS[0]))
 static const unsigned int PARQUET_SHARD_ZSTD_RELEASES[ZSTD_LIBZSTD_RELEASES] = {
-    ZSTD_LIBZSTD_RELEASE_157, ZSTD_LIBZSTD_RELEASE_156, ZSTD_LIBZSTD_RELEASE_155, ZSTD_LIBZSTD_RELEASE_154,
-    ZSTD_LIBZSTD_RELEASE_152};
+    ZSTD_LIBZSTD_RELEASE_157, ZSTD_LIBZSTD_RELEASE_156, ZSTD_LIBZSTD_RELEASE_155,
+    ZSTD_LIBZSTD_RELEASE_154, ZSTD_LIBZSTD_RELEASE_152, ZSTD_LIBZSTD_RELEASE_145};
+_Static_assert(ZSTD_LIBZSTD_RELEASES == 6u,
+               "PARQUET_SHARD_ZSTD_RELEASES names 6 releases, and so must name each new one");
 #define PARQUET_SHARD_ZSTD_TRIES (PARQUET_SHARD_ZSTD_LEVEL_COUNT * ZSTD_LIBZSTD_RELEASES)
 
 // the order in which the side tries the hashes of Snappy, the release of Arrow's own Snappy first

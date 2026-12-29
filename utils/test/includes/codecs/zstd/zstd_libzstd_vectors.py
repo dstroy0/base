@@ -7,7 +7,7 @@
 # The script writes each input to <folder>/in_<n> and every frame to <folder>/frames.bin. A record there holds the
 # index of the input in 4 bytes and the level in 4. Then it holds the checksum flag, and a byte of 1 where the writer
 # keeps the path of libzstd that writes the frame. A byte gives the release: 0 for 1.5.6, 1 for 1.5.7, 2 for 1.5.5,
-# 3 for 1.5.4 and 4 for 1.5.2.
+# 3 for 1.5.4, 4 for 1.5.2 and 5 for 1.4.5.
 # Then a byte of 1 marks a stream of unknown size. The frame's bytes in 8 follow, then the frame.
 #
 # Every number is least byte first. libzstd takes the input whole in one call. A zarr writer gives a chunk in the
@@ -15,7 +15,9 @@
 # knows its size, as libtiff writes each chunk.
 #
 # The expected frames come from outside this tree: the libzstd at <libzstd.so>, or the compression.zstd of this
-# python. Releases 1.5.2 to 1.5.7 each write frames of their own at some levels. The script refuses any other release.
+# python. Releases 1.4.5 and 1.5.2 to 1.5.7 each write frames of their own at some levels. The script refuses any
+# other release. Of 1.4.5, the writer keeps the greedy, lazy and lazy2 searches only. ZSTD_getCParams of that
+# libzstd names the strategy and the window of each level and size.
 import ctypes
 import os
 import random
@@ -35,10 +37,18 @@ def row_of(level):
     return LEVEL_DEFAULT if level == 0 else max(level, 0)
 
 
+def window_log_unsized(level):
+    # the window of a stream of unknown size: the library's own where the script loads one, and else WINDOW_LOGS
+    return cparams(level, None)[0] if cparams is not None else WINDOW_LOGS[row_of(level)]
+
+
 def unsized_written(level, size):
     # A stream of unknown size takes the table of the largest inputs. Past its window and one block, its buffer starts
     # again from its first byte, and the writer refuses that input
-    return size <= (1 << WINDOW_LOGS[row_of(level)]) + BLOCK
+    return size <= (1 << window_log_unsized(level)) + BLOCK
+
+
+cparams = None
 
 
 if source == "compression.zstd":
@@ -108,6 +118,25 @@ else:
     ZSTD_E_CONTINUE = 0
     ZSTD_E_END = 2
 
+    class CParams(ctypes.Structure):
+        # ZSTD_compressionParameters: the window, chain, hash and search bits, the least match, the target length and
+        # the strategy
+        _fields_ = [("windowLog", ctypes.c_uint), ("chainLog", ctypes.c_uint), ("hashLog", ctypes.c_uint),
+                    ("searchLog", ctypes.c_uint), ("minMatch", ctypes.c_uint), ("targetLength", ctypes.c_uint),
+                    ("strategy", ctypes.c_int)]
+
+    lib.ZSTD_getCParams.restype = CParams
+    lib.ZSTD_getCParams.argtypes = [ctypes.c_int, ctypes.c_ulonglong, ctypes.c_size_t]
+    ZSTD_CONTENTSIZE_UNKNOWN = (1 << 64) - 1
+
+    def cparams(level, size):
+        # The window bits and the strategy of `level` for an input of `size` bytes, or of unknown size for None.
+        # ZSTD_getCParams reads a size of 0 as unknown. Inside libzstd, the frame of an empty input takes the
+        # parameters of an input of 1 byte
+        hint = ZSTD_CONTENTSIZE_UNKNOWN if size is None else max(size, 1)
+        found = lib.ZSTD_getCParams(level, hint, 0)
+        return found.windowLog, found.strategy
+
     def frame_streamed(data, level, checksum):
         # the input through ZSTD_compressStream2 with no size given, then the frame's end, as libtiff writes
         room = lib.ZSTD_compressBound(len(data)) + 64
@@ -130,7 +159,9 @@ else:
             sys.exit(3)
         return out.raw[:target.pos]
 
-if version == 10502:
+if version == 10405:
+    release = 5
+elif version == 10502:
     release = 4
 elif version == 10504:
     release = 3
@@ -141,8 +172,18 @@ elif version == 10506:
 elif version == 10507:
     release = 1
 else:
-    print("  FAIL: %s is libzstd %d, and the vectors need 1.5.2, or 1.5.4 to 1.5.7" % (source, version))
+    print("  FAIL: %s is libzstd %d, and the vectors need 1.4.5, 1.5.2, or 1.5.4 to 1.5.7" % (source, version))
     sys.exit(3)
+
+# the strategies of 1.4.5 that the writer keeps: greedy, lazy and lazy2
+KEPT_145 = (3, 4, 5)
+
+
+def kept(level, size):
+    # 1 where the writer keeps the path of libzstd for this level and an input of `size` bytes, or of unknown size for
+    # None
+    return 1 if release != 5 or cparams(level, size)[1] in KEPT_145 else 0
+
 
 os.makedirs(folder, exist_ok=True)
 rng = random.Random(8878)
@@ -197,14 +238,16 @@ with open(os.path.join(folder, "frames.bin"), "wb") as frames:
             f.write(data)
         for level in levels:
             for checksum in (0, 1):
-                frame = frame_of(data, level, checksum)
-                frames.write(struct.pack("<IiBBBBQ", index, level, checksum, 1, release, 0, len(frame)))
+                # a record of a path that the writer does not keep holds no frame
+                sized = kept(level, len(data))
+                frame = frame_of(data, level, checksum) if sized else b""
+                frames.write(struct.pack("<IiBBBBQ", index, level, checksum, sized, release, 0, len(frame)))
                 frames.write(frame)
                 count += 1
                 # An empty input gives a stream no call before its end, which then knows the size: no such frame
                 if not data:
                     continue
-                streamed = unsized_written(level, len(data))
+                streamed = unsized_written(level, len(data)) and kept(level, None) == 1
                 frame = frame_streamed(data, level, checksum) if streamed else b""
                 frames.write(struct.pack("<IiBBBBQ", index, level, checksum, 1 if streamed else 0, release, 1,
                                          len(frame)))
