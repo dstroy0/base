@@ -35,7 +35,7 @@ extern "C"
 #define PRECEPT_NODES 12u
 
 // The alphabet. A store of operations as a binary tree of primitives makes a language as light as it can be. The
-// section The precepts of src/engine_plan.md of orior quotes the floor of universal operations whole. It also quotes
+// section The precepts of orior/src/engine_plan.md of orior quotes the floor of universal operations whole. It also quotes
 // what every math function comes from. This file is that floor, written down.
 //
 // Every operation that the compiler decides is a binary tree. Its leaves are operands, and its nodes are the precepts
