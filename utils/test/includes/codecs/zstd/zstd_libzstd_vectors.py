@@ -6,7 +6,8 @@
 #
 # The script writes each input to <folder>/in_<n> and every frame to <folder>/frames.bin. A record there holds the
 # index of the input in 4 bytes and the level in 4. Then it holds the checksum flag, and a byte of 1 where the writer
-# keeps the path of libzstd that writes the frame. A byte gives the release, 0 for 1.5.6, 1 for 1.5.7 and 2 for 1.5.5.
+# keeps the path of libzstd that writes the frame. A byte gives the release: 0 for 1.5.6, 1 for 1.5.7, 2 for 1.5.5,
+# 3 for 1.5.4 and 4 for 1.5.2.
 # Then a byte of 1 marks a stream of unknown size. The frame's bytes in 8 follow, then the frame.
 #
 # Every number is least byte first. libzstd takes the input whole in one call. A zarr writer gives a chunk in the
@@ -14,8 +15,7 @@
 # knows its size, as libtiff writes each chunk.
 #
 # The expected frames come from outside this tree: the libzstd at <libzstd.so>, or the compression.zstd of this
-# python. Releases 1.5.5, 1.5.6 and 1.5.7 each write frames of their own at some levels. The script refuses any other
-# release.
+# python. Releases 1.5.2 to 1.5.7 each write frames of their own at some levels. The script refuses any other release.
 import ctypes
 import os
 import random
@@ -160,14 +160,18 @@ else:
             sys.exit(3)
         return out.raw[:target.pos]
 
-if version == 10505:
+if version == 10502:
+    release = 4
+elif version == 10504:
+    release = 3
+elif version == 10505:
     release = 2
 elif version == 10506:
     release = 0
 elif version == 10507:
     release = 1
 else:
-    print("  FAIL: %s is libzstd %d, and the vectors need 1.5.5 to 1.5.7" % (source, version))
+    print("  FAIL: %s is libzstd %d, and the vectors need 1.5.2, or 1.5.4 to 1.5.7" % (source, version))
     sys.exit(3)
 
 os.makedirs(folder, exist_ok=True)

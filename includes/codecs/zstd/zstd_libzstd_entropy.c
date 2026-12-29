@@ -1,6 +1,6 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// zstd_libzstd_entropy.c: the literals and the sequences of a block coded as libzstd 1.5.5 to 1.5.7 code them, byte for
+// zstd_libzstd_entropy.c: the literals and the sequences of a block coded as libzstd 1.5.2 to 1.5.7 code them, byte for
 // byte
 //
 // RFC 8878 fixes how a decoder reads a Huffman table and a table of a code's states, and leaves the writer free to
@@ -1245,19 +1245,28 @@ unsigned long long zstd_libzstd_gain(unsigned long long size, unsigned int strat
     return (size >> shift) + 2ULL;
 }
 
+// 1 where the Huffman table of the literals tries each depth (HUF_flags_optimalDepth): btultra and btultra2 from 1.5.4
+static unsigned int zstd_libzstd_deep(unsigned int strategy, unsigned int release)
+{
+    return ((strategy >= ZSTD_LIBZSTD_BTULTRA) && (release != ZSTD_LIBZSTD_RELEASE_152)) ? 1u : 0u;
+}
+
 // ZSTD_compressLiterals: the literals' section, raw, one repeated byte, or coded by Huffman. `next` takes the table
 // the section leaves
 int zstd_libzstd_literals_put(ZstdWriter *writer, const unsigned char *literals, unsigned long long count,
                               const ZstdLibzstdEntropy *previous, ZstdLibzstdEntropy *next, unsigned int strategy,
-                              unsigned int suspect, unsigned int raw)
+                              unsigned int release, unsigned int suspect, unsigned int raw)
 {
     const unsigned long long head = 3ULL + ((count >= 1024ULL) ? 1ULL : 0ULL) + ((count >= 16384ULL) ? 1ULL : 0ULL);
     unsigned int single = (count < 256ULL) ? 1u : 0u;
     next->huffman = previous->huffman;
     next->huffman_repeat = previous->huffman_repeat;
-    // ZSTD_minLiteralsToCompress: fewer literals than this are not worth a table
+    // ZSTD_minLiteralsToCompress: fewer literals than this are not worth a table. 1.5.2 sends 63 literals or fewer raw,
+    // and 6 or fewer after a valid table
+    const unsigned int valid = (previous->huffman_repeat == ZSTD_LIBZSTD_REPEAT_VALID) ? 1u : 0u;
     const unsigned int shift = ((9u - strategy) < 3u) ? (9u - strategy) : 3u;
-    const unsigned long long least = (previous->huffman_repeat == ZSTD_LIBZSTD_REPEAT_VALID) ? 6ULL : (8ULL << shift);
+    unsigned long long least = (valid != 0u) ? 6ULL : (8ULL << shift);
+    least = (release == ZSTD_LIBZSTD_RELEASE_152) ? ((valid != 0u) ? 7ULL : 64ULL) : least;
     if ((raw != 0u) || (count < least))
     {
         zstd_libzstd_literals_raw(writer, literals, count);
@@ -1278,7 +1287,7 @@ int zstd_libzstd_literals_put(ZstdWriter *writer, const unsigned char *literals,
     }
     const unsigned long long coded =
         zstd_libzstd_huffman_coded(writer, literals, count, (single != 0u) ? 0u : 1u, &next->huffman, &repeat,
-                                   prefer_repeat, suspect, (strategy >= ZSTD_LIBZSTD_BTULTRA) ? 1u : 0u);
+                                   prefer_repeat, suspect, zstd_libzstd_deep(strategy, release));
     const unsigned int type =
         (repeat != ZSTD_LIBZSTD_REPEAT_NONE) ? ZSTD_LIBZSTD_SET_REPEAT : ZSTD_LIBZSTD_SET_COMPRESSED;
     writer->written = start;
@@ -1289,7 +1298,9 @@ int zstd_libzstd_literals_put(ZstdWriter *writer, const unsigned char *literals,
         zstd_libzstd_literals_raw(writer, literals, count);
         return writer->overflow == 0;
     }
-    if ((coded == 1ULL) && ((count >= 8ULL) || zstd_libzstd_all_same(literals, count)))
+    // 1.5.2 sends one repeated byte wherever Huffman codes the literals in 1 byte
+    if ((coded == 1ULL) &&
+        ((release == ZSTD_LIBZSTD_RELEASE_152) || (count >= 8ULL) || zstd_libzstd_all_same(literals, count)))
     {
         next->huffman = previous->huffman;
         zstd_libzstd_plain_head(writer, ZSTD_LIBZSTD_SET_RLE, count);
@@ -1708,7 +1719,8 @@ int zstd_libzstd_sequences_put(ZstdWriter *writer, const ZstdLibzstdSequences *b
 // libzstd estimates them. Raw literals take no header in the estimate. ZSTD_LIBZSTD_COST_FAILED where libzstd gives an
 // error
 static unsigned long long zstd_libzstd_literals_estimated(const unsigned char *literals, unsigned long long count,
-                                                          const ZstdLibzstdEntropy *previous, unsigned int strategy)
+                                                          const ZstdLibzstdEntropy *previous, unsigned int strategy,
+                                                          unsigned int release)
 {
     // COMPRESS_LITERALS_SIZE_MIN, and not ZSTD_minLiteralsToCompress of the coder
     const unsigned long long least = (previous->huffman_repeat == ZSTD_LIBZSTD_REPEAT_VALID) ? 6ULL : 63ULL;
@@ -1732,7 +1744,7 @@ static unsigned long long zstd_libzstd_literals_estimated(const unsigned char *l
     {
         repeat = ZSTD_LIBZSTD_REPEAT_NONE;
     }
-    const unsigned int log = (strategy >= ZSTD_LIBZSTD_BTULTRA)
+    const unsigned int log = (zstd_libzstd_deep(strategy, release) != 0u)
                                  ? zstd_libzstd_huffman_depth(histogram, max_symbol)
                                  : zstd_libzstd_fse_log(ZSTD_LIBZSTD_HUFFMAN_LOG, count, max_symbol, 1u);
     ZstdLibzstdHuffman fresh;
@@ -1798,10 +1810,10 @@ static unsigned long long zstd_libzstd_code_estimated(const unsigned char *codes
 
 unsigned long long zstd_libzstd_block_estimated(const unsigned char *literals, unsigned long long literal_count,
                                                 const ZstdLibzstdSequences *block, const ZstdLibzstdEntropy *previous,
-                                                unsigned int strategy)
+                                                unsigned int strategy, unsigned int release)
 {
     const unsigned long long literal_bytes =
-        zstd_libzstd_literals_estimated(literals, literal_count, previous, strategy);
+        zstd_libzstd_literals_estimated(literals, literal_count, previous, strategy, release);
     if (literal_bytes == ZSTD_LIBZSTD_COST_FAILED)
     {
         return ZSTD_LIBZSTD_ESTIMATE_FAILED;

@@ -569,9 +569,10 @@ static int zarr_shard_members(const ZarrShardRequest *request, const char *const
 }
 
 // The release of libzstd that wrote the zstd chunks of array `array`, put into the record of each of them. The chunks
-// of `sorted` go in order through zstd_decode into `raw`, and the writer codes each again under each release. The first
-// chunk that one release alone writes again names it, and the array's chunks then take it. A store has no release of
-// its own. Where no chunk names one release, the records keep release 0. The writer then checks each chunk.
+// of `sorted` go in order through zstd_decode into `raw`, and the writer codes each again under each release. The
+// releases that write each chunk again stay, until one release alone stays. Two releases can write the same frame of
+// a chunk, as 1.5.4 and 1.5.5 do from btopt up. The array's chunks take the first release that stays, and release 0
+// where all stay. The writer then checks each chunk.
 //
 // `scratch` holds the largest chunk's file, and `raw` the largest chunk's elements. The answer is 1, or 0 with the
 // error set
@@ -584,10 +585,11 @@ static int zarr_shard_released_by(const ZarrShardRequest *request, const char *c
     const ZarrLayout *const layout = request->arrays[array].layout;
     char path[ZARR_PATH_CAPACITY];
     unsigned char record[8u * (ZARR_SHARD_HEAD_WORDS + (ZARR_SHARD_AXIS_WORDS * ENGINE_ARRAY_RANK))];
-    unsigned long long release = ZSTD_LIBZSTD_RELEASES;
+    // a bit for each release that writes every chunk so far
+    unsigned int kept_releases = (1u << ZSTD_LIBZSTD_RELEASES) - 1u;
     int ok = 1;
-    for (unsigned long long member = 0ULL; ok && (release == ZSTD_LIBZSTD_RELEASES) && (member < side->leaves);
-         member += 1ULL)
+    for (unsigned long long member = 0ULL;
+         ok && ((kept_releases & (kept_releases - 1u)) != 0u) && (member < side->leaves); member += 1ULL)
     {
         unsigned long long elements = 0ULL;
         int recorded = 0;
@@ -608,23 +610,23 @@ static int zarr_shard_released_by(const ZarrShardRequest *request, const char *c
         {
             continue;
         }
-        unsigned int matches = 0u;
-        unsigned int last_match = 0u;
+        unsigned int matched = 0u;
         for (unsigned int one = 0u; one < ZSTD_LIBZSTD_RELEASES; one += 1u)
         {
             // Explicit casts narrow the level and the checksum, which zarr_shard_recorded takes from the layout
             const ZstdLibzstdRecipe recipe = {(int)(long long)zarr_shard_word(record, 1ULL),
                                               (unsigned int)zarr_shard_word(record, 2ULL), one, 0u};
             const ZstdLibzstdRequest encode = {raw, raw_bytes, EMBED_NULL, 0ULL, scratch, size, recipe};
-            if (zstd_libzstd_encode(&encode) == (long long)size)
-            {
-                matches += 1u;
-                last_match = one;
-            }
+            matched |= (zstd_libzstd_encode(&encode) == (long long)size) ? (1u << one) : 0u;
         }
-        release = (matches == 1u) ? last_match : release;
+        // a chunk that no release writes again, or that no release of the others writes, goes raw and names none
+        kept_releases = ((kept_releases & matched) != 0u) ? (kept_releases & matched) : kept_releases;
     }
-    release = (release == ZSTD_LIBZSTD_RELEASES) ? ZSTD_LIBZSTD_RELEASE_156 : release;
+    unsigned long long release = ZSTD_LIBZSTD_RELEASE_156;
+    for (unsigned int one = ZSTD_LIBZSTD_RELEASES; one > 0u; one -= 1u)
+    {
+        release = ((kept_releases & (1u << (one - 1u))) != 0u) ? (one - 1u) : release;
+    }
     for (unsigned long long member = 0ULL; ok && (release != ZSTD_LIBZSTD_RELEASE_156) && (member < side->leaves);
          member += 1ULL)
     {

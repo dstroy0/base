@@ -643,7 +643,8 @@ static const int TIFF_ZSTD_LEVELS[] = {3,  1,  2,  4,  5,  6,  7,  8,  9,  10, 1
                                        16, 17, 18, 19, 20, 21, 22, -1, -2, -3, -4, -5, -6, -7};
 #define TIFF_ZSTD_LEVEL_COUNT (EMBED_SIZEOF(TIFF_ZSTD_LEVELS) / EMBED_SIZEOF(TIFF_ZSTD_LEVELS[0]))
 static const unsigned int TIFF_ZSTD_RELEASES[ZSTD_LIBZSTD_RELEASES] = {
-    ZSTD_LIBZSTD_RELEASE_157, ZSTD_LIBZSTD_RELEASE_156, ZSTD_LIBZSTD_RELEASE_155};
+    ZSTD_LIBZSTD_RELEASE_157, ZSTD_LIBZSTD_RELEASE_156, ZSTD_LIBZSTD_RELEASE_155, ZSTD_LIBZSTD_RELEASE_154,
+    ZSTD_LIBZSTD_RELEASE_152};
 #define TIFF_ZSTD_TRIES (TIFF_ZSTD_LEVEL_COUNT * ZSTD_LIBZSTD_RELEASES)
 
 // The bytes of a zstd frame's magic number, then the flags of its descriptor (RFC 8878, Section 3.1.1.1.1). A frame
