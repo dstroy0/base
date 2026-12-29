@@ -271,6 +271,24 @@ exact_types_device_platform()
     return 0
 }
 
+# exact_types_link_words FILE WORD...: the words of a link into FILE, a line each, for the --options-file of nvcc. Windows
+# refuses a command line past 32767 characters, and the objects of a large program pass it. A shell of MSYS changes the
+# drive of a path as it starts a program of Windows, and a file gets the same change here
+exact_types_link_words()
+{
+    local file="$1"
+    shift
+    local word
+    local system
+    system="$(uname -s)"
+    for word in "$@"; do
+        case "$system:$word" in
+        MINGW*:/[a-zA-Z]/* | MSYS*:/[a-zA-Z]/* | CYGWIN*:/[a-zA-Z]/*) word="${word:1:1}:${word:2}" ;;
+        esac
+        printf '"%s"\n' "$word"
+    done > "$file"
+}
+
 # exact_types_split_link PROGRAM ITEM...: the program at PROGRAM linked from the items, with no runtime of CUDA. A .cu
 # among them compiles in both passes with the caller's EXACT_TYPES_PROGRAM_FLAGS. An object, a library or a word of
 # the link goes to the host link as it is. The device link of each architecture takes the cubins of the objects, and
@@ -307,9 +325,11 @@ exact_types_split_link()
         done
         # a program of host code alone has no device code to link, and writes no cubin
         [ "${#cubins[@]}" -eq 0 ] && continue
-        nvcc "${PLATFORM_LINUX_NVCC_WORDS[@]+"${PLATFORM_LINUX_NVCC_WORDS[@]}"}" "${host[@]}" -dlink -dlto -cubin "-arch=sm_$arch" -o "$stem.sm_$arch.cubin" "${cubins[@]}" || return 1
+        exact_types_link_words "$stem.sm_$arch.link" "${cubins[@]}"
+        nvcc "${PLATFORM_LINUX_NVCC_WORDS[@]+"${PLATFORM_LINUX_NVCC_WORDS[@]}"}" "${host[@]}" -dlink -dlto -cubin "-arch=sm_$arch" -o "$stem.sm_$arch.cubin" --options-file "$stem.sm_$arch.link" || return 1
     done
-    nvcc "${PLATFORM_LINUX_NVCC_WORDS[@]+"${PLATFORM_LINUX_NVCC_WORDS[@]}"}" "${host[@]}" -cudart none -o "$program" "${items[@]}" || return 1
+    exact_types_link_words "$stem.link" "${items[@]}"
+    nvcc "${PLATFORM_LINUX_NVCC_WORDS[@]+"${PLATFORM_LINUX_NVCC_WORDS[@]}"}" "${host[@]}" -cudart none -o "$program" --options-file "$stem.link" || return 1
     return 0
 }
 
