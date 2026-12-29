@@ -47,8 +47,14 @@ typedef enum
     TIFF_TAG_SAMPLE_FORMAT = 16,
     TIFF_TAG_SUB_TILE_BLOCK_SIZE = 17,
     TIFF_TAG_ROW_INTERLEAVE_FACTOR = 18,
-    TIFF_TAGS = 19
+    TIFF_TAG_PHOTOMETRIC = 19,
+    TIFF_TAG_YCBCR_SUBSAMPLING = 20,
+    TIFF_TAGS = 21
 } TiffTag;
+
+// The samples of a pixel that the reader takes. The read of BitsPerSample and SampleFormat holds one value for each
+// sample on the stack, and this bounds them
+#define TIFF_PIXEL_SAMPLES_MAX 256u
 
 // The bytes of the file that a strip or tile holds. `held_before` is the bytes of every hole before it, where a
 // file reads from its kept bytes (tiff_open_kept)
@@ -95,8 +101,16 @@ typedef struct
 {
     unsigned long long width;
     unsigned long long height;
+    // the bytes of the page, every sample of every pixel
     unsigned long long page_bytes;
+    // The bytes of one sample. A pixel holds `pixel_samples` of them, each on its own plane of the array's c axis
     unsigned int element_bytes;
+    unsigned int pixel_samples;
+    // The PlanarConfiguration. Under 1 a chunk holds the samples of each pixel side by side. Under 2 each sample has
+    // its own chunks, all the chunks of sample 0 first
+    unsigned int planar;
+    // The bytes of one place in a chunk: the samples of a pixel under PlanarConfiguration 1, or one sample under 2
+    unsigned int chunk_element_bytes;
     EngineElementType element_type;
     unsigned long long compression;
     unsigned long long predictor;
@@ -276,10 +290,12 @@ unsigned long long tiff_packed_row_bytes(const TiffPage *page);
 void tiff_unpack_rows(const unsigned char *packed, unsigned long long rows, unsigned long long width, unsigned int bits,
                       unsigned char *out);
 
-// The rows from `row_first` to `row_end` of the page, decoded into `out`. Where the scratch writes, `in` gives the
-// rows instead, and the walk writes the page's chunks into the file's image
-int tiff_page_rows(TiffFile *file, const TiffPage *page, TiffScratch *scratch, unsigned long long row_first,
-                   unsigned long long row_end, unsigned char *out, const unsigned char *in);
+// The rows from `row_first` to `row_end` of the samples from `sample_first` to `sample_end` of the page, decoded into
+// `out`. Each sample is a plane of those rows, and the planes lie in the order of the samples. Where the scratch
+// writes, `in` gives the planes instead, and the walk writes the page's chunks into the file's image
+int tiff_page_rows(TiffFile *file, const TiffPage *page, TiffScratch *scratch, unsigned long long sample_first,
+                   unsigned long long sample_end, unsigned long long row_first, unsigned long long row_end,
+                   unsigned char *out, const unsigned char *in);
 
 // The chain of the file's pages up to the last that the planes below `end` take, from `first_page` at the first
 // IFD
@@ -294,8 +310,12 @@ unsigned long long tiff_plane_page(const TiffLayout *layout, unsigned long long 
 int tiff_planes(TiffFile *file, const TiffPage *first_page, const TiffLayout *layout, TiffScratch *scratch,
                 unsigned long long first, unsigned long long end, unsigned char *out, const unsigned char *in);
 
-// the array's extent: the layout's leading axes, then y and x of a page
+// The array's extent: the layout's leading axes, then c where a pixel holds more than one sample, then y and x of a
+// page
 void tiff_extent(const TiffPage *page, const TiffLayout *layout, EngineArrayExtent *extent);
+
+// the size of the array's axis 0, along which a read takes its range
+unsigned long long tiff_axis_first(const TiffPage *page, const TiffLayout *layout);
 
 // The name of the file in the crystal: its path past the last separator
 const char *tiff_leaf_name(const char *path);

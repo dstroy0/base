@@ -7,8 +7,11 @@
 // The cases cover strips and tiles, edge tiles, both byte orders, Predictor 2, packed samples and lossless JPEG. They
 // cover a DNG raw image in a SubIFD, an EXIF IFD after the raw image, and a stack of two pages. A file whose first tile
 // holds one value gives a constant tile, which the writer takes from the record. A changed sample, a stop before the
-// last tile, cut side bytes and a damaged record each give an error. A file whose chunks share bytes has no grid.
-// Deflate files that zlib wrote take a grid, and one of stored blocks that zlib did not write goes whole.
+// last tile, cut side bytes and a damaged record each give an error.
+//
+// A PackBits file takes a grid. A file whose chunks share bytes has no grid, and a stack of pages under two
+// compressions has none. Deflate files that zlib wrote take a grid, and one of stored blocks that zlib did not write
+// goes whole.
 //
 // A file with overviews that rules derive from the array holds their levels in its bridge, and the end writes them
 // after the tiles. Without derived overviews it holds none, and the file still comes back.
@@ -60,7 +63,7 @@ static const CheckCase s_cases[] = {{"strips16", 6ULL, 1u, 0u, 0u, 0ULL},
                                     {"stack", 4ULL, 1u, 0u, 0u, 273ULL},
                                     {"stack", 4ULL, 1u, 0u, 0u, 64ULL},
                                     {"tiles16_constant", 8ULL, 1u, 1u, 0u, 0ULL},
-                                    {"packbits", 6ULL, 0u, 0u, 0u, 0ULL},
+                                    {"packbits", 6ULL, 1u, 0u, 0u, 0ULL},
                                     {"shared", 6ULL, 2u, 0u, 0u, 0ULL},
                                     {"stack_mixed", 6ULL, 0u, 0u, 0u, 0ULL},
                                     {"deflate_tiles", 8ULL, 1u, 0u, 0u, 0ULL},

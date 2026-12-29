@@ -27,10 +27,66 @@ static inline int tiff_metadata_text_order(const char *left, const char *right, 
     return (int)(unsigned char)left[differs] - (int)(unsigned char)right[differs];
 }
 
-int tiff_page_rows(TiffFile *file, const TiffPage *page, TiffScratch *scratch, unsigned long long row_first,
-                   unsigned long long row_end, unsigned char *out, const unsigned char *in)
+// The rows from `copy_first` to `copy_end` of one chunk, between the chunk and the planes of the samples from
+// `sample_first` to `sample_end`. `plane` is the first of those planes, at the chunk's top left corner. Where `gather`
+// is 1 the samples go from the planes into the chunk, and else from the chunk into the planes. A chunk under
+// PlanarConfiguration 2 holds the one sample `sample_first`. A chunk under 1 holds the samples of each pixel side by
+// side, and each sample then steps to its own plane
+static void tiff_chunk_planes(const TiffPage *page, unsigned char *chunk, unsigned char *plane,
+                              unsigned long long plane_bytes, unsigned long long sample_first,
+                              unsigned long long sample_end, unsigned long long top, unsigned long long copy_first,
+                              unsigned long long copy_end, unsigned long long columns, unsigned int gather)
 {
-    if ((file->reason != EMBED_NULL) || (row_first >= row_end))
+    const unsigned long long element_bytes = page->element_bytes;
+    const unsigned long long pixel_bytes = page->chunk_element_bytes;
+    const unsigned long long chunk_row_bytes = page->chunk_width * pixel_bytes;
+    const unsigned long long plane_row_bytes = page->width * element_bytes;
+    // a chunk whose place holds one sample copies whole rows
+    if (pixel_bytes == element_bytes)
+    {
+        const embed_word row_bytes = (embed_word)(columns * element_bytes);
+        for (unsigned long long row = copy_first; row < copy_end; row += 1ULL)
+        {
+            unsigned char *const inside = &chunk[(row - top) * chunk_row_bytes];
+            unsigned char *const outside = &plane[(row - copy_first) * plane_row_bytes];
+            EMBED_CALL(memor.cpy, MemoriaCfg, .dst = (gather != 0u) ? inside : outside,
+                       .src = (gather != 0u) ? outside : inside, .bytes = row_bytes);
+        }
+        return;
+    }
+    // each byte of a sample steps from its pixel to its plane, the step of the transpose itself
+    for (unsigned long long sample = sample_first; sample < sample_end; sample += 1ULL)
+    {
+        for (unsigned long long row = copy_first; row < copy_end; row += 1ULL)
+        {
+            unsigned char *const inside = &chunk[((row - top) * chunk_row_bytes) + (sample * element_bytes)];
+            unsigned char *const outside =
+                &plane[((sample - sample_first) * plane_bytes) + ((row - copy_first) * plane_row_bytes)];
+            for (unsigned long long column = 0ULL; column < columns; column += 1ULL)
+            {
+                unsigned char *const pixel = &inside[column * pixel_bytes];
+                unsigned char *const element = &outside[column * element_bytes];
+                for (unsigned long long byte = 0ULL; byte < element_bytes; byte += 1ULL)
+                {
+                    if (gather != 0u)
+                    {
+                        pixel[byte] = element[byte];
+                    }
+                    else
+                    {
+                        element[byte] = pixel[byte];
+                    }
+                }
+            }
+        }
+    }
+}
+
+int tiff_page_rows(TiffFile *file, const TiffPage *page, TiffScratch *scratch, unsigned long long sample_first,
+                   unsigned long long sample_end, unsigned long long row_first, unsigned long long row_end,
+                   unsigned char *out, const unsigned char *in)
+{
+    if ((file->reason != EMBED_NULL) || (row_first >= row_end) || (sample_first >= sample_end))
     {
         return file->reason == EMBED_NULL;
     }
@@ -41,54 +97,64 @@ int tiff_page_rows(TiffFile *file, const TiffPage *page, TiffScratch *scratch, u
         return file->reason == EMBED_NULL;
     }
     const unsigned long long element_bytes = page->element_bytes;
+    const unsigned long long plane_bytes = (row_end - row_first) * page->width * element_bytes;
     const unsigned long long down_first = row_first / page->chunk_height;
     const unsigned long long down_end = ((row_end - 1ULL) / page->chunk_height) + 1ULL;
-    for (unsigned long long down = down_first; (file->reason == EMBED_NULL) && (down < down_end); down += 1ULL)
+    // Under PlanarConfiguration 2 each sample walks its own chunks, in the file's order of them. Under 1 one walk of
+    // the chunks gives every sample
+    const unsigned int separate = (page->planar == 2u) && (page->pixel_samples > 1u);
+    const unsigned long long walks = separate ? (sample_end - sample_first) : 1ULL;
+    const unsigned long long plane_chunks = page->chunks_across * page->chunks_down;
+    // The write takes whole pages. Its walk comes back to the source bytes as a const view, and the chunk walk reads
+    // them only
+    unsigned char *const planes = (scratch->write != 0u) ? (unsigned char *)in : out; // NOSONAR
+    for (unsigned long long walk = 0ULL; (file->reason == EMBED_NULL) && (walk < walks); walk += 1ULL)
     {
-        const unsigned long long top = down * page->chunk_height;
-        const unsigned long long rows_left = page->height - top;
-        const unsigned long long rows = (rows_left < page->chunk_height) ? rows_left : page->chunk_height;
-        const unsigned long long copy_first = (row_first > top) ? row_first : top;
-        const unsigned long long copy_end = (row_end < (top + rows)) ? row_end : (top + rows);
-        for (unsigned long long across = 0ULL; (file->reason == EMBED_NULL) && (across < page->chunks_across);
-             across += 1ULL)
+        const unsigned long long first = separate ? (sample_first + walk) : sample_first;
+        const unsigned long long end = separate ? (first + 1ULL) : sample_end;
+        const unsigned long long sample_chunks = separate ? (first * plane_chunks) : 0ULL;
+        unsigned char *const walk_planes = &planes[(first - sample_first) * plane_bytes];
+        for (unsigned long long down = down_first; (file->reason == EMBED_NULL) && (down < down_end); down += 1ULL)
         {
-            const unsigned long long chunk = (down * page->chunks_across) + across;
-            const unsigned long long left = across * page->chunk_width;
-            const unsigned long long columns_left = page->width - left;
-            const unsigned long long columns = (columns_left < page->chunk_width) ? columns_left : page->chunk_width;
-            const embed_word row_bytes = (embed_word)(columns * element_bytes);
-            // A call that fails sets file->reason. Thus the conditions of both loops end the walk after it
-            if (scratch->write != 0u)
+            const unsigned long long top = down * page->chunk_height;
+            const unsigned long long rows_left = page->height - top;
+            const unsigned long long rows = (rows_left < page->chunk_height) ? rows_left : page->chunk_height;
+            const unsigned long long copy_first = (row_first > top) ? row_first : top;
+            const unsigned long long copy_end = (row_end < (top + rows)) ? row_end : (top + rows);
+            for (unsigned long long across = 0ULL; (file->reason == EMBED_NULL) && (across < page->chunks_across);
+                 across += 1ULL)
             {
-                // the write takes whole pages, and thus `in` holds every row of the chunk
-                if (tiff_reserve(file, &scratch->chunk, &scratch->chunk_capacity,
-                                 page->chunk_width * page->chunk_height * element_bytes))
+                const unsigned long long chunk = sample_chunks + (down * page->chunks_across) + across;
+                const unsigned long long left = across * page->chunk_width;
+                const unsigned long long columns_left = page->width - left;
+                const unsigned long long columns =
+                    (columns_left < page->chunk_width) ? columns_left : page->chunk_width;
+                unsigned char *const corner =
+                    &walk_planes[(((copy_first - row_first) * page->width) + left) * element_bytes];
+                // A call that fails sets file->reason. Thus the conditions of the loops end the walk after it
+                if (scratch->write != 0u)
                 {
-                    for (unsigned long long row = copy_first; row < copy_end; row += 1ULL)
+                    // the write takes whole pages, and thus `in` holds every row of the chunk
+                    if (tiff_reserve(file, &scratch->chunk, &scratch->chunk_capacity,
+                                     page->chunk_width * page->chunk_height * page->chunk_element_bytes))
                     {
-                        EMBED_CALL(memor.cpy, MemoriaCfg,
-                                   .dst = &scratch->chunk[(row - top) * page->chunk_width * element_bytes],
-                                   .src = &in[(((row - row_first) * page->width) + left) * element_bytes],
-                                   .bytes = row_bytes);
+                        tiff_chunk_planes(page, scratch->chunk, corner, plane_bytes, first, end, top, copy_first,
+                                          copy_end, columns, 1u);
+                        // the encode turns the samples to the file's order, and so the first derived level takes
+                        // them first
+                        tiff_derived_chunk(scratch->derived, page, scratch->chunk, chunk, rows, columns);
+                        tiff_chunk_encode(file, page, scratch, file->image + offsets[chunk], counts[chunk], rows,
+                                          columns);
                     }
-                    // the encode turns the samples to the file's order, and so the first derived level takes them first
-                    tiff_derived_chunk(scratch->derived, page, scratch->chunk, chunk, rows, columns);
-                    tiff_chunk_encode(file, page, scratch, file->image + offsets[chunk], counts[chunk], rows, columns);
                 }
-            }
-            else if (tiff_chunk_decode(file, page, scratch, offsets[chunk], counts[chunk], rows))
-            {
-                tiff_derived_chunk(scratch->derived, page, scratch->chunk, chunk, rows, columns);
-                if ((scratch->record == 0u) ||
-                    tiff_chunk_record(file, page, scratch, offsets[chunk], counts[chunk], rows, columns))
+                else if (tiff_chunk_decode(file, page, scratch, offsets[chunk], counts[chunk], rows))
                 {
-                    for (unsigned long long row = copy_first; row < copy_end; row += 1ULL)
+                    tiff_derived_chunk(scratch->derived, page, scratch->chunk, chunk, rows, columns);
+                    if ((scratch->record == 0u) ||
+                        tiff_chunk_record(file, page, scratch, offsets[chunk], counts[chunk], rows, columns))
                     {
-                        const unsigned char *const source =
-                            &scratch->chunk[(row - top) * page->chunk_width * element_bytes];
-                        unsigned char *const target = &out[(((row - row_first) * page->width) + left) * element_bytes];
-                        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = target, .src = source, .bytes = row_bytes);
+                        tiff_chunk_planes(page, scratch->chunk, corner, plane_bytes, first, end, top, copy_first,
+                                          copy_end, columns, 0u);
                     }
                 }
             }

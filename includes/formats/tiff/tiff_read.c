@@ -36,8 +36,22 @@ int tiff_layout(TiffFile *file, const TiffPage *page, const char *text, unsigned
     for (unsigned int axis = 0u; axis < layout->leading; axis += 1u)
     {
         tiff_multiply(file, total, layout->extent[axis], &total);
+        // the samples of a pixel take the c axis, and so no page axis can take it too
+        if ((file->reason == EMBED_NULL) && (page->pixel_samples > 1u) && (layout->axes[axis] == 'c'))
+        {
+            return tiff_fail(file, "channels on pages and more than one sample in a pixel are not supported together");
+        }
     }
     return file->reason == EMBED_NULL;
+}
+
+unsigned long long tiff_axis_first(const TiffPage *page, const TiffLayout *layout)
+{
+    if (layout->leading != 0u)
+    {
+        return layout->extent[0u];
+    }
+    return (page->pixel_samples > 1u) ? page->pixel_samples : page->height;
 }
 
 void tiff_extent(const TiffPage *page, const TiffLayout *layout, EngineArrayExtent *extent)
@@ -48,11 +62,17 @@ void tiff_extent(const TiffPage *page, const TiffLayout *layout, EngineArrayExte
         extent->sizes[axis] = layout->extent[axis];
         extent->axes[axis] = layout->axes[axis];
     }
-    extent->sizes[layout->leading] = page->height;
-    extent->axes[layout->leading] = 'y';
-    extent->sizes[layout->leading + 1u] = page->width;
-    extent->axes[layout->leading + 1u] = 'x';
-    extent->rank = layout->leading + 2u;
+    const unsigned int channel = (page->pixel_samples > 1u) ? 1u : 0u;
+    if (channel != 0u)
+    {
+        extent->sizes[layout->leading] = page->pixel_samples;
+        extent->axes[layout->leading] = 'c';
+    }
+    extent->sizes[layout->leading + channel] = page->height;
+    extent->axes[layout->leading + channel] = 'y';
+    extent->sizes[layout->leading + channel + 1u] = page->width;
+    extent->axes[layout->leading + channel + 1u] = 'x';
+    extent->rank = layout->leading + channel + 2u;
     extent->element_bytes = page->element_bytes;
     extent->element_type = page->element_type;
 }
@@ -164,9 +184,14 @@ int tiff_planes(TiffFile *file, const TiffPage *first_page, const TiffLayout *la
     {
         return file->reason == EMBED_NULL;
     }
+    // With no page axis, axis 0 is c where a pixel holds more than one sample, and else y
+    if ((layout->leading == 0u) && (first_page->pixel_samples > 1u))
+    {
+        return tiff_page_rows(file, first_page, scratch, first, end, 0ULL, first_page->height, out, in);
+    }
     if (layout->leading == 0u)
     {
-        return tiff_page_rows(file, first_page, scratch, first, end, out, in);
+        return tiff_page_rows(file, first_page, scratch, 0ULL, 1ULL, first, end, out, in);
     }
     TiffChain chain = {{EMBED_NULL, EMBED_NULL, 0ULL, 0ULL, 0ULL, 0u, 0}, 0ULL, 0ULL};
     unsigned long long inner = 1ULL;
@@ -187,8 +212,8 @@ int tiff_planes(TiffFile *file, const TiffPage *first_page, const TiffLayout *la
             break;
         }
         const unsigned long long at = (plane - plane_first) * first_page->page_bytes;
-        tiff_page_rows(file, &page, scratch, 0ULL, page.height, (out != EMBED_NULL) ? &out[at] : EMBED_NULL,
-                       (in != EMBED_NULL) ? &in[at] : EMBED_NULL);
+        tiff_page_rows(file, &page, scratch, 0ULL, page.pixel_samples, 0ULL, page.height,
+                       (out != EMBED_NULL) ? &out[at] : EMBED_NULL, (in != EMBED_NULL) ? &in[at] : EMBED_NULL);
     }
     platform_array_ended(&chain.offsets);
     return file->reason == EMBED_NULL;
@@ -217,7 +242,10 @@ long long tiff_read(const EngineArrayRead *request)
     tiff_open(&file, request->path, request->member, request->tools);
     tiff_page(&file, file.first_ifd, &first);
     char *const text = tiff_description(&file, &first.description);
-    const unsigned long long pages = (first.next == 0ULL) ? 1ULL : ((given->rank == 3u) ? given->sizes[0u] : 0ULL);
+    // a stack that names no axis has one page axis ahead of c, y and x
+    const unsigned int stack_rank = (first.pixel_samples > 1u) ? 4u : 3u;
+    const unsigned long long pages =
+        (first.next == 0ULL) ? 1ULL : ((given->rank == stack_rank) ? given->sizes[0u] : 0ULL);
     tiff_layout(&file, &first, text, pages, 0u, &layout);
     platform_cell_released(text, platform_place_g_program_owner);
     tiff_extent(&first, &layout, &expected);
@@ -253,7 +281,7 @@ long long tiff_read(const EngineArrayRead *request)
     TiffDerived derived;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &derived, .bytes = EMBED_SIZEOF(derived), .val = 0);
     scratch.derived = &derived;
-    if (writing && (scratch.record != 0u) && (layout.leading == 0u))
+    if (writing && (scratch.record != 0u) && (layout.leading == 0u) && (first.pixel_samples == 1u))
     {
         tiff_derived_begun(&file, &first, file.first_ifd, &derived);
     }

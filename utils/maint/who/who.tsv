@@ -766,3 +766,4 @@ number	source
 0x02fd	utils/test/includes/text/test_reply/unity_runner.c
 0x02fe	utils/test/includes/text/test_sift/test_sift.c
 0x02ff	utils/test/includes/text/test_sift/unity_runner.c
+0x0300	utils/test/includes/formats/tiff/tiff_samples_check.c

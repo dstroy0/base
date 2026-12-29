@@ -126,7 +126,7 @@ static unsigned long long tiff_padding_place(const TiffPage *page, unsigned long
     const unsigned long long sample = (index < beside_all)
                                           ? ((index / beside) * page->chunk_width) + columns + (index % beside)
                                           : (rows * page->chunk_width) + (index - beside_all);
-    return sample * page->element_bytes;
+    return sample * page->chunk_element_bytes;
 }
 
 static int tiff_sample_same(const unsigned char *left, const unsigned char *right, unsigned long long element_bytes)
@@ -147,7 +147,7 @@ static unsigned long long tiff_padding_runs(TiffFile *file, const TiffPage *page
                                             unsigned long long rows, unsigned long long columns,
                                             unsigned long long count, unsigned int put)
 {
-    const unsigned long long element_bytes = page->element_bytes;
+    const unsigned long long element_bytes = page->chunk_element_bytes;
     unsigned char length[TIFF_NUMBER_BYTES];
     unsigned long long bytes = 0ULL;
     unsigned long long first = 0ULL;
@@ -183,7 +183,7 @@ static void tiff_padding_put(TiffFile *file, const TiffPage *page, TiffScratch *
     {
         return;
     }
-    const unsigned long long element_bytes = page->element_bytes;
+    const unsigned long long element_bytes = page->chunk_element_bytes;
     if (tiff_padding_runs(file, page, scratch, rows, columns, count, 0u) < (count * element_bytes))
     {
         const unsigned char form = TIFF_PADDING_RUNS;
@@ -206,7 +206,7 @@ static int tiff_padding_get(TiffFile *file, const TiffPage *page, unsigned char 
                             unsigned long long rows, unsigned long long columns)
 {
     const unsigned long long count = samples - (rows * columns);
-    const unsigned long long element_bytes = page->element_bytes;
+    const unsigned long long element_bytes = page->chunk_element_bytes;
     if (count == 0ULL)
     {
         return file->reason == EMBED_NULL;
@@ -330,23 +330,23 @@ static int tiff_packed_encode(TiffFile *file, const TiffPage *page, const TiffSc
     return file->reason == EMBED_NULL;
 }
 
-// Each sample's difference from the one before it in its row, the Predictor 2 that the read undid (TIFF 6.0,
-// Section 14). The sample sits low byte first in the chunk, as the read leaves it
-static void tiff_redo_differencing(unsigned char *chunk, unsigned long long rows, unsigned long long row_samples,
-                                   unsigned int element_bytes)
+// Each sample's difference from the same sample of the pixel before it in its row (TIFF 6.0, Section 14). This is the
+// Predictor 2 that the read undid. A pixel takes `distance` bytes. The sample sits low byte first in the chunk, as the
+// read leaves it
+static void tiff_redo_differencing(unsigned char *chunk, unsigned long long rows, unsigned long long row_bytes,
+                                   unsigned int element_bytes, unsigned int distance)
 {
-    const unsigned long long row_bytes = row_samples * element_bytes;
     for (unsigned long long row = 0ULL; row < rows; row += 1ULL)
     {
         unsigned char *const line = &chunk[row * row_bytes];
-        for (unsigned long long sample = row_bytes; sample > element_bytes; sample -= element_bytes)
+        for (unsigned long long sample = row_bytes; sample >= (distance + element_bytes); sample -= element_bytes)
         {
             const unsigned long long at = sample - element_bytes;
             unsigned int borrow = 0u;
             for (unsigned int byte = 0u; byte < element_bytes; byte += 1u)
             {
                 const unsigned int left = line[at + byte];
-                const unsigned int right = (unsigned int)line[at - element_bytes + byte] + borrow;
+                const unsigned int right = (unsigned int)line[at - distance + byte] + borrow;
                 line[at + byte] = (unsigned char)((left - right) & 0xFFu);
                 borrow = (left < right) ? 1u : 0u;
             }
@@ -375,11 +375,13 @@ static void tiff_stored_order(const TiffFile *file, const TiffPage *page, unsign
 {
     if (page->predictor == 2ULL)
     {
-        tiff_redo_differencing(chunk, rows, page->chunk_width, page->element_bytes);
+        tiff_redo_differencing(chunk, rows, page->chunk_width * page->chunk_element_bytes, page->element_bytes,
+                               page->chunk_element_bytes);
     }
     if (file->big_endian && (page->element_bytes > 1ULL))
     {
-        tiff_swap_back(chunk, rows * page->chunk_width, page->element_bytes);
+        tiff_swap_back(chunk, rows * page->chunk_width * (page->chunk_element_bytes / page->element_bytes),
+                       page->element_bytes);
     }
 }
 
@@ -509,7 +511,7 @@ int tiff_deflate_searched(const TiffPage *page, const unsigned char *inflated, u
                           const unsigned char *packed, unsigned long long bytes, const DeflateZlibRecipe *hint,
                           DeflateZlibRecipe *recipe)
 {
-    const unsigned long long element_bytes = page->element_bytes;
+    const unsigned long long element_bytes = page->chunk_element_bytes;
     if (element_bytes == 0u)
     {
         return 0;
@@ -525,8 +527,8 @@ int tiff_deflate_searched(const TiffPage *page, const unsigned char *inflated, u
     return (written >= 0LL) && ((unsigned long long)written == bytes);
 }
 
-// The record of an LZW, PackBits or zstd chunk in the scratch's recipe, and its bytes in `*recipe_bytes`. A worker may
-// have decoded the chunk, and so the stream comes from the file again. The samples go to the stream's order first, as
+// The record of an LZW, PackBits or zstd chunk in the scratch's recipe, and its bytes in `*recipe_bytes`. A worker can
+// decode the chunk first. The stream thus comes from the file again. The samples go to the stream's order first, as
 // the encoder took them. 1 where the record writes the chunk again, or 0 where it does not or the file failed
 static int tiff_replay_found(TiffFile *file, const TiffPage *page, TiffScratch *scratch, unsigned long long offset,
                              unsigned long long bytes, unsigned long long rows, unsigned long long data_bytes,
@@ -550,7 +552,7 @@ static int tiff_replay_found(TiffFile *file, const TiffPage *page, TiffScratch *
     else if (page->compression == 32773ULL)
     {
         recipe = tiff_packbits_record(scratch->packed, bytes, scratch->inflated, data_bytes,
-                                      page->chunk_width * page->element_bytes, scratch->recipe, capacity);
+                                      page->chunk_width * page->chunk_element_bytes, scratch->recipe, capacity);
     }
     else
     {
@@ -564,7 +566,7 @@ static int tiff_replay_found(TiffFile *file, const TiffPage *page, TiffScratch *
 int tiff_chunk_record(TiffFile *file, const TiffPage *page, TiffScratch *scratch, unsigned long long offset,
                       unsigned long long bytes, unsigned long long rows, unsigned long long columns)
 {
-    const unsigned long long element_bytes = page->element_bytes;
+    const unsigned long long element_bytes = page->chunk_element_bytes;
     const unsigned long long samples = scratch->chunk_bytes / element_bytes;
     const unsigned long long data_bytes = samples * element_bytes;
     const unsigned int deflated = (page->compression == 8ULL) || (page->compression == 32946ULL);
@@ -661,7 +663,7 @@ static int tiff_deflate_encode(TiffFile *file, const TiffPage *page, TiffScratch
 int tiff_chunk_encode(TiffFile *file, const TiffPage *page, TiffScratch *scratch, unsigned char *target,
                       unsigned long long bytes, unsigned long long rows, unsigned long long columns)
 {
-    const unsigned long long element_bytes = page->element_bytes;
+    const unsigned long long element_bytes = page->chunk_element_bytes;
     const unsigned long long chunk_samples = page->chunk_width * page->chunk_height;
     const unsigned char *const in = scratch->parts_in;
     const unsigned long long end = scratch->parts_in_bytes;
@@ -1127,13 +1129,13 @@ long long tiff_member_write(const EngineSideBytes *side, unsigned long long leaf
             tiff_fail(&file, "the side bytes derive pages from an array of more than one page");
         }
         scratch.derived = &derived;
-        const unsigned long long planes = (layout.leading == 0u) ? first.height : layout.extent[0u];
+        const unsigned long long planes = tiff_axis_first(&first, &layout);
         tiff_planes(&file, &first, &layout, &scratch, 0ULL, planes, EMBED_NULL, pixels);
         for (unsigned int page_at = 0u; (file.reason == EMBED_NULL) && (page_at < derived.count); page_at += 1u)
         {
             TiffPage page;
             tiff_derived_next(&file, &derived, &page);
-            tiff_page_rows(&file, &page, &scratch, 0ULL, page.height, EMBED_NULL, derived.level);
+            tiff_page_rows(&file, &page, &scratch, 0ULL, 1ULL, 0ULL, page.height, EMBED_NULL, derived.level);
         }
         if ((file.reason == EMBED_NULL) && (scratch.parts_in_at != length))
         {

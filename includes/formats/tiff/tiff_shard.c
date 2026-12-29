@@ -652,13 +652,14 @@ long tiff_shard_side(const TiffShardRequest *request)
     tiff_shard_pages(file, &read.first, &read.chain, &read.layout, &alike);
     // Only chunks the bridge writes again take a grid, and only where every page cuts them alike. One tile must also
     // hold less than the whole array. A stack of pages along one axis can fail to fit one row of chunks of every page.
-    // Its grid then has tiles of groups of pages.
+    // Its grid then has tiles of groups of pages. A tile holds one sample of each pixel. A page of more samples thus
+    // goes whole.
     const TiffPage *const first = &read.first;
     const unsigned int bridged = tiff_compression_bridged(first->compression);
     unsigned long long down = 0ULL;
     unsigned long long across = 0ULL;
     const unsigned int chunked = (file->reason == EMBED_NULL) && bridged && alike && (first->chunk_width != 0ULL) &&
-                                 (first->chunk_height != 0ULL);
+                                 (first->chunk_height != 0ULL) && (first->pixel_samples == 1u);
     if (chunked)
     {
         tiff_grid_fitted(first->chunk_width, first->chunk_height, first->chunks_across, first->chunks_down,

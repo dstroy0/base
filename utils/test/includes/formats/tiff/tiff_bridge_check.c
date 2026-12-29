@@ -10,10 +10,10 @@
 // bits of 1. Lossless JPEG chunks come in one and two components, and in a DNG 1.0 file with a difference of 32768
 // (DNG 1.7.1.0, Compatibility Issue 2).
 //
-// A DNG layout keeps its raw image in a SubIFD of a preview. An EXIF IFD
-// chains after the raw image, and a stack has two pages. A PackBits file, a stack whose second page is PackBits, and a
-// file whose strips share bytes read, but keep no side bytes. A changed sample gives another file. Side bytes cut short
-// give an error and no file.
+// A DNG layout keeps its raw image in a SubIFD of a preview. An EXIF IFD chains after the raw image, and a stack has
+// two pages. A PackBits file and a stack whose second page is PackBits come back byte for byte. A file whose strips
+// share bytes reads, but keeps no side bytes. A changed sample gives another file. Side bytes cut short give an error
+// and no file.
 //
 // Deflate chunks come as zlib 1.3.1 writes them, under its defaults or under settings that change from chunk to
 // chunk. They also come under the old code 32946, and in a stack. A file of stored blocks that zlib does not write
@@ -124,9 +124,9 @@ static const CheckCase s_cases[] = {
     {"dng_10", 0u, 16u, 7u, 21u, 13u, 8u, 0u, 1u, 0u, 0u, 1u, 2u, 0u, 1u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u},
     {"exif_after", 0u, 16u, 1u, 9u, 7u, 0u, 3u, 1u, 0u, 0u, 1u, 0u, 1u, 1u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u},
     {"stack", 1u, 16u, 7u, 21u, 13u, 8u, 0u, 1u, 0u, 0u, 1u, 0u, 0u, 2u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u},
-    {"packbits", 0u, 16u, 32773u, 9u, 7u, 0u, 3u, 1u, 0u, 0u, 1u, 0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u},
+    {"packbits", 0u, 16u, 32773u, 9u, 7u, 0u, 3u, 1u, 0u, 0u, 1u, 0u, 0u, 1u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u},
     {"shared", 0u, 16u, 1u, 9u, 8u, 0u, 4u, 1u, 0u, 0u, 1u, 0u, 0u, 1u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u},
-    {"stack_mixed", 0u, 16u, 1u, 9u, 7u, 0u, 3u, 1u, 0u, 0u, 1u, 0u, 0u, 2u, 0u, 0u, 32773u, 0u, 0u, 0u, 0u, 0u, 0u},
+    {"stack_mixed", 0u, 16u, 1u, 9u, 7u, 0u, 3u, 1u, 0u, 0u, 1u, 0u, 0u, 2u, 0u, 1u, 32773u, 0u, 0u, 0u, 0u, 0u, 0u},
     {"deflate_tiles", 1u, 16u, 8u, 21u, 13u, 8u, 0u, 2u, 0u, 0u, 1u, 0u, 0u, 1u, 0u, 1u, 0u, 1u, 0u, 0u, 0u, 0u, 0u},
     {"deflate_strips_32946",
      0u,

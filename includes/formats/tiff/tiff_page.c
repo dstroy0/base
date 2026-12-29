@@ -6,8 +6,47 @@
 #include "tiff_internal.h"
 
 static const unsigned long long tiff_tag_numbers[TIFF_TAGS] = {
-    256ULL, 257ULL, 258ULL, 259ULL, 266ULL, 270ULL, 273ULL, 277ULL,   278ULL,  279ULL,
-    284ULL, 317ULL, 322ULL, 323ULL, 324ULL, 325ULL, 339ULL, 50974ULL, 50975ULL};
+    256ULL, 257ULL, 258ULL, 259ULL, 266ULL, 270ULL, 273ULL,   277ULL,   278ULL, 279ULL, 284ULL,
+    317ULL, 322ULL, 323ULL, 324ULL, 325ULL, 339ULL, 50974ULL, 50975ULL, 262ULL, 530ULL};
+
+// The value of a tag that holds one value, or one for each of the `samples` samples of a pixel. `*value` takes
+// `fallback` where the file lacks the tag. The reader gives each sample the same type, and thus values that differ
+// between the samples fail
+static int tiff_entry_uniform(TiffFile *file, const TiffEntry *entry, const char *name, unsigned long long fallback,
+                              unsigned long long samples, unsigned long long *value)
+{
+    if (!entry->present || (entry->count <= 1ULL))
+    {
+        return tiff_entry_scalar(file, entry, fallback, value);
+    }
+    unsigned long long values[TIFF_PIXEL_SAMPLES_MAX];
+    *value = fallback;
+    if (!tiff_entry_integers(file, entry, values, samples))
+    {
+        return file->reason == EMBED_NULL;
+    }
+    for (unsigned long long sample = 1ULL; sample < samples; sample += 1ULL)
+    {
+        if (values[sample] != values[0u])
+        {
+            return tiff_fail_number(file, name, values[sample], "differs between the samples of a pixel");
+        }
+    }
+    *value = values[0u];
+    return file->reason == EMBED_NULL;
+}
+
+// 1 where the YCbCr samples of a pixel lie one to a pixel. YCbCrSubSampling is 2 and 2 where the file lacks it. A
+// chunk then holds fewer Cb and Cr samples than pixels (TIFF 6.0, Section 21)
+static int tiff_ycbcr_whole(TiffFile *file, const TiffEntry *found)
+{
+    unsigned long long thinned[2u] = {2ULL, 2ULL};
+    if (found[TIFF_TAG_YCBCR_SUBSAMPLING].present)
+    {
+        tiff_entry_integers(file, &found[TIFF_TAG_YCBCR_SUBSAMPLING], thinned, 2ULL);
+    }
+    return (file->reason == EMBED_NULL) && (thinned[0u] == 1ULL) && (thinned[1u] == 1ULL);
+}
 
 static int tiff_page_extent(TiffFile *file, TiffPage *page, const TiffEntry *found)
 {
@@ -19,20 +58,22 @@ static int tiff_page_extent(TiffFile *file, TiffPage *page, const TiffEntry *fou
     unsigned long long sample_format = 1ULL;
     unsigned long long tile_width = 0ULL;
     unsigned long long tile_length = 0ULL;
+    unsigned long long photometric = 1ULL;
     tiff_entry_scalar(file, &found[TIFF_TAG_SAMPLES_PER_PIXEL], 1ULL, &samples);
-    if ((file->reason == EMBED_NULL) && (samples != 1ULL))
+    if ((file->reason == EMBED_NULL) && ((samples == 0ULL) || (samples > TIFF_PIXEL_SAMPLES_MAX)))
     {
-        return tiff_fail_number(file, "SamplesPerPixel", samples, "is not supported; only 1 is");
+        return tiff_fail_number(file, "SamplesPerPixel", samples, "is not supported; 1 to 256 are");
     }
     tiff_entry_scalar(file, &found[TIFF_TAG_WIDTH], 0ULL, &page->width);
     tiff_entry_scalar(file, &found[TIFF_TAG_LENGTH], 0ULL, &page->height);
-    tiff_entry_scalar(file, &found[TIFF_TAG_BITS_PER_SAMPLE], 1ULL, &bits);
+    tiff_entry_uniform(file, &found[TIFF_TAG_BITS_PER_SAMPLE], "BitsPerSample", 1ULL, samples, &bits);
+    tiff_entry_scalar(file, &found[TIFF_TAG_PHOTOMETRIC], 1ULL, &photometric);
     tiff_entry_scalar(file, &found[TIFF_TAG_COMPRESSION], 1ULL, &page->compression);
     tiff_entry_scalar(file, &found[TIFF_TAG_FILL_ORDER], 1ULL, &fill_order);
     tiff_entry_scalar(file, &found[TIFF_TAG_ROWS_PER_STRIP], ~0ULL, &rows_per_strip);
     tiff_entry_scalar(file, &found[TIFF_TAG_PLANAR_CONFIGURATION], 1ULL, &planar);
     tiff_entry_scalar(file, &found[TIFF_TAG_PREDICTOR], 1ULL, &page->predictor);
-    tiff_entry_scalar(file, &found[TIFF_TAG_SAMPLE_FORMAT], 1ULL, &sample_format);
+    tiff_entry_uniform(file, &found[TIFF_TAG_SAMPLE_FORMAT], "SampleFormat", 1ULL, samples, &sample_format);
     tiff_entry_scalar(file, &found[TIFF_TAG_TILE_WIDTH], 0ULL, &tile_width);
     tiff_entry_scalar(file, &found[TIFF_TAG_TILE_LENGTH], 0ULL, &tile_length);
     if (file->reason != EMBED_NULL)
@@ -59,6 +100,16 @@ static int tiff_page_extent(TiffFile *file, TiffPage *page, const TiffEntry *fou
     {
         return tiff_fail_number(file, "BitsPerSample", bits,
                                 "is supported only for unsigned samples with no Predictor");
+    }
+    // A lossless JPEG frame and a packed row each give the samples of a pixel in an order that the reader does not take
+    if ((samples > 1ULL) && (lossless_jpeg || packed))
+    {
+        return tiff_fail_number(file, "SamplesPerPixel", samples,
+                                "is not supported under lossless JPEG or packed samples; only 1 is");
+    }
+    if ((samples > 1ULL) && (photometric == 6ULL) && !tiff_ycbcr_whole(file, found))
+    {
+        return tiff_fail(file, "YCbCr samples that YCbCrSubSampling thins are not supported");
     }
     if (!lossless_jpeg && !packed && (bits != 8ULL) && (bits != 16ULL) && (bits != 32ULL))
     {
@@ -104,9 +155,15 @@ static int tiff_page_extent(TiffFile *file, TiffPage *page, const TiffEntry *fou
     page->element_type = (sample_format == 1ULL)   ? ENGINE_ELEMENT_UNSIGNED
                          : (sample_format == 2ULL) ? ENGINE_ELEMENT_SIGNED
                                                    : ENGINE_ELEMENT_FLOAT;
+    // the check above bounds the count to TIFF_PIXEL_SAMPLES_MAX, and thus it fits an unsigned int
+    page->pixel_samples = (unsigned int)samples;
+    page->planar = (unsigned int)planar;
+    page->chunk_element_bytes = page->element_bytes * ((planar == 1ULL) ? page->pixel_samples : 1u);
     unsigned long long samples_per_page = 0ULL;
+    unsigned long long plane_bytes = 0ULL;
     tiff_multiply(file, page->width, page->height, &samples_per_page);
-    tiff_multiply(file, samples_per_page, page->element_bytes, &page->page_bytes);
+    tiff_multiply(file, samples_per_page, page->element_bytes, &plane_bytes);
+    tiff_multiply(file, plane_bytes, samples, &page->page_bytes);
     const unsigned int tiled = found[TIFF_TAG_TILE_WIDTH].present || found[TIFF_TAG_TILE_LENGTH].present ||
                                found[TIFF_TAG_TILE_OFFSETS].present || found[TIFF_TAG_TILE_BYTE_COUNTS].present;
     if (tiled)
@@ -147,7 +204,7 @@ static int tiff_page_extent(TiffFile *file, TiffPage *page, const TiffEntry *fou
     unsigned long long chunk_samples = 0ULL;
     unsigned long long chunk_bytes = 0ULL;
     tiff_multiply(file, page->chunk_width, page->chunk_height, &chunk_samples);
-    tiff_multiply(file, chunk_samples, page->element_bytes, &chunk_bytes);
+    tiff_multiply(file, chunk_samples, page->chunk_element_bytes, &chunk_bytes);
     return file->reason == EMBED_NULL;
 }
 
@@ -220,7 +277,8 @@ int tiff_page(TiffFile *file, unsigned long long ifd, TiffPage *page)
 int tiff_page_same(const TiffPage *first, const TiffPage *page)
 {
     return (first->width == page->width) && (first->height == page->height) &&
-           (first->element_bytes == page->element_bytes) && (first->element_type == page->element_type);
+           (first->element_bytes == page->element_bytes) && (first->element_type == page->element_type) &&
+           (first->pixel_samples == page->pixel_samples) && (first->planar == page->planar);
 }
 
 int tiff_page_chunks(TiffFile *file, const TiffPage *page, unsigned long long **offsets, unsigned long long **counts)
@@ -231,7 +289,9 @@ int tiff_page_chunks(TiffFile *file, const TiffPage *page, unsigned long long **
     {
         return file->reason == EMBED_NULL;
     }
-    const unsigned long long chunks = page->chunks_across * page->chunks_down;
+    // under PlanarConfiguration 2 each sample has its own chunks, those of sample 0 first
+    const unsigned long long planes = (page->planar == 2u) ? page->pixel_samples : 1ULL;
+    const unsigned long long chunks = planes * page->chunks_across * page->chunks_down;
     if (chunks > file->file_bytes)
     {
         return tiff_fail(file, "more strips or tiles than the file has bytes");
@@ -404,20 +464,21 @@ static void tiff_swap(unsigned char *chunk, unsigned long long elements, unsigne
     }
 }
 
-static void tiff_undo_differencing(unsigned char *chunk, unsigned long long rows, unsigned long long row_samples,
-                                   unsigned int element_bytes)
+// Each sample summed with the same sample of the pixel before it in its row. A pixel takes `distance` bytes, and so
+// the samples of a pixel side by side each sum on their own (TIFF 6.0, Section 14)
+static void tiff_undo_differencing(unsigned char *chunk, unsigned long long rows, unsigned long long row_bytes,
+                                   unsigned int element_bytes, unsigned int distance)
 {
-    const unsigned long long row_bytes = row_samples * element_bytes;
     for (unsigned long long row = 0ULL; row < rows; row += 1ULL)
     {
         unsigned char *const line = &chunk[row * row_bytes];
-        for (unsigned long long sample = element_bytes; sample < row_bytes; sample += element_bytes)
+        for (unsigned long long sample = distance; sample < row_bytes; sample += element_bytes)
         {
             unsigned int carry = 0u;
             for (unsigned int byte = 0u; byte < element_bytes; byte += 1u)
             {
                 const unsigned int sum =
-                    (unsigned int)line[sample + byte] + (unsigned int)line[sample - element_bytes + byte] + carry;
+                    (unsigned int)line[sample + byte] + (unsigned int)line[sample - distance + byte] + carry;
                 line[sample + byte] = (unsigned char)(sum & 0xFFu);
                 carry = sum >> 8u;
             }
@@ -462,8 +523,8 @@ void tiff_unpack_rows(const unsigned char *packed, unsigned long long rows, unsi
 int tiff_chunk_decode(TiffFile *file, const TiffPage *page, TiffScratch *scratch, unsigned long long offset,
                       unsigned long long bytes, unsigned long long rows)
 {
-    const unsigned long long capacity = page->chunk_width * page->chunk_height * page->element_bytes;
-    const unsigned long long needed = rows * page->chunk_width * page->element_bytes;
+    const unsigned long long capacity = page->chunk_width * page->chunk_height * page->chunk_element_bytes;
+    const unsigned long long needed = rows * page->chunk_width * page->chunk_element_bytes;
     const unsigned long long compression = page->compression;
     long long produced = ENGINE_BYTES_ERROR;
     if (!tiff_reserve(file, &scratch->chunk, &scratch->chunk_capacity, capacity))
@@ -557,12 +618,14 @@ EngineBytesDecode tiff_chunk_decoder(const TiffFile *file, unsigned long long co
 void tiff_chunk_turned(const TiffFile *file, const TiffPage *page, unsigned char *chunk, unsigned long long rows)
 {
     // a lossless JPEG decode and an unpack give their samples low byte first whatever the file's order (ljpeg.h)
+    const unsigned int pixel = page->chunk_element_bytes / page->element_bytes;
     if (file->big_endian && (page->element_bytes > 1u) && (page->compression != 7ULL) && (page->bits >= 16ULL))
     {
-        tiff_swap(chunk, rows * page->chunk_width, page->element_bytes);
+        tiff_swap(chunk, rows * page->chunk_width * pixel, page->element_bytes);
     }
     if (page->predictor == 2ULL)
     {
-        tiff_undo_differencing(chunk, rows, page->chunk_width, page->element_bytes);
+        tiff_undo_differencing(chunk, rows, page->chunk_width * page->chunk_element_bytes, page->element_bytes,
+                               page->chunk_element_bytes);
     }
 }
