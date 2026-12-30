@@ -13,7 +13,6 @@ includes/file_defs/krs/ruleset_flat/files.cu	1
 includes/file_defs/krs/ruleset_flat/flat.cu	2
 includes/file_defs/table/sm_86.kdm	1
 repotools.toml	3
-sonar-project.properties	5
 utils/bench/bench_pbkdf2.sh	1
 utils/maint/claims/claim_check.py	28
 utils/maint/engine/emission_headers/sys/auxv.h	8

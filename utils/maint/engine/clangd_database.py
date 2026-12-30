@@ -5,7 +5,8 @@
 # command lines of nvcc. Thus this script gives each source as clang parses it.
 #
 # A .cu goes as CUDA for the GPU of this machine, and a .c goes as C11. A header goes as C where a .c file reaches it
-# through its includes. It goes as CUDA where only .cu files reach it.
+# through its includes, or where no source reaches it. It goes as CUDA where only .cu files reach it, and as C++ where
+# only .cpp files reach it. A header that no source reaches also goes as C++ where it has a template.
 #
 # Each folder of the trees below that holds a header is on the include path. This path holds more than run.sh and
 # CMakeLists.txt name. For a source of an example, the folders of the example come first. For a source in a version
@@ -18,9 +19,12 @@
 #
 # The scanner of the sonarcloud workflow reads the same entries. It gives --under for src, includes, ui, examples and
 # evidence, so that the sources of those folders get an entry. A folder in --under does not give an entry to MMgr or
-# embedded_types, because each one has its own repository and scan. The workflow also gives --merge with the database
-# of the build wrapper, and --out with the file that the scanner reads. The bounds check of utils/maint/source reads C
-# alone and gives --no-toolchain, which asks imp for no toolkit, and thus builds no imp.
+# embedded_types, because each one has its own repository and scan. The option --merge takes the database of a build,
+# and --out names the file that the scanner reads.
+#
+# The analyzer reads no entry in CUDA. Thus the workflow gives --cuda-as-cxx, and each CUDA source goes as the C++ of
+# its host. The bounds check of utils/maint/source reads C alone and gives --no-toolchain, which asks imp for no
+# toolkit, and thus builds no imp.
 import argparse
 import json
 import os
@@ -38,6 +42,8 @@ TREES = ("src", "includes", "deps", os.path.join("utils", "test"), os.path.join(
 DEP_TREES = ("include", "includes", "src")
 SKIPPED = {"python", "build", "node_modules", ".git"}
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', re.MULTILINE)
+TEMPLATE = re.compile(r"^[ \t]*template[ \t]*<", re.MULTILINE)
+CUDA_VERSION = re.compile(r"^[ \t]*#[ \t]*define[ \t]+CUDA_VERSION[ \t]+([0-9]+)", re.MULTILINE)
 OUT = os.path.join(ROOT, "build", "compile_commands.json")
 # MMgr and the embedded types under it keep the layout of a library. Each include names its header from their include
 # and src folders, and two headers there can share a name. Their headers stay outside the union, and clang reads them
@@ -133,10 +139,11 @@ def header_of(by_name, scope, name):
     return None
 
 
-# the headers some .c file reaches through its includes, followed by name through the repository's own headers
-def c_headers(files, by_name):
+# the headers that a source with the suffix reaches through its includes. The walk goes by name through the headers of
+# the repository
+def headers_from(suffix, files, by_name):
     reached = set()
-    waiting = [path for path in files if path.endswith(".c")]
+    waiting = [path for path in files if path.endswith(suffix)]
     while waiting:
         including = waiting.pop()
         for text in included(including):
@@ -181,6 +188,26 @@ def toolchain():
     return cuda.replace("\\", "/"), "sm_" + (capability or "86"), host
 
 
+# Whether the header at `path` has a template, which only C++ reads
+def has_template(path):
+    with open(path, encoding="utf-8", errors="replace") as header:
+        return TEMPLATE.search(header.read()) is not None
+
+
+# The version words that nvcc gives each source, for a compiler that is not nvcc. They come from CUDA_VERSION in cuda.h
+# of the toolkit, which is 1000 * major + 10 * minor. A machine with no toolkit gives none
+def version_words(cuda):
+    header = cuda + "/include/cuda.h"
+    if not (cuda and os.path.isfile(header)):
+        return []
+    with open(header, encoding="utf-8", errors="replace") as given:
+        found = CUDA_VERSION.search(given.read())
+    if found is None:
+        return []
+    version = int(found.group(1))
+    return ["-D__CUDACC_VER_MAJOR__=%d" % (version // 1000), "-D__CUDACC_VER_MINOR__=%d" % ((version % 1000) // 10)]
+
+
 def arguments():
     parser = argparse.ArgumentParser(description="The compilation database of the trees, for clangd or for a scanner.")
     parser.add_argument("--out", default=OUT, help="the file that the database goes to")
@@ -190,6 +217,8 @@ def arguments():
                         help="a database of a build; its entries stay, and a translation unit it does not have gets one")
     parser.add_argument("--no-toolchain", action="store_true",
                         help="ask imp for no CUDA and no MSVC; a CUDA entry gets no toolkit, for a reader of C alone")
+    parser.add_argument("--cuda-as-cxx", action="store_true",
+                        help="each CUDA source as the C++ of its host, for a scanner that reads no CUDA")
     return parser.parse_args()
 
 
@@ -234,7 +263,7 @@ def main():
                 print("  %s includes \"%s\", which two headers have, and its own folder holds neither; the union "
                       "include path cannot tell them apart" % (path, text))
                 return 1
-    reached = c_headers(files, by_name)
+    reached = {suffix: headers_from(suffix, files, by_name) for suffix in (".c", ".cu", ".cpp")}
     # imp finds the toolkits, and the tree builds imp to ask it. A reader of the C alone, such as bounds_check.py,
     # needs neither the toolkits nor that build
     cuda, architecture, host = ("", "sm_86", []) if options.no_toolchain else toolchain()
@@ -250,6 +279,8 @@ def main():
     c_flags = ["clang", "-xc", "-std=c11"]
     # A .cpp source is host C++ and can use the CUDA driver's headers.
     cxx_flags = ["clang++", "-xc++", "-std=c++17"] + (["-isystem", cuda + "/include"] if cuda else [])
+    if options.cuda_as_cxx:
+        cuda_flags = cxx_flags + version_words(cuda)
     flags_of = {"c": c_flags, "cuda": cuda_flags, "c++": cxx_flags}
     bounds = [slashed(os.path.join(ROOT, folder)) + "/" for folder in options.under]
     entries = []
@@ -259,17 +290,21 @@ def main():
             continue
         if path.endswith(".cpp"):
             type = "c++"
-        elif path.endswith(".c") or (path in reached) or in_library(path):
+        elif path.endswith(".c") or (path in reached[".c"]) or in_library(path):
             type = "c"
-        else:
+        elif path.endswith(".cu") or (path in reached[".cu"]):
             type = "cuda"
+        elif (path in reached[".cpp"]) or has_template(path):
+            type = "c++"
+        else:
+            type = "c"
         counts[type] += 1
         # The folders of the version come before the folders of the example. Then clang finds the header of the version.
         scoped = [flag for each in scopes_of(scope_of(path))[:-1] for flag in folders.get(each, [])]
         entries.append({"directory": slashed(ROOT), "file": path,
                         "arguments": flags_of[type] + host + scoped + includes + ["-c", path]})
-    print("  %d entries (%d as CUDA for %s, %d as C11, %d as C++17), %d include directories, CUDA at %s"
-          % (len(entries), counts["cuda"], architecture, counts["c"], counts["c++"],
+    print("  %d entries (%d as %s, %d as C11, %d as C++17), %d include directories, CUDA at %s"
+          % (len(entries), counts["cuda"], "CUDA read as C++17" if options.cuda_as_cxx else "CUDA for " + architecture, counts["c"], counts["c++"],
              sum(len(each) for each in folders.values()), cuda or "none found"))
     if options.merge:
         entries = merged(options.merge, entries)
