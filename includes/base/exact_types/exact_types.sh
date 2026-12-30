@@ -279,11 +279,15 @@ exact_types_link_words()
     local file="$1"
     shift
     local word
-    local system
-    system="$(uname -s)"
+    local shell=other
+    case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*) shell=msys ;;
+    *) ;;
+    esac
     for word in "$@"; do
-        case "$system:$word" in
-        MINGW*:/[a-zA-Z]/* | MSYS*:/[a-zA-Z]/* | CYGWIN*:/[a-zA-Z]/*) word="${word:1:1}:${word:2}" ;;
+        # a word is a path of a drive where it starts with one, and a path inside a word stays as it is
+        case "$shell:$word" in
+        msys:/[a-zA-Z]/*) word="${word:1:1}:${word:2}" ;;
         *) ;;
         esac
         printf '"%s"\n' "$word"
