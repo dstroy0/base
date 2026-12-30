@@ -8,31 +8,13 @@
 #include "memoria_operor/memoria_operor.h"
 #include "platform/platform.h"
 #include "text/parsers/line_read.h"
-
-// the order of the texts `left` and `right`, each read to its terminator or to `cap`: below 0 where `left`
-// comes first, 0 where they are the same, above 0 where `right` does
-static inline int read_text_order(const char *left, const char *right, embed_word cap)
-{
-    const embed_word left_length = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = left, .cap = cap);
-    const embed_word right_length = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = right, .cap = cap);
-    const embed_word shorter = (left_length < right_length) ? left_length : right_length;
-    const embed_word reach = (shorter < cap) ? (shorter + 1u) : cap;
-    const embed_word differs =
-        EMBED_CALL(cellul.diff, CatenaFinitaCfg, .src = left, .cap = reach, .other = right, .ci = EMBED_FALSE);
-    if (differs >= reach)
-    {
-        return 0;
-    }
-    // a byte of a text read as unsigned, and its order as a signed count
-    return (int)(unsigned char)left[differs] - (int)(unsigned char)right[differs];
-}
+#include "text/parsers/text_words.h"
 
 // 1 where `line` is of the type `type`: its first word, and a space or its end after it
 static int kqr_line_type(const char *line, const char *type)
 {
     const embed_word length = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = type, .cap = PLATFORM_TEXT_TO_TERMINATOR);
-    return (read_text_order(line, type, (embed_word)(length)) == 0) &&
-           ((line[length] == ' ') || (line[length] == '\0'));
+    return (text_order(line, type, (embed_word)(length)) == 0) && ((line[length] == ' ') || (line[length] == '\0'));
 }
 
 // the `length` bytes at `text`, as many of them as fit, into `out`, which has room for `room`, and ended

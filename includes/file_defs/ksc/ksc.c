@@ -7,25 +7,8 @@
 #include "memoria_operor/memoria_operor.h"
 
 #include "text/parsers/line_read.h"
+#include "text/parsers/text_words.h"
 #include "text/parsers/who.h"
-
-// the order of the texts `left` and `right`, each read to its terminator or to `cap`: below 0 where `left`
-// comes first, 0 where they are the same, above 0 where `right` does
-static inline int ksc_text_order(const char *left, const char *right, embed_word cap)
-{
-    const embed_word left_length = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = left, .cap = cap);
-    const embed_word right_length = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = right, .cap = cap);
-    const embed_word shorter = (left_length < right_length) ? left_length : right_length;
-    const embed_word reach = (shorter < cap) ? (shorter + 1u) : cap;
-    const embed_word differs =
-        EMBED_CALL(cellul.diff, CatenaFinitaCfg, .src = left, .cap = reach, .other = right, .ci = EMBED_FALSE);
-    if (differs >= reach)
-    {
-        return 0;
-    }
-    // a byte of a text read as unsigned, and its order as a signed count
-    return (int)(unsigned char)left[differs] - (int)(unsigned char)right[differs];
-}
 
 // the max answers over which the call takes the counts of a channel again
 #define KSC_ANSWERS 32u
@@ -50,32 +33,14 @@ int ksc_line_add(KscFile *file, const char *text)
     return kfile_lines_line_add(file, text);
 }
 
-// the word of `text` at `*at` into `word`, which has room for `room`. The call skips the spaces before it and moves
-// `*at` past it. The return is 1, or 0 where there is no word or it does not fit
-static int ksc_word_read(const char *text, embed_word *at, char *word, embed_word room)
-{
-    *at +=
-        EMBED_CALL(cellul.span, CatenaFinitaCfg, .src = text + *at, .cap = PLATFORM_TEXT_TO_TERMINATOR, .other = " \t");
-    const embed_word length = EMBED_CALL(cellul.span_not, CatenaFinitaCfg, .src = text + *at,
-                                         .cap = PLATFORM_TEXT_TO_TERMINATOR, .other = " \t");
-    if ((length == 0u) || (length >= room))
-    {
-        return 0;
-    }
-    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = word, .src = text + *at, .bytes = length);
-    word[length] = '\0';
-    *at += length;
-    return 1;
-}
-
 int ksc_row_read(const char *line, const char *channel, KscRow *row)
 {
     embed_word at = 0u;
-    if ((line == EMBED_NULL) || !ksc_word_read(line, &at, row->channel, EMBED_SIZEOF(row->channel)) ||
+    if ((line == EMBED_NULL) || !text_word_read(line, &at, row->channel, EMBED_SIZEOF(row->channel)) ||
         (!EMBED_CALL(cellul.eq, CatenaFinitaCfg, .src = row->channel, .cap = PLATFORM_TEXT_TO_TERMINATOR,
                      .other = channel, .ci = EMBED_FALSE)) ||
-        !ksc_word_read(line, &at, row->answer, EMBED_SIZEOF(row->answer)) ||
-        !ksc_word_read(line, &at, row->word, EMBED_SIZEOF(row->word)))
+        !text_word_read(line, &at, row->answer, EMBED_SIZEOF(row->answer)) ||
+        !text_word_read(line, &at, row->word, EMBED_SIZEOF(row->word)))
     {
         return 0;
     }
@@ -98,7 +63,7 @@ static int ksc_row_question_starts(const char *line, const char *channel, const 
     const embed_word length =
         EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = question_prefix, .cap = PLATFORM_TEXT_TO_TERMINATOR);
     return ksc_row_read(line, channel, &s_row) &&
-           (ksc_text_order(s_row.question, question_prefix, (embed_word)(length)) == 0) &&
+           (text_order(s_row.question, question_prefix, (embed_word)(length)) == 0) &&
            ((s_row.question[length] == '\0') || (s_row.question[length] == ' '));
 }
 
@@ -108,13 +73,13 @@ static int ksc_count_read(const char *line, const char *channel, char *answer)
     embed_word at = 0u;
     char word[KSC_CHANNEL];
     char counted[KSC_CHANNEL];
-    return ksc_word_read(line, &at, word, EMBED_SIZEOF(word)) &&
+    return text_word_read(line, &at, word, EMBED_SIZEOF(word)) &&
            (EMBED_CALL(cellul.eq, CatenaFinitaCfg, .src = word, .cap = PLATFORM_TEXT_TO_TERMINATOR, .other = "count",
                        .ci = EMBED_FALSE)) &&
-           ksc_word_read(line, &at, counted, EMBED_SIZEOF(counted)) &&
+           text_word_read(line, &at, counted, EMBED_SIZEOF(counted)) &&
            (EMBED_CALL(cellul.eq, CatenaFinitaCfg, .src = counted, .cap = PLATFORM_TEXT_TO_TERMINATOR, .other = channel,
                        .ci = EMBED_FALSE)) &&
-           ksc_word_read(line, &at, answer, KSC_ANSWER);
+           text_word_read(line, &at, answer, KSC_ANSWER);
 }
 
 int ksc_rows_replaced_by(KscFile *file, const char *channel, const char *question_prefix, const char *const *rows,

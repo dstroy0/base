@@ -1,10 +1,11 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 #include "snappy.h"
-#include "platform/platform.h"
 #include "cellularum_laboro/cellularum_laboro.h"
+#include "codecs/parse_numbers.h"
 #include "endian/endian.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 
 #define SNAPPY_PREAMBLE_BYTES 5u
 #define SNAPPY_LITERAL 0u
@@ -483,31 +484,6 @@ long long snappy_compress(const SnappyCompressRequest *request)
     return out.ok ? (long long)out.at : ENGINE_BYTES_ERROR;
 }
 
-// A walk that writes a record, or counts its bytes where `record` is EMBED_NULL, as lz4_record_number writes one
-typedef struct
-{
-    unsigned char *record;
-    unsigned long long capacity;
-    unsigned long long written;
-    int ok;
-} SnappyRecord;
-
-static void snappy_record_number(SnappyRecord *record, unsigned long long value)
-{
-    do
-    {
-        const unsigned int low = (unsigned int)(value & 0x7FULL);
-        value >>= 7u;
-        const unsigned int byte = low | ((value != 0ULL) ? 0x80u : 0u);
-        record->ok = record->ok && ((record->record == EMBED_NULL) || (record->written < record->capacity));
-        if (record->ok && (record->record != EMBED_NULL))
-        {
-            record->record[record->written] = (unsigned char)byte;
-        }
-        record->written += 1ULL;
-    } while (value != 0ULL);
-}
-
 long long snappy_parse(const SnappyParseRequest *request)
 {
     SnappyWalk walk = {request->in, request->in_bytes, 0ULL, EMBED_NULL, 0ULL, 0ULL};
@@ -518,13 +494,13 @@ long long snappy_parse(const SnappyParseRequest *request)
     const unsigned long long first = walk.at;
     // the first pass counts the tokens, and the second writes them after the count
     unsigned long long tokens = 0ULL;
-    SnappyRecord record = {request->record, request->record_capacity, 0ULL, 1};
+    ParseRecord record = {request->record, request->record_capacity, 0ULL, 1};
     for (unsigned int pass = 0u; pass < 2u; pass += 1u)
     {
         if (pass == 1u)
         {
-            snappy_record_number(&record, first);
-            snappy_record_number(&record, tokens);
+            parse_number_put(&record, first);
+            parse_number_put(&record, tokens);
         }
         unsigned long long at = first;
         unsigned long long made = 0ULL;
@@ -583,10 +559,10 @@ long long snappy_parse(const SnappyParseRequest *request)
             counted += 1ULL;
             if (pass == 1u)
             {
-                snappy_record_number(&record, (length << SNAPPY_FORM_BITS) | form);
+                parse_number_put(&record, (length << SNAPPY_FORM_BITS) | form);
                 if (type != SNAPPY_LITERAL)
                 {
-                    snappy_record_number(&record, offset);
+                    parse_number_put(&record, offset);
                 }
             }
         }
@@ -597,32 +573,6 @@ long long snappy_parse(const SnappyParseRequest *request)
         tokens = counted;
     }
     return record.ok ? (long long)record.written : ENGINE_BYTES_ERROR;
-}
-
-// A walk that reads a record's numbers, as lz4_number reads them
-typedef struct
-{
-    const unsigned char *record;
-    unsigned long long bytes;
-    unsigned long long at;
-    int ok;
-} SnappyNumbers;
-
-static unsigned long long snappy_number(SnappyNumbers *numbers)
-{
-    unsigned long long value = 0ULL;
-    unsigned int shift = 0u;
-    unsigned int byte = 0x80u;
-    while (numbers->ok && ((byte & 0x80u) != 0u))
-    {
-        // a number past 63 bits is no length of a stream
-        numbers->ok = (numbers->at < numbers->bytes) && (shift < 63u);
-        byte = numbers->ok ? numbers->record[numbers->at] : 0u;
-        numbers->at += numbers->ok ? 1ULL : 0ULL;
-        value |= (unsigned long long)(byte & 0x7Fu) << shift;
-        shift += 7u;
-    }
-    return numbers->ok ? value : 0ULL;
 }
 
 // 1 where a token of `form` holds `length` bytes from `offset` back, as the format bounds each field
@@ -652,9 +602,9 @@ static int snappy_form_holds(unsigned int form, unsigned long long length, unsig
 
 long long snappy_replay(const SnappyReplayRequest *request)
 {
-    SnappyNumbers numbers = {request->record, request->record_bytes, 0ULL, 1};
-    const unsigned long long length_bytes = snappy_number(&numbers);
-    const unsigned long long tokens = snappy_number(&numbers);
+    ParseNumbers numbers = {request->record, request->record_bytes, 0ULL, 1};
+    const unsigned long long length_bytes = parse_number_get(&numbers);
+    const unsigned long long tokens = parse_number_get(&numbers);
     SnappyOut out = {request->out, request->out_capacity, 0ULL, 1};
     out.ok = numbers.ok && (length_bytes != 0ULL) && (length_bytes <= SNAPPY_PREAMBLE_BYTES) &&
              (request->data_bytes <= SNAPPY_DATA_MOST);
@@ -665,11 +615,11 @@ long long snappy_replay(const SnappyReplayRequest *request)
     unsigned long long made = 0ULL;
     for (unsigned long long token = 0ULL; out.ok && (token < tokens); token += 1ULL)
     {
-        const unsigned long long word = snappy_number(&numbers);
+        const unsigned long long word = parse_number_get(&numbers);
         const unsigned int form = (unsigned int)(word & SNAPPY_FORM_MASK);
         const unsigned long long length = word >> SNAPPY_FORM_BITS;
         const int literal = form <= SNAPPY_FORM_LITERAL_MOST;
-        const unsigned long long offset = literal ? 0ULL : snappy_number(&numbers);
+        const unsigned long long offset = literal ? 0ULL : parse_number_get(&numbers);
         out.ok = numbers.ok && snappy_form_holds(form, length, offset) && (length <= (request->data_bytes - made)) &&
                  (literal || ((offset != 0ULL) && (offset <= made)));
         if (out.ok && literal)

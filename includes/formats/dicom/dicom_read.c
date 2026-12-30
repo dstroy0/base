@@ -11,6 +11,7 @@
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "embed_types.h"
 #include "endian/endian.h"
+#include "formats/side_cells.h"
 #include "memoria_operor/memoria_operor.h"
 
 #define DICOM_CHECK(condition_, evacaddr_, error_, type_)                                                              \
@@ -427,19 +428,6 @@ static int dicom_frame_decoded(DicomSlice *slice, unsigned char *pixels, EngineE
     return ok;
 }
 
-static void dicom_side_release(EngineSideBytes *side)
-{
-    platform_cell_released(side->pixel_at, platform_place_g_program_owner);
-    platform_cell_released(side->pixel_stored, platform_place_g_program_owner);
-    platform_cell_released(side->byte_start, platform_place_g_program_owner);
-    platform_cell_released(side->bytes, platform_place_g_program_owner);
-    platform_cell_released(side->name_start, platform_place_g_program_owner);
-    platform_cell_released(side->names, platform_place_g_program_owner);
-    platform_cell_released(side->member_crc, platform_place_g_program_owner);
-    platform_cell_released(side->member_bytes, platform_place_g_program_owner);
-    EMBED_CALL(memor.set, MemoriaCfg, .dst = side, .bytes = EMBED_SIZEOF(*side), .val = 0);
-}
-
 static int dicom_side_fill(EngineSideBytes *side, EngineError *error)
 {
     const DicomResident *const resident = &s_dicom_resident;
@@ -485,7 +473,7 @@ static int dicom_side_fill(EngineSideBytes *side, EngineError *error)
                          (side->member_crc != EMBED_NULL) && (side->member_bytes != EMBED_NULL),
                      side, error, ENGINE_ERROR_RESOURCE))
     {
-        dicom_side_release(side);
+        side_cells_released(side);
         return 0;
     }
     unsigned long long byte_at = 0ULL;

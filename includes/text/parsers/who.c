@@ -12,25 +12,8 @@
 #include "text/parsers/line_read.h"
 
 #include "../../file_defs/qry/writer/qry_member.h"
+#include "text/parsers/text_words.h"
 #include "verba_scribo/verba_scribo.h"
-
-// the order of the texts `left` and `right`, each read to its terminator or to `cap`: below 0 where `left`
-// comes first, 0 where they are the same, above 0 where `right` does
-static inline int who_text_order(const char *left, const char *right, embed_word cap)
-{
-    const embed_word left_length = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = left, .cap = cap);
-    const embed_word right_length = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = right, .cap = cap);
-    const embed_word shorter = (left_length < right_length) ? left_length : right_length;
-    const embed_word reach = (shorter < cap) ? (shorter + 1u) : cap;
-    const embed_word differs =
-        EMBED_CALL(cellul.diff, CatenaFinitaCfg, .src = left, .cap = reach, .other = right, .ci = EMBED_FALSE);
-    if (differs >= reach)
-    {
-        return 0;
-    }
-    // a byte of a text read as unsigned, and its order as a signed count
-    return (int)(unsigned char)left[differs] - (int)(unsigned char)right[differs];
-}
 
 // the sources whose numbers a caller asked for, each looked up in the table once
 #define WHO_LOOKUPS 64u
@@ -217,7 +200,7 @@ static unsigned int who_program_number(void)
                                                   .cap = PLATFORM_TEXT_TO_TERMINATOR, .byte = '/') +
                                        1)
                                     : source;
-        if ((number == 0u) || (who_text_order(own, base, (embed_word)(stem)) != 0) || (own[stem] != '.'))
+        if ((number == 0u) || (text_order(own, base, (embed_word)(stem)) != 0) || (own[stem] != '.'))
         {
             continue;
         }

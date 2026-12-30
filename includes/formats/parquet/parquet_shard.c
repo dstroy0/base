@@ -30,6 +30,7 @@
 #include "../../codecs/snappy/snappy.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "codecs/zstd/zstd_libzstd.h"
+#include "formats/side_cells.h"
 #include "memoria_operor/memoria_operor.h"
 #include "parquet_internal.h"
 #include "platform/platform.h"
@@ -1156,19 +1157,6 @@ static int parquet_side_taken(ParquetShardBuild *build, const char *path, unsign
     return ok;
 }
 
-static void parquet_shard_side_release(EngineSideBytes *side)
-{
-    platform_cell_released(side->pixel_at, platform_place_g_program_owner);
-    platform_cell_released(side->pixel_stored, platform_place_g_program_owner);
-    platform_cell_released(side->byte_start, platform_place_g_program_owner);
-    platform_cell_released(side->bytes, platform_place_g_program_owner);
-    platform_cell_released(side->name_start, platform_place_g_program_owner);
-    platform_cell_released(side->names, platform_place_g_program_owner);
-    platform_cell_released(side->member_crc, platform_place_g_program_owner);
-    platform_cell_released(side->member_bytes, platform_place_g_program_owner);
-    EMBED_CALL(memor.set, MemoriaCfg, .dst = side, .bytes = EMBED_SIZEOF(*side), .val = 0);
-}
-
 // The chunks of every row group and leaf of `footer`, sorted by their places into `pieces`. 1, or 0 with the error set
 // where two chunks share bytes or a chunk passes the file's footer
 static int parquet_pieces_found(const ParquetFooter *footer, ParquetShardPiece *pieces, EngineError *error)
@@ -1268,7 +1256,7 @@ long parquet_shard_side(const ParquetShardRequest *request)
     const int taken = ok && parquet_side_taken(&build, request->path, footer->leaf_count, starts, request->side);
     if (ok && !taken)
     {
-        parquet_shard_side_release(request->side);
+        side_cells_released(request->side);
     }
     ok = taken;
     if (ok)

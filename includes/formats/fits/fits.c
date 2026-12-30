@@ -5,6 +5,7 @@
 // its header
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "fits_internal.h"
+#include "formats/side_cells.h"
 
 unsigned int fits_multiply(unsigned long long left, unsigned long long right, unsigned long long *product)
 {
@@ -1066,15 +1067,7 @@ void fits_turn(unsigned char *bytes, unsigned long long total, unsigned int elem
 
 void fits_side_release(EngineSideBytes *side)
 {
-    platform_cell_released(side->pixel_at, platform_place_g_program_owner);
-    platform_cell_released(side->pixel_stored, platform_place_g_program_owner);
-    platform_cell_released(side->byte_start, platform_place_g_program_owner);
-    platform_cell_released(side->bytes, platform_place_g_program_owner);
-    platform_cell_released(side->name_start, platform_place_g_program_owner);
-    platform_cell_released(side->names, platform_place_g_program_owner);
-    platform_cell_released(side->member_crc, platform_place_g_program_owner);
-    platform_cell_released(side->member_bytes, platform_place_g_program_owner);
-    EMBED_CALL(memor.set, MemoriaCfg, .dst = side, .bytes = EMBED_SIZEOF(*side), .val = 0);
+    side_cells_released(side);
 }
 
 unsigned int fits_side_taken(const FitsSource *source, unsigned long long bytes, unsigned long long leaves,

@@ -1,9 +1,10 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // krep_sections.c: the crystal, side, history, bodies and forms
-#include "platform/platform.h"
+#include "formats/side_cells.h"
 #include "krep_internal.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 
 int krep_crystal_head(const char *path, EngineStream *stream, EngineSignum *root, EngineError *error)
 {
@@ -130,15 +131,7 @@ void krep_seal_release(EngineSeal *seal)
 
 void krep_side_release(EngineSideBytes *side)
 {
-    platform_cell_released(side->pixel_at, platform_place_g_program_owner);
-    platform_cell_released(side->pixel_stored, platform_place_g_program_owner);
-    platform_cell_released(side->byte_start, platform_place_g_program_owner);
-    platform_cell_released(side->bytes, platform_place_g_program_owner);
-    platform_cell_released(side->name_start, platform_place_g_program_owner);
-    platform_cell_released(side->names, platform_place_g_program_owner);
-    platform_cell_released(side->member_crc, platform_place_g_program_owner);
-    platform_cell_released(side->member_bytes, platform_place_g_program_owner);
-    EMBED_CALL(memor.set, MemoriaCfg, .dst = side, .bytes = EMBED_SIZEOF(*side), .val = 0);
+    side_cells_released(side);
 }
 
 void krep_crystal_release(EngineStream *stream)

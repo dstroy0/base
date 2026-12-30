@@ -7,6 +7,7 @@
 #include "platform/platform.h"
 
 #include "file_defs/qry/writer/qry_member.h"
+#include "text/parsers/text_words.h"
 #include "text/parsers/who.h"
 
 // the longest head line, `krf <part>`
@@ -32,34 +33,16 @@ int krf_line_add(KrfFile *file, const char *text)
     return kfile_lines_line_add(file, text);
 }
 
-// the word of `text` at `*at` into `word`, which has room for `room`. The call skips the spaces before it and moves
-// `*at` past it. The return is 1, or 0 where there is no word or it does not fit
-static int krf_word_read(const char *text, embed_word *at, char *word, embed_word room)
-{
-    *at +=
-        EMBED_CALL(cellul.span, CatenaFinitaCfg, .src = text + *at, .cap = PLATFORM_TEXT_TO_TERMINATOR, .other = " \t");
-    const embed_word length = EMBED_CALL(cellul.span_not, CatenaFinitaCfg, .src = text + *at,
-                                         .cap = PLATFORM_TEXT_TO_TERMINATOR, .other = " \t");
-    if ((length == 0u) || (length >= room))
-    {
-        return 0;
-    }
-    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = word, .src = text + *at, .bytes = length);
-    word[length] = '\0';
-    *at += length;
-    return 1;
-}
-
 int krf_row_read(const char *line, KrfRow *row)
 {
     embed_word at = 0u;
     char type[KRF_TYPE];
-    if (!krf_word_read(line, &at, type, EMBED_SIZEOF(type)) ||
+    if (!text_word_read(line, &at, type, EMBED_SIZEOF(type)) ||
         (!EMBED_CALL(cellul.eq, CatenaFinitaCfg, .src = type, .cap = PLATFORM_TEXT_TO_TERMINATOR, .other = "removed",
                      .ci = EMBED_FALSE)) ||
-        !krf_word_read(line, &at, row->type, EMBED_SIZEOF(row->type)) ||
-        !krf_word_read(line, &at, row->query, EMBED_SIZEOF(row->query)) ||
-        !krf_word_read(line, &at, row->reason, EMBED_SIZEOF(row->reason)))
+        !text_word_read(line, &at, row->type, EMBED_SIZEOF(row->type)) ||
+        !text_word_read(line, &at, row->query, EMBED_SIZEOF(row->query)) ||
+        !text_word_read(line, &at, row->reason, EMBED_SIZEOF(row->reason)))
     {
         return 0;
     }

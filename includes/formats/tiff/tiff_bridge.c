@@ -13,11 +13,12 @@
 // uncompressed chunk the other bytes are the bytes past its samples. For a lossless JPEG chunk they are the recipe of
 // its stream (ljpeg.h). For a Deflate chunk they are the level, memLevel, window bits and strategy under which
 // zlib 1.3.1 writes its stream (deflate.h)
-#include "codecs/zip/zip.h"
-#include "platform/platform.h"
 #include "cellularum_laboro/cellularum_laboro.h"
+#include "codecs/zip/zip.h"
 #include "endian/endian.h"
+#include "formats/side_cells.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 #include "tiff_internal.h"
 
 // the block that the side fill reads the file in, for its CRC-32 and the bytes outside the holes
@@ -839,19 +840,6 @@ static int tiff_hole_order(const void *left, const void *right)
     return (left_offset < right_offset) ? -1 : ((left_offset > right_offset) ? 1 : 0);
 }
 
-static void tiff_side_release(EngineSideBytes *side)
-{
-    platform_cell_released(side->pixel_at, platform_place_g_program_owner);
-    platform_cell_released(side->pixel_stored, platform_place_g_program_owner);
-    platform_cell_released(side->byte_start, platform_place_g_program_owner);
-    platform_cell_released(side->bytes, platform_place_g_program_owner);
-    platform_cell_released(side->name_start, platform_place_g_program_owner);
-    platform_cell_released(side->names, platform_place_g_program_owner);
-    platform_cell_released(side->member_crc, platform_place_g_program_owner);
-    platform_cell_released(side->member_bytes, platform_place_g_program_owner);
-    EMBED_CALL(memor.set, MemoriaCfg, .dst = side, .bytes = EMBED_SIZEOF(*side), .val = 0);
-}
-
 // The table of holes in `out`, in the order of their offsets. Returns its bytes, or 0 where two chunks share bytes
 static unsigned long long tiff_hole_table(const TiffHole *holes, unsigned long long count, unsigned char *out)
 {
@@ -981,28 +969,7 @@ int tiff_side_fill(TiffFile *file, TiffScratch *scratch, const char *name, const
     {
         // The side is a local of the ingest, which gives it back before its call returns. It outlasts this call, and so
         // it is on the persistent tier
-        side->pixel_at = (unsigned long long *)platform_cell_cleared(
-            2u, EMBED_SIZEOF(unsigned long long), platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
-        side->pixel_stored = (unsigned long long *)platform_cell_cleared(
-            2u, EMBED_SIZEOF(unsigned long long), platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
-        side->byte_start = (unsigned long long *)platform_cell_cleared(
-            2u, EMBED_SIZEOF(unsigned long long), platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
-        side->bytes =
-            (unsigned char *)(((unsigned long long)(embed_word)total == total)
-                                  ? platform_cell_taken((embed_word)total + 1u, platform_place_g_program_owner,
-                                                        PLATFORM_TIER_PERSISTENT)
-                                  : EMBED_NULL);
-        side->name_start = (unsigned long long *)platform_cell_cleared(
-            2u, EMBED_SIZEOF(unsigned long long), platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
-        side->names = (char *)platform_cell_taken((embed_word)name_length + 1u, platform_place_g_program_owner,
-                                                  PLATFORM_TIER_PERSISTENT);
-        side->member_crc = (unsigned long long *)platform_cell_cleared(
-            2u, EMBED_SIZEOF(unsigned long long), platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
-        side->member_bytes = (unsigned long long *)platform_cell_cleared(
-            2u, EMBED_SIZEOF(unsigned long long), platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
-        taken = (side->pixel_at != EMBED_NULL) && (side->pixel_stored != EMBED_NULL) &&
-                (side->byte_start != EMBED_NULL) && (side->bytes != EMBED_NULL) && (side->name_start != EMBED_NULL) &&
-                (side->names != EMBED_NULL) && (side->member_crc != EMBED_NULL) && (side->member_bytes != EMBED_NULL);
+        taken = side_cells_taken(side, total, name_length);
         if (!taken)
         {
             tiff_fail(file, "out of memory");
@@ -1012,7 +979,7 @@ int tiff_side_fill(TiffFile *file, TiffScratch *scratch, const char *name, const
     {
         platform_cell_released(sorted, platform_place_g_program_owner);
         platform_cell_released(table, platform_place_g_program_owner);
-        tiff_side_release(side);
+        side_cells_released(side);
         return file->reason == EMBED_NULL;
     }
     if (record_bytes > 0ULL)
@@ -1062,7 +1029,7 @@ int tiff_side_fill(TiffFile *file, TiffScratch *scratch, const char *name, const
     platform_cell_released(sorted, platform_place_g_program_owner);
     if ((file->reason != EMBED_NULL) || (out_at != (record_bytes + table_bytes + kept)))
     {
-        tiff_side_release(side);
+        side_cells_released(side);
         return tiff_fail(file, "the file read for its side bytes gave other than its bytes outside the chunks");
     }
     if (head_bytes > 0ULL)
@@ -1072,7 +1039,7 @@ int tiff_side_fill(TiffFile *file, TiffScratch *scratch, const char *name, const
     }
     if ((parts_bytes > 0ULL) && !platform_text_read(&scratch->parts, 0ULL, side->bytes + out_at, parts_bytes))
     {
-        tiff_side_release(side);
+        side_cells_released(side);
         return tiff_fail(file, "out of memory");
     }
     EMBED_CALL(memor.cpy, MemoriaCfg, .dst = side->names, .src = name, .bytes = (embed_word)name_length);

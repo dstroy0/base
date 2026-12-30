@@ -12,6 +12,7 @@
 #include "codecs/zip/zip.h"
 #include "embed_types.h"
 #include "endian/endian.h"
+#include "formats/side_cells.h"
 #include "memoria_operor/memoria_operor.h"
 #include "platform/platform.h"
 
@@ -80,15 +81,7 @@ static unsigned long long splice_samples_bytes(const EngineArrayExtent *extent)
 
 void splice_side_release(EngineSideBytes *side)
 {
-    platform_cell_released(side->pixel_at, platform_place_g_program_owner);
-    platform_cell_released(side->pixel_stored, platform_place_g_program_owner);
-    platform_cell_released(side->byte_start, platform_place_g_program_owner);
-    platform_cell_released(side->bytes, platform_place_g_program_owner);
-    platform_cell_released(side->name_start, platform_place_g_program_owner);
-    platform_cell_released(side->names, platform_place_g_program_owner);
-    platform_cell_released(side->member_crc, platform_place_g_program_owner);
-    platform_cell_released(side->member_bytes, platform_place_g_program_owner);
-    EMBED_CALL(memor.set, MemoriaCfg, .dst = side, .bytes = EMBED_SIZEOF(*side), .val = 0);
+    side_cells_released(side);
 }
 
 int splice_side_cells(const char *path, unsigned long long bytes, EngineSideBytes *side, EngineError *error)
@@ -104,29 +97,7 @@ int splice_side_cells(const char *path, unsigned long long bytes, EngineSideByte
     EMBED_CALL(memor.set, MemoriaCfg, .dst = side, .bytes = EMBED_SIZEOF(*side), .val = 0);
     // The side is a local of the ingest, which gives it back before its call returns. It outlasts this call, and so it
     // is on the persistent tier
-    side->pixel_at = (unsigned long long *)platform_cell_cleared(
-        2u, EMBED_SIZEOF(unsigned long long), platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
-    side->pixel_stored = (unsigned long long *)platform_cell_cleared(
-        2u, EMBED_SIZEOF(unsigned long long), platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
-    side->byte_start = (unsigned long long *)platform_cell_cleared(
-        2u, EMBED_SIZEOF(unsigned long long), platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
-    side->bytes = (unsigned char *)(((unsigned long long)(embed_word)bytes == bytes)
-                                        ? platform_cell_taken((embed_word)bytes + 1u, platform_place_g_program_owner,
-                                                              PLATFORM_TIER_PERSISTENT)
-                                        : EMBED_NULL);
-    side->name_start = (unsigned long long *)platform_cell_cleared(
-        2u, EMBED_SIZEOF(unsigned long long), platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
-    side->names = (char *)platform_cell_taken((embed_word)name_length + 1u, platform_place_g_program_owner,
-                                              PLATFORM_TIER_PERSISTENT);
-    side->member_crc = (unsigned long long *)platform_cell_cleared(
-        2u, EMBED_SIZEOF(unsigned long long), platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
-    side->member_bytes = (unsigned long long *)platform_cell_cleared(
-        2u, EMBED_SIZEOF(unsigned long long), platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
-    if (!SPLICE_CHECK((side->pixel_at != EMBED_NULL) && (side->pixel_stored != EMBED_NULL) &&
-                          (side->byte_start != EMBED_NULL) && (side->bytes != EMBED_NULL) &&
-                          (side->name_start != EMBED_NULL) && (side->names != EMBED_NULL) &&
-                          (side->member_crc != EMBED_NULL) && (side->member_bytes != EMBED_NULL),
-                      side, error, ENGINE_ERROR_RESOURCE))
+    if (!SPLICE_CHECK(side_cells_taken(side, bytes, name_length), side, error, ENGINE_ERROR_RESOURCE))
     {
         splice_side_release(side);
         return 0;

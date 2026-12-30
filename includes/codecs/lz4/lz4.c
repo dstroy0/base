@@ -1,9 +1,10 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 #include "lz4.h"
-#include "platform/platform.h"
+#include "codecs/parse_numbers.h"
 #include "endian/endian.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 
 #define LZ4_FRAME_MAGIC 0x184D2204u
 #define LZ4_SKIPPABLE_MAGIC 0x184D2A50u
@@ -368,42 +369,17 @@ long long lz4_numcodecs_decode(const EngineBytesRequest *request)
     return (long long)walk.written;
 }
 
-// A walk that writes a record, or counts its bytes where `record` is EMBED_NULL
-typedef struct
-{
-    unsigned char *record;
-    unsigned long long capacity;
-    unsigned long long written;
-    int ok;
-} Lz4Record;
-
-static void lz4_record_number(Lz4Record *record, unsigned long long value)
-{
-    do
-    {
-        const unsigned int low = (unsigned int)(value & 0x7FULL);
-        value >>= 7u;
-        const unsigned int byte = low | ((value != 0ULL) ? 0x80u : 0u);
-        record->ok = record->ok && ((record->record == EMBED_NULL) || (record->written < record->capacity));
-        if (record->ok && (record->record != EMBED_NULL))
-        {
-            record->record[record->written] = (unsigned char)byte;
-        }
-        record->written += 1ULL;
-    } while (value != 0ULL);
-}
-
 long long lz4_block_parse(const Lz4ParseRequest *request)
 {
     const Lz4Walk walk = {request->in, request->in_bytes, EMBED_NULL, 0ULL, 0ULL, 0ULL};
     // the first pass counts the sequences, and the second writes them after the count
     unsigned long long sequences = 0ULL;
-    Lz4Record record = {request->record, request->record_capacity, 0ULL, 1};
+    ParseRecord record = {request->record, request->record_capacity, 0ULL, 1};
     for (unsigned int pass = 0u; pass < 2u; pass += 1u)
     {
         if (pass == 1u)
         {
-            lz4_record_number(&record, sequences);
+            parse_number_put(&record, sequences);
         }
         unsigned long long at = 0ULL;
         unsigned long long made = 0ULL;
@@ -428,14 +404,14 @@ long long lz4_block_parse(const Lz4ParseRequest *request)
             counted += 1ULL;
             if (pass == 1u)
             {
-                lz4_record_number(&record, literal_length);
+                parse_number_put(&record, literal_length);
             }
             if (at == walk.in_bytes)
             {
                 ended = 1;
                 if (pass == 1u)
                 {
-                    lz4_record_number(&record, token & LZ4_RUN_MASK);
+                    parse_number_put(&record, token & LZ4_RUN_MASK);
                 }
                 continue;
             }
@@ -455,8 +431,8 @@ long long lz4_block_parse(const Lz4ParseRequest *request)
             made += match_length + LZ4_MINIMUM_MATCH;
             if (pass == 1u)
             {
-                lz4_record_number(&record, match_length);
-                lz4_record_number(&record, offset);
+                parse_number_put(&record, match_length);
+                parse_number_put(&record, offset);
             }
         }
         sequences = counted;
@@ -466,32 +442,6 @@ long long lz4_block_parse(const Lz4ParseRequest *request)
         }
     }
     return record.ok ? (long long)record.written : ENGINE_BYTES_ERROR;
-}
-
-// A walk that reads a record's numbers
-typedef struct
-{
-    const unsigned char *record;
-    unsigned long long bytes;
-    unsigned long long at;
-    int ok;
-} Lz4Numbers;
-
-static unsigned long long lz4_number(Lz4Numbers *numbers)
-{
-    unsigned long long value = 0ULL;
-    unsigned int shift = 0u;
-    unsigned int byte = 0x80u;
-    while (numbers->ok && ((byte & 0x80u) != 0u))
-    {
-        // a number past 63 bits is no length of a block
-        numbers->ok = (numbers->at < numbers->bytes) && (shift < 63u);
-        byte = numbers->ok ? numbers->record[numbers->at] : 0u;
-        numbers->at += numbers->ok ? 1ULL : 0ULL;
-        value |= (unsigned long long)(byte & 0x7Fu) << shift;
-        shift += 7u;
-    }
-    return numbers->ok ? value : 0ULL;
 }
 
 // A length's field of a token, and its extension bytes after `*at`, as the spec writes them
@@ -522,8 +472,8 @@ static int lz4_length_written(unsigned char *out, unsigned long long capacity, u
 
 long long lz4_block_replay(const Lz4ReplayRequest *request)
 {
-    Lz4Numbers numbers = {request->record, request->record_bytes, 0ULL, 1};
-    const unsigned long long sequences = lz4_number(&numbers);
+    ParseNumbers numbers = {request->record, request->record_bytes, 0ULL, 1};
+    const unsigned long long sequences = parse_number_get(&numbers);
     unsigned char *const out = request->out;
     const unsigned long long capacity = request->out_capacity;
     unsigned long long at = 0ULL;
@@ -532,9 +482,9 @@ long long lz4_block_replay(const Lz4ReplayRequest *request)
     for (unsigned long long sequence = 0ULL; ok && (sequence < sequences); sequence += 1ULL)
     {
         const int last = (sequence + 1ULL) == sequences;
-        const unsigned long long literal_length = lz4_number(&numbers);
-        const unsigned long long match_field = lz4_number(&numbers);
-        const unsigned long long offset = last ? 0ULL : lz4_number(&numbers);
+        const unsigned long long literal_length = parse_number_get(&numbers);
+        const unsigned long long match_field = parse_number_get(&numbers);
+        const unsigned long long offset = last ? 0ULL : parse_number_get(&numbers);
         ok = numbers.ok && (literal_length <= (request->data_bytes - made)) && (at < capacity) &&
              (last ? (match_field <= LZ4_RUN_MASK)
                    : ((offset != 0ULL) && (offset <= 0xFFFFULL) && (match_field <= (request->data_bytes - made))));

@@ -2,30 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // tiff_metadata.c: rows, chains, ImageJ and OME metadata
 #include "../../base/error_frame/error_note.h"
-#include "platform/platform.h"
 #include "ascii_persona_bitorum/ascii_persona_bitorum.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "embed_types.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
+#include "text/parsers/text_words.h"
 #include "tiff_internal.h"
-
-// the order of the texts `left` and `right`, each read to its terminator or to `cap`: below 0 where `left`
-// comes first, 0 where they are the same, above 0 where `right` does
-static inline int tiff_metadata_text_order(const char *left, const char *right, embed_word cap)
-{
-    const embed_word left_length = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = left, .cap = cap);
-    const embed_word right_length = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = right, .cap = cap);
-    const embed_word shorter = (left_length < right_length) ? left_length : right_length;
-    const embed_word reach = (shorter < cap) ? (shorter + 1u) : cap;
-    const embed_word differs =
-        EMBED_CALL(cellul.diff, CatenaFinitaCfg, .src = left, .cap = reach, .other = right, .ci = EMBED_FALSE);
-    if (differs >= reach)
-    {
-        return 0;
-    }
-    // a byte of a text read as unsigned, and its order as a signed count
-    return (int)(unsigned char)left[differs] - (int)(unsigned char)right[differs];
-}
 
 // The rows from `copy_first` to `copy_end` of one chunk, between the chunk and the planes of the samples from
 // `sample_first` to `sample_end`. `plane` is the first of those planes, at the chunk's top left corner. Where `gather`
@@ -262,7 +245,7 @@ static void tiff_imagej_value(TiffFile *file, const char *text, const char *key,
          line = EMBED_CALL(cellul.chr, CatenaFinitaCfg, .src = line, .cap = PLATFORM_TEXT_TO_TERMINATOR, .byte = '\n'))
     {
         line += (*line == '\n') ? 1u : 0u;
-        if ((tiff_metadata_text_order(line, key, (embed_word)(key_length)) == 0) && (line[key_length] == '='))
+        if ((text_order(line, key, (embed_word)(key_length)) == 0) && (line[key_length] == '='))
         {
             const char *const digits = &line[key_length + 1u];
             const embed_word length = EMBED_CALL(cellul.span_not, CatenaFinitaCfg, .src = digits,
@@ -347,7 +330,7 @@ static const char *tiff_xml_element(const char *text, const char *name)
          at != EMBED_NULL;
          at = EMBED_CALL(cellul.chr, CatenaFinitaCfg, .src = at + 1u, .cap = PLATFORM_TEXT_TO_TERMINATOR, .byte = '<'))
     {
-        if (tiff_metadata_text_order(at + 1u, name, (embed_word)(length)) == 0)
+        if (text_order(at + 1u, name, (embed_word)(length)) == 0)
         {
             const char after = at[length + 1u];
             if ((after == ' ') || (after == '\t') || (after == '\r') || (after == '\n') || (after == '>') ||
@@ -368,8 +351,8 @@ static const char *tiff_xml_attribute(const char *tag, const char *tag_end, cons
     {
         const char before = *(at - 1u);
         const int spaced = (before == ' ') || (before == '\t') || (before == '\r') || (before == '\n');
-        if (spaced && (tiff_metadata_text_order(at, name, (embed_word)(name_length)) == 0) &&
-            (at[name_length] == '=') && ((at[name_length + 1u] == '"') || (at[name_length + 1u] == '\'')))
+        if (spaced && (text_order(at, name, (embed_word)(name_length)) == 0) && (at[name_length] == '=') &&
+            ((at[name_length + 1u] == '"') || (at[name_length + 1u] == '\'')))
         {
             const char quote = at[name_length + 1u];
             const char *const value = &at[name_length + 2u];

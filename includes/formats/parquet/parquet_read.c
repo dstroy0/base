@@ -1,12 +1,13 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // parquet_read.c: a parquet file's members, the one cached decoded, and its lanes and side
-#include "platform/platform.h"
 #include "ascii_persona_bitorum/ascii_persona_bitorum.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "embed_types.h"
+#include "formats/side_cells.h"
 #include "memoria_operor/memoria_operor.h"
 #include "parquet_internal.h"
+#include "platform/platform.h"
 
 #define PARQUET_FOOTER_MEMBER "footer"
 
@@ -73,7 +74,7 @@ static int parquet_member_find(const ParquetFooter *footer, const char *member, 
     return 0;
 }
 
-// The leaf whose path is the whole of `member`, a shard's member of every row group. 1, or 0 where no leaf has it
+// The leaf whose path equals `member`, a member of the shard in every row group. 1, or 0 where no leaf has it
 static int parquet_leaf_find(const ParquetFooter *footer, const char *member, unsigned int *leaf)
 {
     for (unsigned int place = 0u; place < footer->leaf_count; place += 1u)
@@ -258,19 +259,6 @@ long parquet_describe(const EngineDescribeRequest *request)
     return 0L;
 }
 
-static void parquet_side_release(EngineSideBytes *side)
-{
-    platform_cell_released(side->pixel_at, platform_place_g_program_owner);
-    platform_cell_released(side->pixel_stored, platform_place_g_program_owner);
-    platform_cell_released(side->byte_start, platform_place_g_program_owner);
-    platform_cell_released(side->bytes, platform_place_g_program_owner);
-    platform_cell_released(side->name_start, platform_place_g_program_owner);
-    platform_cell_released(side->names, platform_place_g_program_owner);
-    platform_cell_released(side->member_crc, platform_place_g_program_owner);
-    platform_cell_released(side->member_bytes, platform_place_g_program_owner);
-    EMBED_CALL(memor.set, MemoriaCfg, .dst = side, .bytes = EMBED_SIZEOF(*side), .val = 0);
-}
-
 // the side leaves of the kept member: its byte count, eight bytes little-endian, and the levels of a leaf. Then the
 // lengths of a BYTE_ARRAY leaf, as the decode gave them. No lane sits inside a side leaf, and the code stores each
 // whole
@@ -322,7 +310,7 @@ static int parquet_side_fill(EngineSideBytes *side, EngineError *error)
                            (side->member_crc != EMBED_NULL) && (side->member_bytes != EMBED_NULL),
                        side, error, ENGINE_ERROR_RESOURCE))
     {
-        parquet_side_release(side);
+        side_cells_released(side);
         return 0;
     }
     unsigned long long byte_at = 0ULL;
