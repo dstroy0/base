@@ -14,6 +14,9 @@
 
 #define ZARR_EMPTY_ENTRY 0xFFFFFFFFFFFFFFFFULL
 
+// The most bytes that one chunk decodes to. The reader refuses a store that claims more, and no product of its sizes wraps
+#define ZARR_CHUNK_MOST (1ULL << 40u)
+
 #define ZARR_CHECK(condition_, evacaddr_, error_, type_)                                                               \
     engine_error_check((condition_), (type_), ENGINE_MODULE_ZARR, (unsigned int)__LINE__, (const void *)(evacaddr_),   \
                        (error_))

@@ -6,16 +6,28 @@
 #include "memoria_operor/memoria_operor.h"
 #include "zarr_internal.h"
 
+// `*product` times `factor`, where that is `bound` or less. The sizes come from the store, and a product with no bound
+// can wrap to a small one. 1, or 0 for a factor of 0 or a product past the bound
+static int zarr_bounded(unsigned long long *product, unsigned long long factor, unsigned long long bound)
+{
+    const int fits = (factor != 0ULL) && (*product <= (bound / factor));
+    *product *= fits ? factor : 1ULL;
+    return fits;
+}
+
 static int zarr_shard_index(ZarrWalk *walk, const char *path, long long file_bytes)
 {
     const ZarrLayout *const layout = walk->request->layout;
     unsigned long long entries = 1ULL;
-    for (unsigned int axis = 0u; axis < walk->rank; axis += 1u)
+    int held = 1;
+    for (unsigned int axis = 0u; held && (axis < walk->rank); axis += 1u)
     {
-        entries *= layout->chunk[axis] / layout->inner[axis];
+        // an entry of the index is 16 bytes of the file
+        held =
+            zarr_bounded(&entries, layout->chunk[axis] / layout->inner[axis], (unsigned long long)file_bytes / 16ULL);
     }
     const unsigned long long index_bytes = (entries * 16ULL) + ((layout->index_chain.crc32c != 0u) ? 4ULL : 0ULL);
-    if ((layout->index_chain.count != 0u) || ((unsigned long long)file_bytes < index_bytes))
+    if (!held || (layout->index_chain.count != 0u) || ((unsigned long long)file_bytes < index_bytes))
     {
         return 0;
     }
@@ -239,18 +251,16 @@ long long zarr_read(const ZarrReadRequest *request)
             ((layout->sharded != 0u) &&
              ((layout->chunk[axis] == 0ULL) || ((layout->chunk[axis] % layout->inner[axis]) != 0ULL))) ||
             (walk.leaf[axis] > (1ULL << 32u)) || (walk.low[axis] >= walk.high[axis]) ||
-            (walk.high[axis] > layout->extent.sizes[axis]))
+            (walk.high[axis] > layout->extent.sizes[axis]) ||
+            // the end of the last chunk on the axis is a place too, and 64 bits hold it
+            (layout->extent.sizes[axis] > (~0ULL - walk.leaf[axis])) ||
+            !zarr_bounded(&total, walk.high[axis] - walk.low[axis], request->out_capacity) ||
+            !zarr_bounded(&leaf_bytes, walk.leaf[axis], ZARR_CHUNK_MOST))
         {
             return ZARR_ERROR;
         }
         seen[placed] = 1u;
         walk.grid[axis] = (layout->extent.sizes[axis] + walk.leaf[axis] - 1ULL) / walk.leaf[axis];
-        total *= walk.high[axis] - walk.low[axis];
-        leaf_bytes *= walk.leaf[axis];
-    }
-    if (total > request->out_capacity)
-    {
-        return ZARR_ERROR;
     }
     walk.chunk = (unsigned char *)platform_cell_taken((embed_word)leaf_bytes, platform_place_g_program_owner,
                                                       PLATFORM_TIER_TEMPORARY);
@@ -349,12 +359,14 @@ static int zarr_cursor_at(ZarrCursor *cursor, const ZarrReadRequest *request, un
     unsigned long long position[ENGINE_ARRAY_RANK];
     unsigned long long first = 0ULL;
     *total = element_bytes;
-    for (unsigned int axis = 0u; axis < rank; axis += 1u)
+    int held = 1;
+    for (unsigned int axis = 0u; held && (axis < rank); axis += 1u)
     {
-        *total *= request->high[axis] - request->low[axis];
+        held = (request->low[axis] < request->high[axis]) && (layout->chunk[axis] != 0ULL) &&
+               zarr_bounded(total, request->high[axis] - request->low[axis], request->out_capacity);
     }
     // a chunk of plain zstd, little-endian and alone in its file, decodes as one stream
-    const int streams = (rank != 0u) && (rank <= ENGINE_ARRAY_RANK) && (layout->format != ZARR_FORMAT_N5) &&
+    const int streams = held && (rank != 0u) && (rank <= ENGINE_ARRAY_RANK) && (layout->format != ZARR_FORMAT_N5) &&
                         (layout->sharded == 0u) && (layout->big_endian == 0u) && (layout->chain.count == 1u) &&
                         (layout->chain.codec[0] == ENGINE_CODEC_ZSTD) && (layout->chain.crc32c == 0u) &&
                         zarr_cursor_run(layout, request->low, request->high, position, &first);
