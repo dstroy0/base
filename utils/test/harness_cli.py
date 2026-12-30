@@ -278,7 +278,9 @@ def coverage_env():
 
 def coverage_library_built(target, window):
     """impero's library built for coverage for `target`, and the window's archive where `window` is true: impero's
-    archive, or None where a build failed."""
+    archive, or None where a build failed. A repository with no command line gives the library of its suites."""
+    if not os.path.isfile(os.path.join(ROOT, CLI_BUILD)):
+        return suite_library_built(target, coverage_env())
     if streamed([bash(), CLI_BUILD, "library", target], env=coverage_env()) != 0:
         return None
     if window and (streamed([bash(), CLI_BUILD, "window-library", target], env=coverage_env()) != 0):
@@ -286,16 +288,24 @@ def coverage_library_built(target, window):
     return library_archive(target + "-coverage")
 
 
+def coverage_names(a):
+    """The suites of a coverage run: those that the call names. With none, a repository with a command line runs every
+    suite, and another runs its own."""
+    return a.names or ([] if os.path.isfile(os.path.join(ROOT, CLI_BUILD)) else harness_unity.own_names(ROOT))
+
+
 def cmd_cli_coverage_build(a):
+    code = harness_unity.coverage_built(ROOT, coverage_names(a), coverage_library_built)
+    if not os.path.isfile(os.path.join(ROOT, CLI_BUILD)):
+        return code
     # The program and the window have no suite. Their build lets a build wrapper record every source
-    code = harness_unity.coverage_built(ROOT, a.names, coverage_library_built)
     for words in ((CLI_BUILD,), (CLI_BUILD, "window")):
         code = code or streamed([bash(), *words], env=coverage_env())
     return code
 
 
 def cmd_cli_coverage_test(a):
-    return harness_unity.coverage_ran(ROOT, a.names)
+    return harness_unity.coverage_ran(ROOT, coverage_names(a))
 
 
 def cmd_cli_coverage_report(a):

@@ -3,20 +3,24 @@
 // linux_mount.c: the tree of a program served as a folder on Linux (../../platform_mount.h), through FUSE.
 //
 // fusermount3 runs as root. It mounts the folder and hands the descriptor of /dev/fuse back over a pair of sockets
-// (libfuse, lib/mount.c). Its option auto_unmount keeps it on its end of the pair, with every signal blocked. As this
-// process closes its end, by its own end or a kill, it unmounts the folder.
+// (libfuse, lib/mount.c). Its option auto_unmount does not unmount this folder. It opens the folder as root to ask
+// whether the server is there. The kernel lets only the owner into a mount with no allow_other.
+//
+// Thus a keeper, a shell of the owner in a group of its own, reads a pipe of this process. The pipe closes as this
+// process ends, by its own end or a kill, and the keeper then unmounts the folder. A line in the pipe says that the
+// mount is over, and the keeper ends with no unmount.
 //
 // The kernel sends each request on the descriptor, and each reply is one write (Documentation/filesystems/fuse.rst,
 // include/uapi/linux/fuse.h). A read that the program cannot answer yet waits in a list. An eventfd wakes the loop
 // to ask again
-#include "program/program_names.h"
 #include "../../platform_mount.h"
+#include "program/program_names.h"
 
 #if defined(__linux__)
-#include "platform/posix/posix_kernel.h"
 #include "cellularum_laboro/cellularum_laboro.h"
-#include "platform/posix/linux/linux_kernel.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/posix/linux/linux_kernel.h"
+#include "platform/posix/posix_kernel.h"
 #include <linux/fuse.h>
 
 // The bytes of one read at max, which the mount option max_read sets. A reply holds them after its head
@@ -580,27 +584,50 @@ static void mount_decimal(char *out, unsigned int value)
     (void)mmgr_line_finish(&line);
 }
 
-// fusermount3 started on `folder`, the descriptor of /dev/fuse taken from it. `held` takes the end of the sockets that
-// keeps the mount: the folder unmounts as it closes
-static int mount_device_taken(MountCtx *ctx, const char *folder, int *held, PlatformProgram *helper)
+// The keeper of the mount of `folder` started. It comes before the mount. Thus a kill at any point finds it there
+static int mount_keeper_started(const MountCtx *ctx, const char *folder, PlatformProgram *keeper)
+{
+    const char *const words[] = {"sh", "-c",   "read -r word || exec fusermount3 -u -z -- \"$1\"",
+                                 "sh", folder, EMBED_NULL};
+    PlatformStart start;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &start, .bytes = EMBED_SIZEOF(start), .val = 0);
+    start.words = words;
+    start.output = PLATFORM_OUTPUT_NONE;
+    start.input_piped = 1;
+    start.outlives = 1;
+    start.err_msg = ctx->err_msg;
+    return platform_program_started(&start, keeper);
+}
+
+// The keeper ended. Where `over` is 1, the folder is no mount of this process, and the keeper leaves it as it is
+static void mount_keeper_ended(PlatformProgram *keeper, int over)
+{
+    if (over)
+    {
+        (void)platform_program_written(keeper->in, "\n", 1ULL);
+    }
+    platform_program_input_closed(keeper);
+    PlatformEnding ending;
+    (void)platform_program_ending(keeper, &ending);
+    platform_program_closed(keeper);
+}
+
+// fusermount3 started on `folder`, the descriptor of /dev/fuse taken from it. It ends once it has the mount
+static int mount_device_taken(MountCtx *ctx, const char *folder)
 {
     int ends[2] = {-1, -1};
     if (kernel_socketpair(KERNEL_AF_UNIX, KERNEL_SOCK_STREAM, 0, ends) != 0)
     {
         return mount_failed(ctx, "the system gave no pair of sockets for ", folder);
     }
-    // only fusermount3 takes its end, and this end must close with this process alone, or the mount never ends
+    // only fusermount3 takes its end
     (void)kernel_fcntl(ends[1], KERNEL_F_SETFD, KERNEL_FD_CLOEXEC);
     char given[24];
     mount_decimal(given, (unsigned int)ends[0]);
     const PlatformSetting settings[1] = {{"_FUSE_COMMFD", given}};
     const char *const words[] = {
-        "fusermount3",
-        "-o",
-        "ro,nosuid,nodev,auto_unmount,max_read=131072,fsname=" PROGRAM_NAME ",subtype=" PROGRAM_NAME,
-        "--",
-        folder,
-        EMBED_NULL};
+        "fusermount3", "-o",   "ro,nosuid,nodev,max_read=131072,fsname=" PROGRAM_NAME ",subtype=" PROGRAM_NAME,
+        "--",          folder, EMBED_NULL};
     PlatformStart start;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &start, .bytes = EMBED_SIZEOF(start), .val = 0);
     start.words = words;
@@ -608,19 +635,25 @@ static int mount_device_taken(MountCtx *ctx, const char *folder, int *held, Plat
     start.setting_count = 1u;
     start.output = PLATFORM_OUTPUT_OWN;
     start.err_msg = ctx->err_msg;
-    const int started = platform_program_started(&start, helper);
+    PlatformProgram helper;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &helper, .bytes = EMBED_SIZEOF(helper), .val = 0);
+    const int started = platform_program_started(&start, &helper);
     (void)kernel_close(ends[0]);
     unsigned char byte = 0u;
     int device = -1;
     unsigned int received = 0u;
     const kernel_ssize answer =
         started ? kernel_receive_descriptors(ends[1], &byte, 1u, &device, 1u, &received) : (kernel_ssize)-1;
+    (void)kernel_close(ends[1]);
+    if (started)
+    {
+        PlatformEnding ending;
+        (void)platform_program_ending(&helper, &ending);
+    }
     if ((answer <= 0) || (received != 1u))
     {
-        (void)kernel_close(ends[1]);
         return started ? mount_failed(ctx, "fusermount3 did not mount ", folder) : 0;
     }
-    *held = ends[1];
     ctx->device = device;
     return 1;
 }
@@ -643,15 +676,15 @@ int platform_mount_served(PlatformMount *mount, const char *folder, VerbaLinea *
     ctx.waiting = (MountWaiting *)platform_cell_cleared(PLATFORM_MOUNT_WAITING, EMBED_SIZEOF(MountWaiting),
                                                         platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
     const int wake = kernel_eventfd(0u, KERNEL_EFD_CLOEXEC);
-    int held = -1;
-    PlatformProgram helper;
-    EMBED_CALL(memor.set, MemoriaCfg, .dst = &helper, .bytes = EMBED_SIZEOF(helper), .val = 0);
+    PlatformProgram keeper;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &keeper, .bytes = EMBED_SIZEOF(keeper), .val = 0);
     int ok = ((ctx.request != EMBED_NULL) && (ctx.reply != EMBED_NULL) && (ctx.waiting != EMBED_NULL) && (wake >= 0))
                  ? mount_tree_made(&ctx)
                  : mount_failed(&ctx, "the pool or the system could not hold ", "the mount");
     // Explicit cast keeps the descriptor in a word of the mount, which is no descriptor on another system
     mount->wake = (unsigned long long)(long long)wake;
-    ok = ok && mount_device_taken(&ctx, folder, &held, &helper);
+    const int kept = ok && mount_keeper_started(&ctx, folder, &keeper);
+    ok = kept && mount_device_taken(&ctx, folder);
     // Explicit cast keeps the descriptor in a word of the mount
     mount->device = (unsigned long long)(long long)ctx.device;
     mount->served = ok;
@@ -699,12 +732,9 @@ int platform_mount_served(PlatformMount *mount, const char *folder, VerbaLinea *
     {
         (void)kernel_close(ctx.device);
     }
-    if (held >= 0)
+    if (kept)
     {
-        // the close ends the mount: fusermount3 unmounts the folder and ends
-        (void)kernel_close(held);
-        PlatformEnding ending;
-        (void)platform_program_ending(&helper, &ending);
+        mount_keeper_ended(&keeper, (ctx.device < 0) || (state == MOUNT_UNMOUNTED));
     }
     if (wake >= 0)
     {

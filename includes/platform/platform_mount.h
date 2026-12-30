@@ -4,10 +4,8 @@
 // files and their sizes. The system reads their bytes through the calls of the program, at the place and in the order
 // that its readers ask for. A read that the program cannot answer yet waits, and the rest of the tree still answers.
 //
-// Linux serves the tree through FUSE (posix/linux/linux_mount.c). fusermount3 mounts it. Once the mount serves,
-// fusermount3 unmounts the folder as the program ends, by any cause. The mount of the folder comes before fusermount3
-// hands the program the mount. A kill between the two leaves a folder that does not answer, until
-// `fusermount3 -u` unmounts it. Windows and macOS refuse the mount (windows/windows_mount.c, posix/macos/macos_mount.c)
+// Linux serves the tree through FUSE (posix/linux/linux_mount.c). fusermount3 mounts it. A keeper
+// that starts before the mount unmounts the folder as the program ends, by any cause. Windows and macOS refuse the mount (windows/windows_mount.c, posix/macos/macos_mount.c)
 #ifndef PLATFORM_MOUNT_H
 #define PLATFORM_MOUNT_H
 

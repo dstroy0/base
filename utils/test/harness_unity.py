@@ -580,8 +580,9 @@ def run_suites(root, names, library_built, sanitize=""):
 
 def coverage_folders(root, target):
     """The folders that hold a coverage build's objects and programs, where each writes its .gcno and .gcda. They are
-    the CLI's, its suites' and the window's checks' (utils/test/src/ui/gui/gui_test.sh)."""
-    return [os.path.join(root, "build", "cli", target + COVERAGE), run_folder(root, COVERAGE), os.path.join(root, "build", "gui_test" + COVERAGE)]
+    the CLI's, its suites' and the window's checks' (utils/test/src/ui/gui/gui_test.sh). The library of the suites of a
+    repository with no command line has a folder of its own."""
+    return [os.path.join(root, "build", "cli", target + COVERAGE), run_folder(root, COVERAGE), os.path.join(root, "build", "suites", target), os.path.join(root, "build", "gui_test" + COVERAGE)]
 
 
 def coverage_built(root, names, library_built):
@@ -721,6 +722,15 @@ def gcc_streams_merged(root):
     return 1 if failed else 0
 
 
+def clang_gcov():
+    """The gcov of LLVM for gcovr. It has the major version of clang where the PATH has that one, since a gcov reads the
+    notes of its own version."""
+    said = subprocess.run([os.environ.get("CC", "clang"), "--version"], capture_output=True, text=True, check=False).stdout
+    found = re.search(r"clang version (\d+)", said)
+    named = "llvm-cov-%s" % found.group(1) if found else ""
+    return (named if named and shutil.which(named) else "llvm-cov") + " gcov"
+
+
 def coverage_report(root):
     """The .gcda merged through gcovr into build/sonarqube/coverage.xml, in SonarQube's generic coverage format. The call
     prints the summary. The count leaves out test code, build products and the deps, which have their own scans.
@@ -739,7 +749,10 @@ def coverage_report(root):
     # of chain_build.c counts 4865724864 for one line. The threshold 0 thus turns the guard off, as gcovr's manual says
     filters = ["--exclude", "utils/test/", "--exclude", "build/", "--exclude", "deps/",
                "--gcov-suspicious-hits-threshold", "0", "-j", str(os.cpu_count() or 1)]
-    passes = [("llvm-cov gcov", os.path.join(sonar, "coverage_clang.json"), [folder for folder in coverage_folders(root, target) if os.path.isdir(folder)])]
+    # a folder with no .gcda is that of a plain build, whose notes would count every line as missed
+    clang = [folder for folder in coverage_folders(root, target)
+             if any(name.endswith(".gcda") for _, _, files in os.walk(folder) for name in files)]
+    passes = [(clang_gcov(), os.path.join(sonar, "coverage_clang.json"), clang)]
     gcc_counts = [os.path.join(folder, name) for folder in gcc_counts_folders(root) for name in sorted(os.listdir(folder)) if name.endswith(".gcda")]
     if gcc_counts:
         gcov = gcc_tool("gcov")

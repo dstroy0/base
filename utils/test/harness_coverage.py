@@ -5,6 +5,8 @@ branches they reach.
 
     harness.py coverage run [name...]     each check under utils/test/includes, or the checks that the call names. The
                                           report comes after them.
+    harness.py coverage suites            the Unity suites of this repository alone, and the report. A run of every check
+                                          has them too.
     harness.py coverage report [--gaps]   the report alone, from the counts that the last run left. With --gaps, each
                                           line and each branch that no check reached.
 
@@ -15,6 +17,7 @@ Some checks hold the code to a library from outside the tree, or to files that a
 finds each library through the linker's own search, and the packages in the Python that runs the harness. A check whose
 library or package the machine does not have does not run, and its line says so. With --all, such a check fails the run."""
 
+import argparse
 import concurrent.futures
 import ctypes
 import ctypes.util
@@ -31,13 +34,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from utils.tools import findroot  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness_cli  # noqa: E402
 import harness_unity  # noqa: E402
 
 ROOT = findroot.root()
 CHECKS = os.path.join("utils", "test", "includes")
 ENDING = "_check.sh"
 LOGS = os.path.join("build", "coverage_logs")
-TRACE = os.path.join("build", "sonarqube", "coverage_gcc.json")
+TRACES = [os.path.join("build", "sonarqube", name) for name in ("coverage_gcc.json", "coverage_clang.json")]
 # The seconds that a check runs at max, its compile included. The counters make some checks many times slower
 CHECK_LIMIT_S = 3600
 # the exit code of a check that ran past its limit
@@ -163,8 +167,16 @@ def cmd_run(a):
     print("coverage: %d checks ran, %d failed%s, %d not run" % (
         len(running), len(failed), (": " + ", ".join(sorted(failed))) if failed else "", len(absent)), flush=True)
     merged = harness_unity.gcc_streams_merged(ROOT)
+    # the suites go through clang, whose counters each program adds to its files at its end
+    suites = 0 if a.names else suites_ran()
     reported = report(a.gaps)
-    return 1 if (failed or merged or reported or (absent and a.all)) else 0
+    return 1 if (failed or merged or suites or reported or (absent and a.all)) else 0
+
+
+def suites_ran():
+    """The Unity suites of this repository built with clang's counters, then run: 0, or the code of what failed."""
+    own = argparse.Namespace(names=[])
+    return harness_cli.cmd_cli_coverage_build(own) or harness_cli.cmd_cli_coverage_test(own)
 
 
 def runs_of(numbers):
@@ -176,6 +188,30 @@ def runs_of(numbers):
         else:
             runs.append([number, number])
     return runs
+
+
+def joined_files():
+    """The files of the traces, with one record for each line. The counts of a line in two traces add. Those of its
+    branches add where both traces have as many branches there."""
+    joined = {}
+    for trace in TRACES:
+        path = os.path.join(ROOT, trace)
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8") as given:
+            files = json.load(given)["files"]
+        for one in files:
+            lines = joined.setdefault(one["file"], {})
+            for line in one["lines"]:
+                held = lines.setdefault(line["line_number"], line)
+                if held is line:
+                    continue
+                held["count"] += line["count"]
+                own, other = held.get("branches", []), line.get("branches", [])
+                if len(own) == len(other):
+                    for arm, more in zip(own, other):
+                        arm["count"] += more["count"]
+    return [{"file": path, "lines": list(lines.values())} for path, lines in joined.items()]
 
 
 def gaps_printed(files):
@@ -194,11 +230,14 @@ def gaps_printed(files):
         print("  branches " + " ".join(str(number) for number in arms))
 
 
+def cmd_suites(a):
+    return suites_ran() or report(a.gaps)
+
+
 def report(gaps):
     code = harness_unity.coverage_report(ROOT)
     if (code == 0) and gaps:
-        with open(os.path.join(ROOT, TRACE), encoding="utf-8") as trace:
-            gaps_printed(json.load(trace)["files"])
+        gaps_printed(joined_files())
     return code
 
 
@@ -216,6 +255,9 @@ def register(sub):
     p.add_argument("--all", action="store_true", help="fail where a check does not run")
     p.add_argument("--gaps", action="store_true", help="name each line and branch that no check reached")
     p.set_defaults(fn=cmd_run)
+    p = coverage.add_parser("suites", help="the Unity suites built with clang's counters and run, then the report")
+    p.add_argument("--gaps", action="store_true", help="name each line and branch that nothing reached")
+    p.set_defaults(fn=cmd_suites)
     p = coverage.add_parser("report", help="the report from the counts of the last run")
     p.add_argument("--gaps", action="store_true", help="name each line and branch that no check reached")
     p.set_defaults(fn=cmd_report)

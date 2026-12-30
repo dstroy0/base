@@ -32,7 +32,8 @@ GIGABYTES = 64
 NAME = "orior_test"
 IMAGE = "/var/lib/%s.img" % NAME
 MOUNT = "/mnt/" + NAME
-TREE = MOUNT + "/tree"
+# Each repository has a folder of its own. Two repositories in one folder would mix their sources and their builds
+TREE = MOUNT + "/" + os.path.basename(ROOT).lower()
 TOOLS = MOUNT + "/tools"
 FSTAB = "%s %s ext4 loop,nofail 0 0" % (IMAGE, MOUNT)
 
@@ -198,7 +199,7 @@ def repository_synced(root, tree, state_name):
 
 def synced():
     """The working tree put on the volume: the first exit code that is not zero (repository_synced)."""
-    return repository_synced(ROOT, TREE, "tree")
+    return repository_synced(ROOT, TREE, os.path.basename(ROOT).lower())
 
 
 def cmd_wsl_sync(a):
