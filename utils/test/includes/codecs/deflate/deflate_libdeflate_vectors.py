@@ -1,14 +1,15 @@
 # base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-# deflate_libdeflate_vectors.py: the streams that libdeflate 1.0 to 1.8 and 1.19 to 1.26 write, for
-# deflate_libdeflate_check to match byte for byte.
+# deflate_libdeflate_vectors.py: the streams that libdeflate 1.0 to 1.26 write, for deflate_libdeflate_check to match
+# byte for byte.
 #
 #     python3 -I deflate_libdeflate_vectors.py <folder> <a text file> <release>=<libdeflate.so> ...
 #
 # The script writes each input to <folder>/in_<n> and every stream to <folder>/streams.bin. A record there holds the
 # input's index in 4 bytes, then the level and the release in a byte each. The release is 0 for 1.7 and 1.8, 1 for
-# 1.0 to 1.6, and 2 for 1.19 to 1.26. A byte of 1 then marks a raw stream of libdeflate_deflate_compress, and a byte of 0 a zlib stream
-# of libdeflate_zlib_compress. The stream's bytes follow in 8, then the stream. Every number is least byte first.
+# 1.0 to 1.6, 2 for 1.19 to 1.26, and 3 for 1.9 to 1.18. At levels 10 to 12 it is 4 for 1.16, and 5 for 1.17 and
+# 1.18. A byte of 1 then marks a raw stream of libdeflate_deflate_compress, and a byte of 0 a zlib stream of
+# libdeflate_zlib_compress. The stream's bytes follow in 8, then the stream. Every number is least byte first.
 # libdeflate takes the input whole in one call, as libtiff gives it a chunk.
 #
 # The expected streams come from the shared libraries that the call names, outside this tree. A library exports no
@@ -21,15 +22,21 @@ import sys
 
 RELEASES = {"1.0": 1, "1.1": 1, "1.2": 1, "1.3": 1, "1.4": 1, "1.5": 1, "1.6": 1, "1.7": 0, "1.8": 0}
 RELEASES.update({"1.%d" % minor: 2 for minor in range(19, 27)})
-# The writer follows 1.19 to 1.26 at levels 2 to 9 alone, and so their streams take those levels
-LEVELS = {0: range(1, 13), 1: range(1, 13), 2: range(2, 10)}
+RELEASES.update({"1.%d" % minor: 3 for minor in range(9, 19)})
+# At levels 10 to 12, 1.16 is release 4, and 1.17 and 1.18 are release 5. Below level 10 they are release 3
+OPTIMAL_RELEASES = {"1.16": 4, "1.17": 5, "1.18": 5}
+LEVELS = range(1, 13)
+
+
+def writer_release(release, level):
+    return OPTIMAL_RELEASES.get(release, RELEASES[release]) if level >= 10 else RELEASES[release]
 
 folder, text_path = sys.argv[1], sys.argv[2]
 libraries = []
 for word in sys.argv[3:]:
     release, _, path = word.partition("=")
     if release not in RELEASES or not path:
-        print("  FAIL: %s names no release from 1.0 to 1.8 or 1.19 to 1.26" % word)
+        print("  FAIL: %s names no release from 1.0 to 1.26" % word)
         sys.exit(3)
     libraries.append((release, path))
 if not libraries:
@@ -131,8 +138,9 @@ with open(os.path.join(folder, "streams.bin"), "wb") as streams:
             function = getattr(lib, "libdeflate_%s_compress" % name)
             bound = getattr(lib, "libdeflate_%s_compress_bound" % name)
             for index, data in enumerate(inputs):
-                for level in LEVELS[RELEASES[release]]:
+                for level in LEVELS:
                     stream = compressed(lib, function, bound, level, data)
-                    streams.write(struct.pack("<IBBBBQ", index, level, RELEASES[release], raw, 0, len(stream)))
+                    streams.write(
+                        struct.pack("<IBBBBQ", index, level, writer_release(release, level), raw, 0, len(stream)))
                     streams.write(stream)
 print("  vectors: %d inputs, %d libraries, a zlib and a raw stream at each level" % (len(inputs), len(libraries)))

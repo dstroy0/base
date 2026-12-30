@@ -1,7 +1,7 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// deflate_libdeflate_check.c: deflate_libdeflate_encode writes the streams of libdeflate 1.0 to 1.8 and 1.19 to 1.26
-// byte for byte (deflate_libdeflate.c).
+// deflate_libdeflate_check.c: deflate_libdeflate_encode writes the streams of libdeflate 1.0 to 1.26 byte for byte
+// (deflate_libdeflate.c).
 //
 // The expected streams come from libdeflate itself, which deflate_libdeflate_vectors.py runs outside this tree, and
 // none is in this source. Each input goes through every level, as a zlib stream and as a raw stream. The inputs take
@@ -232,11 +232,11 @@ static void check_against(const unsigned char *text, unsigned long long text_byt
 static void check_refusals(const unsigned char *text, unsigned long long text_bytes, unsigned char *out,
                            unsigned long long capacity)
 {
-    // the writer follows 1.19 at levels 2 to 9 alone
+    // 1.16 and 1.17 name levels 10 to 12 alone
     const DeflateLibdeflateRecipe outside[6] = {
         {0u, DEFLATE_LIBDEFLATE_RELEASE_1_7},  {DEFLATE_LIBDEFLATE_LEVEL_MOST + 1u, DEFLATE_LIBDEFLATE_RELEASE_1_7},
         {6u, DEFLATE_LIBDEFLATE_RELEASES},     {6u, 4294967295u},
-        {1u, DEFLATE_LIBDEFLATE_RELEASE_1_19}, {10u, DEFLATE_LIBDEFLATE_RELEASE_1_19}};
+        {9u, DEFLATE_LIBDEFLATE_RELEASE_1_16}, {1u, DEFLATE_LIBDEFLATE_RELEASE_1_17}};
     for (unsigned int at = 0u; at < 6u; at += 1u)
     {
         check_line("settings out of range are an error, case", at,
