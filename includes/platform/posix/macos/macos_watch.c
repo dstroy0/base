@@ -7,6 +7,7 @@
 // two seconds instead
 #include "base/callback_cfg/callback_cfg.h"
 #include "base/system_calls/system_calls.h"
+#include "platform/platform_services.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 
 #if defined(__APPLE__)

@@ -10,6 +10,7 @@
 #include "base/callback_cfg/callback_cfg.h"
 #include "base/pool/pool.h"
 #include "base/system_calls/system_calls.h"
+#include "platform/platform_services.h"
 
 #if defined(_WIN32)
 #define NOMINMAX

@@ -5,7 +5,7 @@
 #define TIFF_INTERNAL_H
 
 #include "codecs/deflate/deflate.h"
-#include "codecs/zstd/zstd.h"
+#include "codecs/zstd/zstd_libzstd.h"
 #include "../../codecs/ljpeg/ljpeg.h"
 #include "platform/platform.h"
 #include "tiff.h"

@@ -29,7 +29,7 @@
 // where a checksum ends the frame. Then it holds the release of libzstd that wrote the frame (zstd.h)
 #include "../../codecs/snappy/snappy.h"
 #include "cellularum_laboro/cellularum_laboro.h"
-#include "codecs/zstd/zstd.h"
+#include "codecs/zstd/zstd_libzstd.h"
 #include "memoria_operor/memoria_operor.h"
 #include "parquet_internal.h"
 #include "platform/platform.h"

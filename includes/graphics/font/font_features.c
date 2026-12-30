@@ -3,7 +3,7 @@
 // font_features.c: three features of a font that XeTeX shapes with. The kern feature of GPOS gives the kern between
 // two glyphs. The liga feature of GSUB joins glyphs into a ligature. Its onum feature gives old style figures, and smcp
 // small capitals. font.c finds the subtables of each as it reads the font
-#include "graphics/font/font.h"
+#include "graphics/font/font_features.h"
 
 typedef struct
 {

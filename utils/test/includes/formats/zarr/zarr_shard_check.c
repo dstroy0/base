@@ -13,7 +13,7 @@
 //
 //     utils/test/includes/formats/zarr/zarr_shard_check.sh
 #include "codecs/zip/zip.h"
-#include "codecs/zstd/zstd.h"
+#include "codecs/zstd/zstd_libzstd.h"
 #include "formats/zarr/zarr.h"
 #include "platform/platform.h"
 #include "memoria_operor/memoria_operor.h"

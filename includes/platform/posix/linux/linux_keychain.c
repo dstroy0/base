@@ -5,6 +5,7 @@
 #include "base/pool/pool.h"
 #include "base/system_calls/system_calls.h"
 #include "platform/posix/posix_systems.h"
+#include "platform/posix/posix_desktop.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 
 #if defined(__linux__)

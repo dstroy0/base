@@ -4,6 +4,7 @@
 // the reader's PATH goes into their shell's profile instead
 #include "base/pool/pool.h"
 #include "base/system_calls/system_calls.h"
+#include "platform/platform_services.h"
 #include "text/messages/messages.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "memoria_operor/memoria_operor.h"

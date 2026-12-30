@@ -55,7 +55,7 @@
 // and one block starts its buffer again. The first parse of btultra2 near the largest input moves the indexes on
 #include "platform/platform.h"
 #include "memoria_operor/memoria_operor.h"
-#include "codecs/zstd/zstd_internal.h"
+#include "codecs/zstd/zstd_libzstd.h"
 
 // libzstd's levels: the most, the default that level 0 names, and the least
 #define ZSTD_LIBZSTD_LEVEL_MAX 22
@@ -93,8 +93,9 @@
 #define ZSTD_LIBZSTD_SPLIT_WINDOW 17u
 // the least window bits at which libzstd adds long distance matches to the optimal parse
 #define ZSTD_LIBZSTD_LDM_WINDOW 27u
-// The long distance search (zstd_ldm.c). Its key is its least match, 64 bytes. From btultra, 1.5.7 halves it. A gear
-// hash of the bytes cuts the input about once in 2 to the power of the rate. The search takes 64 cuts at a time
+// The long distance search (zstd_ldm.c). Its key is its least match, 64 bytes. From btultra, 1.5.7 halves it.
+//
+// A gear hash of the bytes cuts the input about once in 2 to the power of the rate. The search takes 64 cuts at a time
 // (LDM_BATCH_SIZE). A bucket of its table holds 2 to the power of the bucket bits of entries. 1.5.7 takes its rate and
 // its bucket bits from the strategy
 #define ZSTD_LIBZSTD_LDM_LEAST 64u
@@ -331,9 +332,11 @@ typedef struct
 // `ldm` is 1 where the long distance search gives the parse more matches (ldmState_t, ldmParams_t). Its key holds
 // `ldm_least` bytes, and its hash cuts where the bits of `ldm_stop` are 0. Its table holds 2 to the power
 // `ldm_hash_log` entries, in buckets of 2 to the power `ldm_bucket_log`. `ldm_buckets` holds the next entry of each
-// bucket. `ldm_low` is the least index it reaches. `ldm_matches` holds the `ldm_count` long matches of the block,
-// `ldm_room` at most. The parse reads them from match `ldm_at`, `ldm_into` bytes on (ZSTD_optLdm_t). The match it
-// tries runs from place `ldm_start` up to `ldm_end` of the block, at offset `ldm_offset`
+// bucket.
+//
+// `ldm_low` is the least index it reaches. `ldm_matches` holds the `ldm_count` long matches of the block, `ldm_room`
+// at most. The parse reads them from match `ldm_at`, `ldm_into` bytes on (ZSTD_optLdm_t). The match it tries runs from
+// place `ldm_start` up to `ldm_end` of the block, at offset `ldm_offset`
 typedef struct
 {
     const unsigned char *in;

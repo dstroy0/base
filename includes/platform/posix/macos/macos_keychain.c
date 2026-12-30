@@ -4,6 +4,7 @@
 // (../posix_systems.h)
 #include "base/system_calls/system_calls.h"
 #include "platform/posix/posix_systems.h"
+#include "platform/posix/posix_desktop.h"
 
 #if defined(__APPLE__)
 

@@ -9,6 +9,7 @@
 // test_json_tree.c: the size a tree reports for its written form holds everything the tree writes on one line
 #include "base/pool/pool.h"
 #include "utils/test/support/suite.h"
+#include "text/json_tree/json_text.h"
 
 // `text` parsed and written into a buffer of the size the tree reports: the output is `text` again, whole
 static void assert_round_trip(const char *text)
@@ -124,12 +125,12 @@ void test_json_is_written_compact_a_double_as_serde_writes_it_and_a_values_end_f
 {
     char buffer[64];
     VerbaLinea out = mmgr_line_over(buffer, EMBED_SIZEOF(buffer));
-    TEST_ASSERT_TRUE(EMBED_CALL(json_tree_text.json_compact, JsonTreeTextCfg, .text = " { \"a\" : [ 1 , 2 ] } ",
+    TEST_ASSERT_TRUE(EMBED_CALL(json_tree_compact.json_compact, JsonTreeTextCfg, .text = " { \"a\" : [ 1 , 2 ] } ",
                                 .size = 21ULL, .out = &out));
     CLI_TEST_ASSERT_TEXT("{\"a\":[1,2]}", buffer, out.at);
     out = mmgr_line_over(buffer, EMBED_SIZEOF(buffer));
     TEST_ASSERT_FALSE(
-        EMBED_CALL(json_tree_text.json_compact, JsonTreeTextCfg, .text = "{\"a\":", .size = 5ULL, .out = &out));
+        EMBED_CALL(json_tree_compact.json_compact, JsonTreeTextCfg, .text = "{\"a\":", .size = 5ULL, .out = &out));
     out = mmgr_line_over(buffer, EMBED_SIZEOF(buffer));
     EMBED_CALL(json_tree_out_value.json_double, JsonTreeOutValueCfg, .out = &out, .value_f64 = 0.5);
     CLI_TEST_ASSERT_TEXT("0.5", buffer, out.at);

@@ -2,7 +2,7 @@
 
 /*=======Automagically Detected Files To Include=====*/
 #include "unity.h"
-#include "text/document/document.h"
+#include "text/document/document_lines.h"
 #include "utils/test/support/suite.h"
 
 /*=======External Functions This Runner Calls=====*/

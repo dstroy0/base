@@ -27,7 +27,7 @@
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "codecs/deflate/deflate.h"
 #include "codecs/zip/zip.h"
-#include "codecs/zstd/zstd.h"
+#include "codecs/zstd/zstd_libzstd.h"
 #include "hdf5_internal.h"
 #include "memoria_operor/memoria_operor.h"
 

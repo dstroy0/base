@@ -5,7 +5,7 @@
 #include "codecs/deflate/deflate.h"
 #include "codecs/inflate/inflate.h"
 #include "codecs/zip/zip.h"
-#include "codecs/zstd/zstd.h"
+#include "codecs/zstd/zstd_libzstd.h"
 #include "platform/platform.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "memoria_operor/memoria_operor.h"

@@ -8,6 +8,7 @@
 // layers over them. The pool's temporary cells refuse the one that a case names. The start of the layers' texts is a
 // stand-in, which can refuse the cell or give one that cannot grow past a few bytes
 #include "program/machine/settings.h"
+#include "program/machine/settings_written.h"
 #include "program/machine/settings_internal.h"
 #include "program/program_names.h"
 #include "text/text.h"
@@ -84,12 +85,12 @@ static void layers_read(const char *root)
 
 static const char *over(const char *key)
 {
-    return EMBED_CALL(settings_key.layer, SettingsKeyCfg, .key = key, .layers_read = &s_layers, .over = 1);
+    return EMBED_CALL(settings_layered.layer, SettingsKeyCfg, .key = key, .layers_read = &s_layers, .over = 1);
 }
 
 static const char *under(const char *key)
 {
-    return EMBED_CALL(settings_key.layer, SettingsKeyCfg, .key = key, .layers_read = &s_layers, .over = 0);
+    return EMBED_CALL(settings_layered.layer, SettingsKeyCfg, .key = key, .layers_read = &s_layers, .over = 0);
 }
 
 static const char *text_at(unsigned int place)

@@ -877,3 +877,13 @@ number	source
 0x036c	deps/export/utils/test/includes/platform/windows/test_platform_windows/test_platform_windows.c
 0x036d	deps/export/utils/test/includes/platform/windows/test_platform_windows/unity_runner.c
 0x036e	utils/test/includes/formats/tiff/tiff_values_check.c
+0x036f	includes/codecs/zstd/zstd_libzstd.h
+0x0370	includes/graphics/font/font_features.h
+0x0371	includes/graphics/font/font_line.h
+0x0372	includes/platform/platform_services.h
+0x0373	includes/platform/platform_streams.h
+0x0374	includes/platform/posix/posix_desktop.h
+0x0375	includes/program/command_line/spawn_lines.h
+0x0376	includes/program/machine/settings_written.h
+0x0377	includes/text/document/document_lines.h
+0x0378	includes/text/json_tree/json_text.h

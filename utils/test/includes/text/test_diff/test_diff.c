@@ -10,7 +10,7 @@
 // change of one line for one; a line put in and one taken out are two changes; an older text of one empty line is one
 // change putting every new line in; lines that hash alike and differ are told apart; and texts too far apart are
 // refused
-#include "text/document/document.h"
+#include "text/document/document_lines.h"
 #include "utils/test/support/suite.h"
 
 // the units and lines each side's text is positioned into, and the changes found, at their max

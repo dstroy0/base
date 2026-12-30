@@ -5,8 +5,10 @@
 // is the system's (linux/linux_clipboard.c, macos/macos_clipboard.c)
 #include "base/callback_cfg/callback_cfg.h"
 #include "base/system_calls/system_calls.h"
+#include "platform/platform_services.h"
 #include "memoria_operor/memoria_operor.h"
 #include "platform/posix/posix_systems.h"
+#include "platform/posix/posix_desktop.h"
 #include "text/text.h"
 
 #if !defined(_WIN32)

@@ -4,6 +4,7 @@
 // with a tie between two of as few that goes to the nearer. The point goes where its writer puts it
 #include "text/text.h"
 #include "text/json_tree/json_tree.h"
+#include "text/json_tree/json_text.h"
 
 // the 32-bit words of the largest whole number that the code reads a float's exact digits from, its mantissa times five
 // to 1074. The max digits that number writes, and the max digits that a float needs to read back as itself

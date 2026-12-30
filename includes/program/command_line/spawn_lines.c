@@ -3,6 +3,7 @@
 // spawn_lines.c: a started process's pipe, read until it ends and cut into lines. Each line goes on as it is whole. On
 // every platform this goes through the platform's own read
 #include "base/system_calls/command_line_base.h"
+#include "program/command_line/spawn_lines.h"
 
 // the bytes a read of the pipe takes at a time
 #define SPAWN_LINES_PIECE 4096ULL

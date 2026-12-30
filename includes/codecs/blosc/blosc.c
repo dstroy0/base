@@ -5,7 +5,7 @@
 #include "../lz4/lz4.h"
 #include "codecs/deflate/deflate.h"
 #include "codecs/inflate/inflate.h"
-#include "codecs/zstd/zstd.h"
+#include "codecs/zstd/zstd_libzstd.h"
 #include "endian/endian.h"
 #include "memoria_operor/memoria_operor.h"
 #include "platform/platform.h"

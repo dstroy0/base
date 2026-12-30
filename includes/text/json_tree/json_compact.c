@@ -6,6 +6,7 @@
 #include "ascii_persona_bitorum/ascii_persona_bitorum.h"
 #include "embed_types.h"
 #include "text/json_tree/json_tree.h"
+#include "text/json_tree/json_text.h"
 
 // A reading: the text, its size, where it is, and how deep it is
 typedef struct

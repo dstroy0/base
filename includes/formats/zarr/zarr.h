@@ -4,7 +4,7 @@
 #define ZARR_H
 
 #include "base/ingest/ingest.h"
-#include "codecs/zstd/zstd.h"
+#include "codecs/zstd/zstd_libzstd.h"
 
 #ifdef __cplusplus
 extern "C"
@@ -106,11 +106,12 @@ extern "C"
     //
     // A record is little-endian 64-bit words. The first is the kind, then the zstd level as a two's complement word.
     // The checksum flag follows, with the release of libzstd that wrote the chunks in its bit 1 (zstd.h). Its bit 8
-    // marks the block of an N5 dataset, whose file starts with a header. The block holds the elements inside the array
-    // alone (N5, "Chunk storage"). Its bit 9 marks a block that holds the whole chunk, as zarr-python writes one at the
-    // array's edge. Then come the
-    // big-endian flag, the image and the bytes of an element. The fill value's bits, the rank and the c axis come last,
-    // or the rank where the array has no c axis.
+    // marks the block of an N5 dataset, whose file starts with a header.
+    //
+    // The block holds the elements inside the array alone (N5, "Chunk storage"). Its bit 9 marks a block that holds
+    // the whole chunk, as zarr-python writes one at the array's edge. Then come the big-endian flag, the image and the
+    // bytes of an element. The fill value's bits, the rank and the c axis come last, or the rank where the array has no
+    // c axis.
     //
     // Each axis then gives four words. They are its size, its chunk's size, the chunk's first place on it and the size
     // of a tile of the image on it. A blosc chunk's

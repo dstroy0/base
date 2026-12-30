@@ -4,6 +4,7 @@
 // limit, and the delay of small writes is off. The file also has a clock to the microsecond, and a socket that listens
 // on the loopback and takes connections
 #include "base/system_calls/system_calls.h"
+#include "platform/platform_services.h"
 #include "text/messages/messages.h"
 #include "memoria_operor/memoria_operor.h"
 
@@ -166,7 +167,7 @@ int platform_socket_connected_time(const ErrMsgCtx *args)
 
 int platform_socket_connected_within(const ErrMsgCtx *args)
 {
-    return EMBED_CALL(err_msg_internal.socket_connected_time, ErrMsgCtx, .sock_out = args->sock_out, .host = args->host,
+    return EMBED_CALL(err_msg_connected_internal.socket_connected_time, ErrMsgCtx, .sock_out = args->sock_out, .host = args->host,
                       .port = args->port, .milliseconds = args->milliseconds, .resolved = EMBED_NULL,
                       .err_msg = args->err_msg);
 }

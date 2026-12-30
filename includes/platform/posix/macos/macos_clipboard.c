@@ -8,8 +8,10 @@
 #endif
 #include "base/callback_cfg/callback_cfg.h"
 #include "base/system_calls/system_calls.h"
+#include "platform/platform_services.h"
 #include "text/text.h"
 #include "platform/posix/posix_systems.h"
+#include "platform/posix/posix_desktop.h"
 
 #if defined(__APPLE__)
 #include <errno.h>

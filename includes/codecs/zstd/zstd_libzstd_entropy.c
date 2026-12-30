@@ -18,7 +18,7 @@
 // libzstd checks the room left at each step. A writer whose room is ZSTD_compressBound of its input never runs short,
 // and so the room changes none of its choices. This file writes as that writer does
 #include "memoria_operor/memoria_operor.h"
-#include "codecs/zstd/zstd_internal.h"
+#include "codecs/zstd/zstd_libzstd.h"
 
 // The sizes of libzstd: the largest symbol of a literal, and the least and the default bits of a table of states. Then
 // the most bits of the table of a code in the description of the Huffman weights, and the Huffman nodes with their

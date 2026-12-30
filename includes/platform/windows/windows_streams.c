@@ -10,6 +10,7 @@
 #include <ws2tcpip.h>
 #endif
 #include "platform/platform_internal.h"
+#include "platform/platform_streams.h"
 #include "memoria_operor/memoria_operor.h"
 
 #if defined(_WIN32)

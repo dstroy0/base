@@ -5,6 +5,7 @@
 #include "base/callback_cfg/callback_cfg.h"
 #include "text/text.h"
 #include "program/machine/settings_internal.h"
+#include "program/machine/settings_written.h"
 
 typedef struct
 {

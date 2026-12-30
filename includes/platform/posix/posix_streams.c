@@ -3,6 +3,7 @@
 // posix_streams.c: the streams of the remote mode on Linux and macOS, and its connections of TCP. A local socket
 // listens in a folder that only the reader can open, and every stream reads and writes with no wait (platform.h)
 #include "platform/platform_internal.h"
+#include "platform/platform_streams.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "memoria_operor/memoria_operor.h"
 #include "platform/posix/platform_posix.h"

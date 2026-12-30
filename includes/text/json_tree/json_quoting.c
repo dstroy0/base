@@ -4,6 +4,7 @@
 // json_tree_json_quoted_lossy escapes them. A character that a piece ends inside of carries over to the next. Thus the
 // call quotes a text of any length into an answer with no capacity of its own
 #include "text/json_tree/json_tree.h"
+#include "text/json_tree/json_text.h"
 
 typedef struct
 {

@@ -5,6 +5,7 @@
 // with a second name reads and forgets a secret under that name too
 #include "base/pool/pool.h"
 #include "base/system_calls/system_calls.h"
+#include "platform/platform_services.h"
 #include "program/program_names.h"
 #include "text/json_tree/json_tree_calls.h"
 #include "text/messages/messages.h"
