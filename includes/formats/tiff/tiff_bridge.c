@@ -458,7 +458,7 @@ static unsigned int tiff_deflate_flags(unsigned int level, unsigned int strategy
 #define TIFF_DEFLATE_LIBDEFLATE 0u
 
 // The stream that `recipe` writes from `in`, into `out` or against `against`. A recipe of libdeflate goes to the
-// writer of libdeflate 1.0 to 1.8, and every other recipe to the writer of zlib 1.3.1
+// writer of libdeflate 1.0 to 1.8 and 1.19 to 1.26, and every other recipe to the writer of zlib 1.3.1
 static long long tiff_deflate_written(const unsigned char *in, unsigned long long in_bytes, unsigned char *out,
                                       unsigned long long out_bytes, const unsigned char *against,
                                       unsigned long long against_bytes, const DeflateZlibRecipe *recipe)
@@ -485,7 +485,7 @@ static long long tiff_deflate_tried(const TiffScratch *scratch, unsigned long lo
     return tiff_deflate_written(scratch->inflated, inflated_bytes, EMBED_NULL, 0ULL, scratch->packed, bytes, recipe);
 }
 
-// The settings under which zlib 1.3.1 or libdeflate 1.0 to 1.8 writes the chunk's stream, in
+// The settings under which zlib 1.3.1 or libdeflate 1.0 to 1.8 or 1.19 to 1.26 writes the chunk's stream, in
 // `scratch->deflate_recipe`, and the stream's bytes. The settings of the chunk before come first, since a file's
 // writer most often keeps one. Then come the settings of zlib whose window and level flags the stream's header names
 // (RFC 1950, Section 2.2). A level of 1 to 3 takes no account of the filtered strategy. Huffman-only and RLE take no
@@ -552,9 +552,9 @@ static long long tiff_deflate_matched(TiffScratch *scratch, unsigned long long i
     return (long long)bytes;
 }
 
-// 1 where zlib 1.3.1 or libdeflate 1.0 to 1.8 writes the whole chunk that the last decode gave. The scratch keeps
-// the settings. The chunk's compressed bytes sit in the scratch's packed bytes. The engine's inflate reads no bytes
-// past a stream, and thus a chunk that the stream does not fill never comes here
+// 1 where zlib 1.3.1 or libdeflate 1.0 to 1.8 or 1.19 to 1.26 writes the whole chunk that the last decode gave. The
+// scratch keeps the settings. The chunk's compressed bytes sit in the scratch's packed bytes. The engine's inflate
+// reads no bytes past a stream, and thus a chunk that the stream does not fill never comes here
 static int tiff_deflate_found(TiffFile *file, const TiffPage *page, TiffScratch *scratch, unsigned long long bytes,
                               unsigned long long rows, unsigned long long data_bytes)
 {

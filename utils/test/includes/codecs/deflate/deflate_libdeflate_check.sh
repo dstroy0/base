@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-# Builds deflate_libdeflate_check and holds deflate_libdeflate_encode to the streams of libdeflate 1.0 to 1.8
-# (deflate_libdeflate_check.c).
+# Builds deflate_libdeflate_check and holds deflate_libdeflate_encode to the streams of libdeflate 1.0 to 1.8 and
+# 1.19 to 1.26 (deflate_libdeflate_check.c).
 #
 #     utils/test/includes/codecs/deflate/deflate_libdeflate_check.sh <release>=<libdeflate.so> ... [-- python]
 #

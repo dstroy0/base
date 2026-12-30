@@ -1,13 +1,14 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// deflate_libdeflate_check.c: deflate_libdeflate_encode writes the streams of libdeflate 1.0 to 1.8 byte for byte
-// (deflate_libdeflate.c).
+// deflate_libdeflate_check.c: deflate_libdeflate_encode writes the streams of libdeflate 1.0 to 1.8 and 1.19 to 1.26
+// byte for byte (deflate_libdeflate.c).
 //
 // The expected streams come from libdeflate itself, which deflate_libdeflate_vectors.py runs outside this tree, and
 // none is in this source. Each input goes through every level, as a zlib stream and as a raw stream. The inputs take
 // each size from 0 to 60 bytes, past every size below which a release stores its input. Others are a long run, random
 // bytes past two windows, text, and image rows under Predictor 2. Then come long runs of two bytes, a repeat at the
-// edge of a window, and a mix whose blocks split.
+// edge of a window, and a mix whose blocks split. Last come 400 bytes with no 3 bytes twice, words of 4 bytes in a
+// random order, and a run of 302,000 bytes.
 //
 // deflate_libdeflate_found finds a recipe that writes each zlib stream again. A stream to match gives its bytes where
 // it matches, and also where bytes follow it. A changed byte, a cut stream and a stream past the room for it each give
@@ -231,12 +232,12 @@ static void check_against(const unsigned char *text, unsigned long long text_byt
 static void check_refusals(const unsigned char *text, unsigned long long text_bytes, unsigned char *out,
                            unsigned long long capacity)
 {
-    const DeflateLibdeflateRecipe outside[4] = {
-        {0u, DEFLATE_LIBDEFLATE_RELEASE_1_7},
-        {DEFLATE_LIBDEFLATE_LEVEL_MOST + 1u, DEFLATE_LIBDEFLATE_RELEASE_1_7},
-        {6u, DEFLATE_LIBDEFLATE_RELEASES},
-        {6u, 4294967295u}};
-    for (unsigned int at = 0u; at < 4u; at += 1u)
+    // the writer follows 1.19 at levels 2 to 9 alone
+    const DeflateLibdeflateRecipe outside[6] = {
+        {0u, DEFLATE_LIBDEFLATE_RELEASE_1_7},  {DEFLATE_LIBDEFLATE_LEVEL_MOST + 1u, DEFLATE_LIBDEFLATE_RELEASE_1_7},
+        {6u, DEFLATE_LIBDEFLATE_RELEASES},     {6u, 4294967295u},
+        {1u, DEFLATE_LIBDEFLATE_RELEASE_1_19}, {10u, DEFLATE_LIBDEFLATE_RELEASE_1_19}};
+    for (unsigned int at = 0u; at < 6u; at += 1u)
     {
         check_line("settings out of range are an error, case", at,
                    check_encode(text, text_bytes, out, capacity, EMBED_NULL, 0ULL, outside[at], 0u) ==
