@@ -980,13 +980,13 @@ static unsigned long long zarr_shard_n5_cut(const ZarrShardChunk *chunk, unsigne
     unsigned long long box[ENGINE_ARRAY_RANK];
     (void)EMBED_CALL(magna_extremitas.wr, EndianCfg, .dst = head, .val = 0ULL, .width = MMGR_ENDIAN_16);
     (void)EMBED_CALL(magna_extremitas.wr, EndianCfg, .dst = &head[2], .val = rank, .width = MMGR_ENDIAN_16);
-    for (unsigned int axis = 0u; axis < rank; axis += 1u)
+    for (unsigned int axis = 0u; axis <= last; axis += 1u)
     {
         const unsigned long long left = chunk->size[axis] - chunk->start[axis];
         box[axis] = ((chunk->n5_whole == 0ULL) && (left < chunk->chunk[axis])) ? left : chunk->chunk[axis];
     }
     // the header names the axes in the order of N5, the last axis of the layout first
-    for (unsigned int axis = 0u; axis < rank; axis += 1u)
+    for (unsigned int axis = 0u; axis <= last; axis += 1u)
     {
         (void)EMBED_CALL(magna_extremitas.wr, EndianCfg, .dst = &head[4u + (4u * axis)], .val = box[last - axis],
                          .width = MMGR_ENDIAN_32);

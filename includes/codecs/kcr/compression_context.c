@@ -377,7 +377,7 @@ static void compression_head_coded(const CompressionBatch *batch, unsigned int p
         {
             kcr_context_band_walk(
                 plan->plane, &plan->bands[at], values, &source,
-                (batch->role == KCR_ROLE_ENCODE) ? compression_head_encoded : compression_head_decoded, &head);
+                (batch->role == KCR_ROLE_ENCODE) ? &compression_head_encoded : &compression_head_decoded, &head);
         }
     }
     if (batch->role == KCR_ROLE_ENCODE)
@@ -438,28 +438,28 @@ static int compression_ring_pushed_at(const EmbedTicketRing *ring, embed_u32 tic
 }
 
 // The wait of the thread that calls until `ready` holds for `ticket`. Each step is a step of the backoff of the
-// turnstiles on `lane`. The step is a pause in the first unit, then a sleep that the next move of the lane ends
-static void compression_ring_waited(CompressionRing *ring, EmbedTurnstileLane *lane, embed_u32 ticket,
+// turnstiles on `lane_at`. The step is a pause in the first unit, then a sleep that the next move of the lane ends
+static void compression_ring_waited(const CompressionRing *ring, EmbedTurnstileLane *lane_at, embed_u32 ticket,
                                     int (*ready)(const EmbedTicketRing *ring, embed_u32 ticket))
 {
     EmbedTurnstileBackoff backoff;
     EMBED_CALL(embed_turnstile_backoff_begin, EmbedTurnstileBackoffBeginCfg, &backoff);
     for (;;)
     {
-        const embed_atomic_word_value seen = EMBED_CALL(embed_atomic_word_load, EmbedAtomicWordLoadCfg, &lane->word);
+        const embed_atomic_word_value seen = EMBED_CALL(embed_atomic_word_load, EmbedAtomicWordLoadCfg, &lane_at->word);
         if (ready(&ring->ring, ticket))
         {
             return;
         }
-        EMBED_CALL(embed_turnstile_backoff_step, EmbedTurnstileBackoffStepCfg, &lane->word, seen,
+        EMBED_CALL(embed_turnstile_backoff_step, EmbedTurnstileBackoffStepCfg, &lane_at->word, seen,
                    EMBED_TURNSTILE_SLEEPER_BIT, &backoff, 1);
     }
 }
 
-// `lane` moved, and each thread asleep on it woken
-static void compression_ring_woken(EmbedTurnstileLane *lane)
+// `lane_at` moved, and each thread asleep on it woken
+static void compression_ring_woken(EmbedTurnstileLane *lane_at)
 {
-    EMBED_CALL(embed_turnstile_lane_add, EmbedTurnstileLaneAddCfg, lane, EMBED_TURNSTILE_GENERATION_UNIT);
+    EMBED_CALL(embed_turnstile_lane_add, EmbedTurnstileLaneAddCfg, lane_at, EMBED_TURNSTILE_GENERATION_UNIT);
 }
 
 // The pushed ticket `ticket` popped inside a pass at `address`, its job run, then its place drained and released.
@@ -611,7 +611,7 @@ static int compression_ring_ended(CompressionRing *ring)
 }
 
 // the heads of each plane, a job to each plane
-static void compression_heads_ran(CompressionRing *ring, CompressionBatch *batch)
+static void compression_heads_ran(CompressionRing *ring, const CompressionBatch *batch)
 {
     const embed_u32 first = ring->granted;
     for (unsigned int plane = 0u; plane < batch->plan->planes; plane += 1u)

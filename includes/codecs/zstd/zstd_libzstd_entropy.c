@@ -416,7 +416,7 @@ static void zstd_libzstd_fse_built(ZstdLibzstdFse *table, const short *norm, uns
     const unsigned int mask = size - 1u;
     const unsigned int step = (size >> 1u) + (size >> 3u) + 3u;
     unsigned short cumulative[ZSTD_LIBZSTD_FSE_SYMBOLS + 1u];
-    unsigned char symbols[ZSTD_FSE_CELLS];
+    unsigned char symbols[ZSTD_FSE_CELLS] = {0u};
     unsigned int high = size - 1u;
     table->table_log = log;
     table->max_symbol = max_symbol;

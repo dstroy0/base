@@ -3173,7 +3173,7 @@ static void zstd_libzstd_splits_derived(const ZstdLibzstdFrame *f, ZstdLibzstdSp
 }
 
 // ZSTD_deriveBlockSplits: the splits of the parsed block. A block of 4 sequences or fewer takes none
-static void zstd_libzstd_splits_found(ZstdLibzstdFrame *f, ZstdLibzstdSplits *splits)
+static void zstd_libzstd_splits_found(const ZstdLibzstdFrame *f, ZstdLibzstdSplits *splits)
 {
     splits->count = 0u;
     if (f->sequence_count <= 4ULL)

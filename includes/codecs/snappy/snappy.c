@@ -294,20 +294,20 @@ static unsigned int snappy_slot(const SnappyCompressor *compressor, unsigned int
     {
         // The CRC instruction takes the four bytes as its state and the byte mask of the table as its data. That mask
         // is twice the last slot, and so the slot is the CRC's masked bits less the lowest
-        const unsigned int mask = 2u * last;
-        unsigned int state = word ^ mask;
+        const unsigned int mask_bits = 2u * last;
+        unsigned int state = word ^ mask_bits;
         for (unsigned int step = 0u; step < 4u; step += 1u)
         {
             state = compressor->castagnoli[state & 0xFFu] ^ (state >> 8u);
         }
-        slot = (state & mask) >> 1u;
+        slot = (state & mask_bits) >> 1u;
     }
     return slot;
 }
 
-// The count of the bytes at `earlier` and at `at` that agree, up to the end of the fragment. cellul.diff gives it a
-// word at a time, as kcr_bytes_agree reads it. Its read passes its extent by a word less one byte. Thus the last few
-// bytes go through it from copies with room after them
+// The count of the bytes at `earlier` and at `at` that agree. The count stops at the end of the fragment. cellul.diff
+// gives it a word at a time, as kcr_bytes_agree reads it. Its read passes its extent by a word less one byte. Thus the
+// last few bytes go through it from copies with room after them
 static unsigned long long snappy_agree(const SnappyCompressor *compressor, unsigned long long earlier,
                                        unsigned long long at)
 {

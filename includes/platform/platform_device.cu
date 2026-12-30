@@ -957,7 +957,8 @@ static int platform_device_probed(void)
                .bytes = EMBED_SIZEOF(PlatformDeviceNote), .val = 0);
     // The facts of the device. The probe writes them into the body of the staging region, which the host maps. Each
     // limit of a processor then comes from the table
-    PlatformDeviceProbe *const probe_host = (PlatformDeviceProbe *)(void *)(s_stage + PLATFORM_DEVICE_STAGE_HEAD);
+    const PlatformDeviceProbe *const probe_host =
+        (const PlatformDeviceProbe *)(const void *)(s_stage + PLATFORM_DEVICE_STAGE_HEAD);
     PlatformDeviceProbe *const probe_device =
         (PlatformDeviceProbe *)(void *)(s_stage_device + PLATFORM_DEVICE_STAGE_HEAD);
     const PlatformDeviceArrival probed = platform_device_arrival_next(PLATFORM_DEVICE_PROBE_BLOCKS);
@@ -1708,58 +1709,54 @@ static int platform_device_driver_opened(void)
         }
         // the address of each entry point is the function that the driver exports under that name, which takes what
         // its member allows. The platform turns an object pointer into a function pointer here and nowhere else
-        *(void **)&s_driver.init = platform_device_entry(library, "cuInit");
-        *(void **)&s_driver.device_get = platform_device_entry(library, "cuDeviceGet");
-        *(void **)&s_driver.context_retain = platform_device_entry(library, "cuDevicePrimaryCtxRetain");
-        *(void **)&s_driver.context_released = platform_device_entry(library, "cuDevicePrimaryCtxRelease_v2");
-        *(void **)&s_driver.context_set = platform_device_entry(library, "cuCtxSetCurrent");
-        *(void **)&s_driver.module_load = platform_device_entry(library, "cuModuleLoadData");
-        *(void **)&s_driver.function_get = platform_device_entry(library, "cuModuleGetFunction");
-        *(void **)&s_driver.module_unload = platform_device_entry(library, "cuModuleUnload");
-        *(void **)&s_driver.launch = platform_device_entry(library, "cuLaunchKernel");
-        *(void **)&s_driver.function_attribute_set = platform_device_entry(library, "cuFuncSetAttribute");
-        *(void **)&s_driver.function_attribute_get = platform_device_entry(library, "cuFuncGetAttribute");
-        *(void **)&s_driver.blocks_each = platform_device_entry(library, "cuOccupancyMaxActiveBlocksPerMultiprocessor");
-        *(void **)&s_driver.device_attribute = platform_device_entry(library, "cuDeviceGetAttribute");
-        *(void **)&s_driver.uuid = platform_device_entry(library, "cuDeviceGetUuid_v2");
-        *(void **)&s_driver.luid = platform_device_entry(library, "cuDeviceGetLuid");
-        *(void **)&s_driver.memory_total = platform_device_entry(library, "cuDeviceTotalMem_v2");
-        *(void **)&s_driver.context_synchronize = platform_device_entry(library, "cuCtxSynchronize");
-        *(void **)&s_driver.error_name = platform_device_entry(library, "cuGetErrorName");
-        *(void **)&s_driver.stream_query = platform_device_entry(library, "cuStreamQuery");
-        *(void **)&s_driver.limit_get = platform_device_entry(library, "cuCtxGetLimit");
-        *(void **)&s_driver.limit_set = platform_device_entry(library, "cuCtxSetLimit");
-        *(void **)&s_driver.memory_allocated = platform_device_entry(library, "cuMemAlloc_v2");
-        *(void **)&s_driver.host_registered = platform_device_entry(library, "cuMemHostRegister_v2");
-        *(void **)&s_driver.host_device_pointer = platform_device_entry(library, "cuMemHostGetDevicePointer_v2");
-        *(void **)&s_driver.host_unregistered = platform_device_entry(library, "cuMemHostUnregister");
-        *(void **)&s_driver.stream_created = platform_device_entry(library, "cuStreamCreate");
-        *(void **)&s_driver.event_created = platform_device_entry(library, "cuEventCreate");
-        *(void **)&s_driver.event_destroyed = platform_device_entry(library, "cuEventDestroy_v2");
-        *(void **)&s_driver.event_recorded = platform_device_entry(library, "cuEventRecord");
-        *(void **)&s_driver.event_synchronized = platform_device_entry(library, "cuEventSynchronize");
-        *(void **)&s_driver.event_queried = platform_device_entry(library, "cuEventQuery");
-        *(void **)&s_driver.stream_event_waited = platform_device_entry(library, "cuStreamWaitEvent");
-        *(void **)&s_driver.copied_into_async = platform_device_entry(library, "cuMemcpyHtoDAsync_v2");
-        *(void **)&s_driver.copied_out_async = platform_device_entry(library, "cuMemcpyDtoHAsync_v2");
-        const int taken = (s_driver.init != EMBED_NULL) & (s_driver.device_get != EMBED_NULL) &
-                          (s_driver.context_retain != EMBED_NULL) & (s_driver.context_released != EMBED_NULL) &
-                          (s_driver.context_set != EMBED_NULL) & (s_driver.module_load != EMBED_NULL) &
-                          (s_driver.function_get != EMBED_NULL) & (s_driver.module_unload != EMBED_NULL) &
-                          (s_driver.launch != EMBED_NULL) & (s_driver.function_attribute_set != EMBED_NULL) &
-                          (s_driver.function_attribute_get != EMBED_NULL) & (s_driver.blocks_each != EMBED_NULL) &
-                          (s_driver.device_attribute != EMBED_NULL) & (s_driver.uuid != EMBED_NULL) &
-                          (s_driver.luid != EMBED_NULL) & (s_driver.memory_total != EMBED_NULL) &
-                          (s_driver.context_synchronize != EMBED_NULL) & (s_driver.error_name != EMBED_NULL) &
-                          (s_driver.stream_query != EMBED_NULL) & (s_driver.limit_get != EMBED_NULL) &
-                          (s_driver.limit_set != EMBED_NULL) & (s_driver.memory_allocated != EMBED_NULL) &
-                          (s_driver.host_registered != EMBED_NULL) & (s_driver.host_device_pointer != EMBED_NULL) &
-                          (s_driver.host_unregistered != EMBED_NULL) & (s_driver.stream_created != EMBED_NULL) &
-                          (s_driver.event_created != EMBED_NULL) & (s_driver.event_destroyed != EMBED_NULL) &
-                          (s_driver.event_recorded != EMBED_NULL) & (s_driver.event_synchronized != EMBED_NULL) &
-                          (s_driver.event_queried != EMBED_NULL) & (s_driver.stream_event_waited != EMBED_NULL) &
-                          (s_driver.copied_into_async != EMBED_NULL) & (s_driver.copied_out_async != EMBED_NULL);
-        if (!taken || (s_driver.init(0u) != 0) || (s_driver.device_get(&s_driver_device, 0) != 0) ||
+        static const struct
+        {
+            void **entry;
+            const char *name;
+        } s_entries[] = {
+            {(void **)&s_driver.init, "cuInit"},
+            {(void **)&s_driver.device_get, "cuDeviceGet"},
+            {(void **)&s_driver.context_retain, "cuDevicePrimaryCtxRetain"},
+            {(void **)&s_driver.context_released, "cuDevicePrimaryCtxRelease_v2"},
+            {(void **)&s_driver.context_set, "cuCtxSetCurrent"},
+            {(void **)&s_driver.module_load, "cuModuleLoadData"},
+            {(void **)&s_driver.function_get, "cuModuleGetFunction"},
+            {(void **)&s_driver.module_unload, "cuModuleUnload"},
+            {(void **)&s_driver.launch, "cuLaunchKernel"},
+            {(void **)&s_driver.function_attribute_set, "cuFuncSetAttribute"},
+            {(void **)&s_driver.function_attribute_get, "cuFuncGetAttribute"},
+            {(void **)&s_driver.blocks_each, "cuOccupancyMaxActiveBlocksPerMultiprocessor"},
+            {(void **)&s_driver.device_attribute, "cuDeviceGetAttribute"},
+            {(void **)&s_driver.uuid, "cuDeviceGetUuid_v2"},
+            {(void **)&s_driver.luid, "cuDeviceGetLuid"},
+            {(void **)&s_driver.memory_total, "cuDeviceTotalMem_v2"},
+            {(void **)&s_driver.context_synchronize, "cuCtxSynchronize"},
+            {(void **)&s_driver.error_name, "cuGetErrorName"},
+            {(void **)&s_driver.stream_query, "cuStreamQuery"},
+            {(void **)&s_driver.limit_get, "cuCtxGetLimit"},
+            {(void **)&s_driver.limit_set, "cuCtxSetLimit"},
+            {(void **)&s_driver.memory_allocated, "cuMemAlloc_v2"},
+            {(void **)&s_driver.host_registered, "cuMemHostRegister_v2"},
+            {(void **)&s_driver.host_device_pointer, "cuMemHostGetDevicePointer_v2"},
+            {(void **)&s_driver.host_unregistered, "cuMemHostUnregister"},
+            {(void **)&s_driver.stream_created, "cuStreamCreate"},
+            {(void **)&s_driver.event_created, "cuEventCreate"},
+            {(void **)&s_driver.event_destroyed, "cuEventDestroy_v2"},
+            {(void **)&s_driver.event_recorded, "cuEventRecord"},
+            {(void **)&s_driver.event_synchronized, "cuEventSynchronize"},
+            {(void **)&s_driver.event_queried, "cuEventQuery"},
+            {(void **)&s_driver.stream_event_waited, "cuStreamWaitEvent"},
+            {(void **)&s_driver.copied_into_async, "cuMemcpyHtoDAsync_v2"},
+            {(void **)&s_driver.copied_out_async, "cuMemcpyDtoHAsync_v2"},
+        };
+        const unsigned int entries = (unsigned int)(EMBED_SIZEOF(s_entries) / EMBED_SIZEOF(s_entries[0]));
+        unsigned int found = 0u;
+        for (unsigned int at = 0u; at < entries; at += 1u)
+        {
+            *s_entries[at].entry = platform_device_entry(library, s_entries[at].name);
+            found += (*s_entries[at].entry != EMBED_NULL) ? 1u : 0u;
+        }
+        if ((found != entries) || (s_driver.init(0u) != 0) || (s_driver.device_get(&s_driver_device, 0) != 0) ||
             (s_driver.context_retain(&s_driver_context, s_driver_device) != 0))
         {
             platform_device_noted("the driver is not there, or it refused the primary context of device ", 0ULL, "\n");
@@ -1909,13 +1906,10 @@ static int platform_device_host_mapped(void *host, unsigned long long bytes, voi
     const int registered = s_driver.host_registered(host, (embed_word)bytes, PLATFORM_DEVICE_HOST_MAPPED) == 0;
     const int mapped = registered && (s_driver.host_device_pointer(&address, host, 0u) == 0);
     // no kernel has the address of the region. Thus the device does not write it
-    if (registered && !mapped)
+    if (registered && !mapped && (s_driver.host_unregistered(host) != 0))
     {
         // a page that the driver keeps registered stays with the process
-        if (s_driver.host_unregistered(host) != 0)
-        {
-            platform_pool_pages_kept();
-        }
+        platform_pool_pages_kept();
     }
     // Explicit cast takes the address of the device as an address of the program, which the unified address space
     // shares

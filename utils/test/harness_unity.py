@@ -723,7 +723,7 @@ def gcc_streams_merged(root):
 
 def coverage_report(root):
     """The .gcda merged through gcovr into build/sonarqube/coverage.xml, in SonarQube's generic coverage format. The call
-    prints the summary. The count leaves out test code, build products and MMgr, which has its own scan.
+    prints the summary. The count leaves out test code, build products and the deps, which have their own scans.
 
     The program gcovr runs one gcov to a pass, and its manual merges passes through their JSON. The gcov of llvm-cov
     reads the counts of clang's --coverage: those of the CLI, its suites and the window's checks. GCC's gcov reads those
@@ -737,7 +737,7 @@ def coverage_report(root):
     # gcovr calls a count past 2**32 suspicious, for the counts that GCC's bug 68080 garbles. Threads that update one
     # counter with no atomics garble it. Each coverage build here updates 64-bit counters with atomics. A nested walk
     # of chain_build.c counts 4865724864 for one line. The threshold 0 thus turns the guard off, as gcovr's manual says
-    filters = ["--exclude", "utils/test/", "--exclude", "build/", "--exclude", "deps/mmgr/", "--exclude", "deps/embedded_types/",
+    filters = ["--exclude", "utils/test/", "--exclude", "build/", "--exclude", "deps/",
                "--gcov-suspicious-hits-threshold", "0", "-j", str(os.cpu_count() or 1)]
     passes = [("llvm-cov gcov", os.path.join(sonar, "coverage_clang.json"), [folder for folder in coverage_folders(root, target) if os.path.isdir(folder)])]
     gcc_counts = [os.path.join(folder, name) for folder in gcc_counts_folders(root) for name in sorted(os.listdir(folder)) if name.endswith(".gcda")]

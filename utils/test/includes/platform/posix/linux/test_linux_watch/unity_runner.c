@@ -3,6 +3,7 @@
 /*=======Automagically Detected Files To Include=====*/
 #include "unity.h"
 #include "base/system_calls/command_line_base.h"
+#include "platform/platform_services.h"
 #include "utils/test/support/suite.h"
 
 /*=======External Functions This Runner Calls=====*/
@@ -86,7 +87,7 @@ static void run_test(UnityTestFunction func, const char* name, UNITY_LINE_TYPE l
   }
 #endif
   UnityBegin("utils/test/includes/platform/posix/linux/test_linux_watch/test_linux_watch.c");
-  run_test(test_a_watch_starts_on_a_tree_and_refuses_an_empty_root_or_one_past_a_paths_room, "test_a_watch_starts_on_a_tree_and_refuses_an_empty_root_or_one_past_a_paths_room", 42);
+  run_test(test_a_watch_starts_on_a_tree_and_refuses_an_empty_root_or_one_past_a_paths_room, "test_a_watch_starts_on_a_tree_and_refuses_an_empty_root_or_one_past_a_paths_room", 43);
 
   return UNITY_END();
 }

@@ -41,10 +41,10 @@ check_that() {
     fi
 }
 
-# 0 where the folder $1 is a mount of orior: field 5 of a line of mountinfo is its folder, and the type follows the
-# word "-"
+# 0 where the folder $1 is a mount of FUSE. The type names the program after "fuse.", and each program has its own name.
+# Field 5 of a line of mountinfo is the folder, and the type follows the word "-"
 is_mount() {
-    awk -v folder="$1" '$5 == folder { for (at = 6; at < NF; at += 1) if ($at == "-") { found = ($(at + 1) == "fuse.orior"); break } } END { exit !found }' /proc/self/mountinfo
+    awk -v folder="$1" '$5 == folder { for (at = 6; at < NF; at += 1) if ($at == "-") { found = ($(at + 1) ~ /^fuse[.]/); break } } END { exit !found }' /proc/self/mountinfo
 }
 
 # 0 once the folder is a mount and answers, within 10 s. fusermount3 mounts the folder before it hands the server its

@@ -365,7 +365,7 @@ unsigned long long pdf_string(PdfValue value, unsigned char *out, unsigned long 
         static const char s_from[5] = {'n', 'r', 't', 'b', 'f'};
         static const char s_to[5] = {'\n', '\r', '\t', '\b', '\f'};
         const char *const known =
-            memor.chr(&(MemoriaCfg){.src = s_from, .val = (int)byte, .bytes = EMBED_SIZEOF(s_from)});
+            memor.chr(&(MemoriaCfg){.src = s_from, .val = (embed_u8)byte, .bytes = EMBED_SIZEOF(s_from)});
         out[count] = (known != EMBED_NULL) ? (unsigned char)s_to[known - s_from] : (unsigned char)byte;
         count += 1ULL;
     }

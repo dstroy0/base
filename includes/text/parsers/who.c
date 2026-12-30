@@ -140,7 +140,7 @@ static int who_same_characters(const char *one, const char *other, embed_word le
 // The return is 0 where the table gives none or the path is outside the top
 static unsigned int who_source_number(const char *file)
 {
-    char plain[WHO_PATH_MAX_LEN];
+    char plain[WHO_PATH_MAX_LEN] = "";
     const embed_word length = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = file, .cap = PLATFORM_TEXT_TO_TERMINATOR);
     const char *const run_top = qry_member_top();
     if ((run_top == EMBED_NULL) || (length >= WHO_PATH_MAX_LEN))

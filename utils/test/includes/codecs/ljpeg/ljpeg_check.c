@@ -541,9 +541,10 @@ static void check_refusals(void)
     const EngineBytesRequest small = {s_stream, bytes, s_out, 6ULL * 4ULL * 2ULL - 1ULL};
     const LjpegRules rules = {0u};
     const char *reason = EMBED_NULL;
-    check_line("an image one byte larger than the space given for it",
-               (ljpeg_decode_rules(&small, &rules, &reason) == ENGINE_BYTES_ERROR) ? reason : "decoded",
-               reason != EMBED_NULL);
+    // C gives the arguments of a call no order. Thus the decode comes before the call that reads its reason
+    const int refused = ljpeg_decode_rules(&small, &rules, &reason) == ENGINE_BYTES_ERROR;
+    check_line("an image one byte larger than the space given for it", refused ? reason : "decoded",
+               refused && (reason != EMBED_NULL));
 }
 
 int program_main(int count, char **words)

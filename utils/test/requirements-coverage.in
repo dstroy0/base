@@ -1,0 +1,7 @@
+# The packages of `harness.py coverage run`. gcovr writes the report, and pyarrow and tifffile write the files that
+# three checks read. requirements-coverage.txt locks these and each package under them, with the hash of each file.
+gcovr==8.9
+imagecodecs
+numpy
+pyarrow
+tifffile

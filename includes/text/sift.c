@@ -187,8 +187,8 @@ EMBED_INLINE unsigned long long sift_lanes_walked(const SiftWalkCtx *args)
             embed_lane_mask left = EMBED_CALL(embed_lane_bytes_zero, EmbedLaneBytesZeroCfg, differs);
             while (left != 0u)
             {
-                const unsigned int lane = EMBED_CALL(embed_lane_mask_first, EmbedLaneMaskFirstCfg, left);
-                count += EMBED_CALL(sift_proven, SiftCtx, .cfg = args->cfg, .at = at + lane);
+                const unsigned int lane_at = EMBED_CALL(embed_lane_mask_first, EmbedLaneMaskFirstCfg, left);
+                count += EMBED_CALL(sift_proven, SiftCtx, .cfg = args->cfg, .at = at + lane_at);
                 // the lowest bit goes, and the starts go on in order
                 left &= (embed_lane_mask)(left - 1u);
             }

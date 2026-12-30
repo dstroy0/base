@@ -284,6 +284,7 @@ exact_types_link_words()
     for word in "$@"; do
         case "$system:$word" in
         MINGW*:/[a-zA-Z]/* | MSYS*:/[a-zA-Z]/* | CYGWIN*:/[a-zA-Z]/*) word="${word:1:1}:${word:2}" ;;
+        *) ;;
         esac
         printf '"%s"\n' "$word"
     done > "$file"

@@ -178,15 +178,15 @@ static unsigned long long hdf5_parts_size(const Hdf5Bridge *bridge)
     return (bridge->parts_begun != 0u) ? platform_text_size(&bridge->parts) : 0ULL;
 }
 
-// The shuffle of filter 2: byte `lane` of each element into the run of that lane
+// The shuffle of filter 2: byte `lane_at` of each element into the run of that lane
 static void hdf5_shuffle(const unsigned char *in, embed_word length, unsigned char *out, unsigned int width)
 {
     const embed_word count = (width > 1u) ? (length / width) : 0u;
-    for (embed_word lane = 0u; lane < ((count > 0u) ? width : 0u); lane += 1u)
+    for (embed_word lane_at = 0u; lane_at < ((count > 0u) ? width : 0u); lane_at += 1u)
     {
         for (embed_word element = 0u; element < count; element += 1u)
         {
-            out[(lane * count) + element] = in[(element * width) + lane];
+            out[(lane_at * count) + element] = in[(element * width) + lane_at];
         }
     }
     const embed_word settled = count * width;
@@ -197,7 +197,8 @@ static void hdf5_shuffle(const unsigned char *in, embed_word length, unsigned ch
 // also gives the elements of the row inside the dataset, which come first in the row
 typedef struct
 {
-    unsigned int rank;
+    // the last axis. A dataset has one axis or more, and so the walks count to it
+    unsigned int last;
     unsigned long long chunk[ENGINE_ARRAY_RANK];
     unsigned long long origin[ENGINE_ARRAY_RANK];
     unsigned long long extent[ENGINE_ARRAY_RANK];
@@ -209,7 +210,7 @@ typedef struct
 
 static void hdf5_rows_inside(Hdf5Rows *rows)
 {
-    const unsigned int last = rows->rank - 1u;
+    const unsigned int last = rows->last;
     int within = 1;
     for (unsigned int axis = 0u; within && (axis < last); axis += 1u)
     {
@@ -220,12 +221,12 @@ static void hdf5_rows_inside(Hdf5Rows *rows)
     rows->inside = within ? ((room < rows->chunk[last]) ? room : rows->chunk[last]) : 0ULL;
 }
 
-static void hdf5_rows_begun(Hdf5Rows *rows, unsigned int rank, const unsigned long long *chunk,
+static void hdf5_rows_begun(Hdf5Rows *rows, unsigned int last, const unsigned long long *chunk,
                             const unsigned long long *origin, const unsigned long long *extent)
 {
     EMBED_CALL(memor.set, MemoriaCfg, .dst = rows, .bytes = EMBED_SIZEOF(*rows), .val = 0);
-    rows->rank = rank;
-    for (unsigned int axis = 0u; axis < rank; axis += 1u)
+    rows->last = last;
+    for (unsigned int axis = 0u; axis <= last; axis += 1u)
     {
         rows->chunk[axis] = chunk[axis];
         rows->origin[axis] = origin[axis];
@@ -238,7 +239,7 @@ static void hdf5_rows_begun(Hdf5Rows *rows, unsigned int rank, const unsigned lo
 static void hdf5_rows_next(Hdf5Rows *rows)
 {
     rows->more = 0;
-    for (unsigned int axis = rows->rank - 1u; axis > 0u; axis -= 1u)
+    for (unsigned int axis = rows->last; axis > 0u; axis -= 1u)
     {
         const unsigned int moving = axis - 1u;
         rows->position[moving] += 1ULL;
@@ -549,7 +550,7 @@ static long long hdf5_codec_found(const Hdf5Filter *filter, const unsigned char 
 // from the chunk, with the settings it needs in `settings`, `record` and `swapped`. The record is a cell of the
 // temporary tier, which the caller gives back
 static int hdf5_pipeline_found(const Hdf5Object *object, const unsigned char *chunk, embed_word chunk_bytes,
-                               const unsigned char *stored, unsigned long long stored_bytes, unsigned int mask,
+                               const unsigned char *stored, unsigned long long stored_bytes, unsigned int mask_bits,
                                unsigned long long *settings, unsigned char **record, long long *record_bytes,
                                unsigned int *swapped)
 {
@@ -579,12 +580,12 @@ static int hdf5_pipeline_found(const Hdf5Object *object, const unsigned char *ch
     for (unsigned int place = 0u; place < object->filter_count; place += 1u)
     {
         fletcher_after = fletcher_after || ((object->filters[place].identifier == HDF5_FILTER_FLETCHER) &&
-                                            (((mask >> place) & 1u) == 0u));
+                                            (((mask_bits >> place) & 1u) == 0u));
     }
     for (unsigned int place = 0u; ok && (place < object->filter_count); place += 1u)
     {
         const Hdf5Filter *const filter = &object->filters[place];
-        if (((mask >> place) & 1u) != 0u)
+        if (((mask_bits >> place) & 1u) != 0u)
         {
             continue;
         }
@@ -641,11 +642,12 @@ static int hdf5_pipeline_found(const Hdf5Object *object, const unsigned char *ch
 }
 
 int hdf5_bridge_chunk(Hdf5Gather *gather, const unsigned long long *origin, unsigned long long address,
-                      const unsigned char *stored, unsigned long long stored_bytes, unsigned int mask, int filtered,
-                      const unsigned char *chunk)
+                      const unsigned char *stored, unsigned long long stored_bytes, unsigned int mask_bits,
+                      int filtered, const unsigned char *chunk)
 {
     Hdf5Bridge *const bridge = gather->bridge;
     const Hdf5Object *const object = gather->object;
+    const unsigned int last = object->rank - 1u;
     if (bridge->broken)
     {
         return 1;
@@ -656,7 +658,7 @@ int hdf5_bridge_chunk(Hdf5Gather *gather, const unsigned long long *origin, unsi
     unsigned int swapped = 0u;
     const int written =
         filtered
-            ? hdf5_pipeline_found(object, chunk, gather->chunk_bytes, stored, stored_bytes, mask, &settings,
+            ? hdf5_pipeline_found(object, chunk, gather->chunk_bytes, stored, stored_bytes, mask_bits, &settings,
                                   &codec_record, &codec_bytes, &swapped)
             : ((stored_bytes == gather->chunk_bytes) &&
                (EMBED_CALL(memor.cmp, MemoriaCfg, .src = stored, .other = chunk, .bytes = gather->chunk_bytes) == 0));
@@ -667,11 +669,11 @@ int hdf5_bridge_chunk(Hdf5Gather *gather, const unsigned long long *origin, unsi
     }
     const Hdf5Hole hole = {gather->file->base + address, stored_bytes, hdf5_parts_size(bridge)};
     int ok = platform_array_appended(&bridge->holes, &hole);
-    for (unsigned int axis = 0u; ok && (axis < object->rank); axis += 1u)
+    for (unsigned int axis = 0u; ok && (axis <= last); axis += 1u)
     {
         ok = hdf5_part_number(bridge, origin[axis]);
     }
-    ok = ok && hdf5_part_number(bridge, mask) && hdf5_part_number(bridge, filtered ? 1ULL : 0ULL) &&
+    ok = ok && hdf5_part_number(bridge, mask_bits) && hdf5_part_number(bridge, filtered ? 1ULL : 0ULL) &&
          hdf5_part_number(bridge, swapped) && hdf5_part_number(bridge, settings) &&
          hdf5_part_number(bridge, (unsigned long long)codec_bytes) &&
          hdf5_part_put(bridge, codec_record, (unsigned long long)codec_bytes);
@@ -680,15 +682,15 @@ int hdf5_bridge_chunk(Hdf5Gather *gather, const unsigned long long *origin, unsi
     const unsigned long long element = object->element_bytes;
     unsigned long long outside = 0ULL;
     Hdf5Rows rows;
-    hdf5_rows_begun(&rows, object->rank, object->chunk, origin, object->extent);
+    hdf5_rows_begun(&rows, last, object->chunk, origin, object->extent);
     while (rows.more)
     {
-        outside += (object->chunk[object->rank - 1u] - rows.inside) * element;
+        outside += (object->chunk[last] - rows.inside) * element;
         hdf5_rows_next(&rows);
     }
     ok = ok && hdf5_part_number(bridge, outside);
-    hdf5_rows_begun(&rows, object->rank, object->chunk, origin, object->extent);
-    const unsigned long long row_bytes = object->chunk[object->rank - 1u] * element;
+    hdf5_rows_begun(&rows, last, object->chunk, origin, object->extent);
+    const unsigned long long row_bytes = object->chunk[last] * element;
     while (ok && rows.more && (outside != 0ULL))
     {
         const unsigned long long inside_bytes = rows.inside * element;
@@ -842,32 +844,33 @@ static void hdf5_chunk_built(const unsigned char *record, const unsigned long lo
                              const unsigned char *outside, unsigned char *chunk)
 {
     const unsigned int rank = (unsigned int)hdf5_word(record, HDF5_WORD_RANK);
+    const unsigned int last = rank - 1u;
     const unsigned long long element = hdf5_word(record, HDF5_WORD_ELEMENT);
     const int big = hdf5_word(record, HDF5_WORD_BIG) != 0ULL;
     unsigned long long sizes[ENGINE_ARRAY_RANK];
     unsigned long long extent[ENGINE_ARRAY_RANK];
     unsigned long long stride[ENGINE_ARRAY_RANK];
-    for (unsigned int axis = 0u; axis < rank; axis += 1u)
+    for (unsigned int axis = 0u; axis <= last; axis += 1u)
     {
         sizes[axis] = hdf5_word(record, HDF5_WORD_SIZES + axis);
         extent[axis] = hdf5_word(record, HDF5_WORD_SIZES + rank + axis);
     }
-    stride[rank - 1u] = 1ULL;
-    for (unsigned int axis = rank - 1u; axis > 0u; axis -= 1u)
+    stride[last] = 1ULL;
+    for (unsigned int axis = last; axis > 0u; axis -= 1u)
     {
         stride[axis - 1u] = stride[axis] * extent[axis];
     }
-    const unsigned long long row_bytes = sizes[rank - 1u] * element;
+    const unsigned long long row_bytes = sizes[last] * element;
     unsigned long long outside_at = 0ULL;
     Hdf5Rows rows;
-    hdf5_rows_begun(&rows, rank, sizes, origin, extent);
+    hdf5_rows_begun(&rows, last, sizes, origin, extent);
     while (rows.more)
     {
         unsigned char *const row = chunk + (rows.row * row_bytes);
         unsigned long long from = 0ULL;
-        for (unsigned int axis = 0u; axis < rank; axis += 1u)
+        for (unsigned int axis = 0u; axis <= last; axis += 1u)
         {
-            from += (origin[axis] + ((axis + 1u < rank) ? rows.position[axis] : 0ULL)) * stride[axis];
+            from += (origin[axis] + ((axis < last) ? rows.position[axis] : 0ULL)) * stride[axis];
         }
         const unsigned long long inside_bytes = rows.inside * element;
         if (inside_bytes != 0ULL)
@@ -893,7 +896,7 @@ static void hdf5_chunk_built(const unsigned char *record, const unsigned long lo
 // The chunk passed through the pipeline into `out`, in the order of the filters. The compression stage writes its
 // stream from `settings` and the bytes of `codec_record`. Returns its bytes, or -1
 static long long hdf5_chunk_filtered(const unsigned char *record, unsigned char *chunk, embed_word chunk_bytes,
-                                     unsigned char *spare, unsigned long long mask, unsigned long long swapped,
+                                     unsigned char *spare, unsigned long long mask_bits, unsigned long long swapped,
                                      unsigned long long settings, const unsigned char *codec_record,
                                      unsigned long long codec_bytes, unsigned char *out, unsigned long long out_bytes)
 {
@@ -906,7 +909,7 @@ static long long hdf5_chunk_filtered(const unsigned char *record, unsigned char 
     {
         const unsigned long long identifier = hdf5_word(record, HDF5_WORD_SIZES + (2u * rank) + (2u * place));
         const unsigned long long value = hdf5_word(record, HDF5_WORD_SIZES + (2u * rank) + (2u * place) + 1u);
-        if (((mask >> place) & 1ULL) != 0ULL)
+        if (((mask_bits >> place) & 1ULL) != 0ULL)
         {
             continue;
         }
@@ -1036,13 +1039,13 @@ long long hdf5_member_write(const EngineSideBytes *side, unsigned long long leaf
         {
             ok = hdf5_number_get(parts, parts_bytes, &at, &origin[axis]);
         }
-        unsigned long long mask = 0ULL;
+        unsigned long long mask_bits = 0ULL;
         unsigned long long filtered = 0ULL;
         unsigned long long swapped = 0ULL;
         unsigned long long settings = 0ULL;
         unsigned long long codec_bytes = 0ULL;
         unsigned long long outside = 0ULL;
-        ok = ok && hdf5_number_get(parts, parts_bytes, &at, &mask) &&
+        ok = ok && hdf5_number_get(parts, parts_bytes, &at, &mask_bits) &&
              hdf5_number_get(parts, parts_bytes, &at, &filtered) &&
              hdf5_number_get(parts, parts_bytes, &at, &swapped) &&
              hdf5_number_get(parts, parts_bytes, &at, &settings) &&
@@ -1062,8 +1065,8 @@ long long hdf5_member_write(const EngineSideBytes *side, unsigned long long leaf
             }
             else
             {
-                ok = HDF5_BRIDGE_CHECK(hdf5_chunk_filtered(record, chunk, (embed_word)chunk_bytes, spare, mask, swapped,
-                                                           settings, codec_record, codec_bytes, out + offset,
+                ok = HDF5_BRIDGE_CHECK(hdf5_chunk_filtered(record, chunk, (embed_word)chunk_bytes, spare, mask_bits,
+                                                           swapped, settings, codec_record, codec_bytes, out + offset,
                                                            bytes) == (long long)bytes,
                                        parts, error, ENGINE_ERROR_LOGIC);
             }

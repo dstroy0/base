@@ -63,18 +63,18 @@ static int image_formed(PdfDocument *document, PdfValue dictionary, unsigned int
     return 1;
 }
 
-// the alpha of the soft mask or the stencil `mask` put on the pixels of `image`. `soft` is 1 for a soft mask
-static void image_masked(PdfDocument *document, PdfValue mask, int soft, PdfImage *image)
+// the alpha of the soft mask or the stencil `mask_value` put on the pixels of `image`. `soft` is 1 for a soft mask
+static void image_masked(PdfDocument *document, PdfValue mask_value, int soft, PdfImage *image)
 {
     const unsigned int cells = document->cells;
     const unsigned char *bytes = EMBED_NULL;
     unsigned long long size = 0ULL;
     ImageForm form;
-    const unsigned int type = pdf_stream(document, mask, &bytes, &size);
+    const unsigned int type = pdf_stream(document, mask_value, &bytes, &size);
     float decode[2] = {0.0f, 1.0f};
-    (void)pdf_numbers(document, pdf_key(document, mask, "Decode"), decode, 2u);
+    (void)pdf_numbers(document, pdf_key(document, mask_value, "Decode"), decode, 2u);
     const int turned = decode[0] > decode[1];
-    if ((type != PDF_STREAM_BYTES) || !image_formed(document, mask, 1u, !soft, &form))
+    if ((type != PDF_STREAM_BYTES) || !image_formed(document, mask_value, 1u, !soft, &form))
     {
         pdf_let(document, cells);
         return;
@@ -162,7 +162,7 @@ int pdf_image(PdfDocument *document, PdfValue resources, PdfValue dictionary, co
               unsigned long long size, unsigned int type, PdfImage *image)
 {
     *image = (PdfImage){0};
-    const PdfValue mask = pdf_key(document, dictionary, "SMask");
+    const PdfValue mask_value = pdf_key(document, dictionary, "SMask");
     const PdfValue stencil = pdf_key(document, dictionary, "Mask");
     if ((type != PDF_STREAM_BYTES) && (type != PDF_STREAM_JPEG))
     {
@@ -268,9 +268,9 @@ int pdf_image(PdfDocument *document, PdfValue resources, PdfValue dictionary, co
             }
         }
     }
-    if (pdf_kind(mask) == PDF_TOKEN_DICTIONARY)
+    if (pdf_kind(mask_value) == PDF_TOKEN_DICTIONARY)
     {
-        image_masked(document, mask, 1, image);
+        image_masked(document, mask_value, 1, image);
     }
     else if (pdf_kind(stencil) == PDF_TOKEN_DICTIONARY)
     {

@@ -171,10 +171,10 @@ static void parquet_hybrid_packed(ParquetHybridWriter *writer, const unsigned lo
 {
     unsigned long long bits = 0ULL;
     unsigned int held = 0u;
-    const unsigned long long mask = (1ULL << writer->bit_width) - 1ULL;
+    const unsigned long long mask_bits = (1ULL << writer->bit_width) - 1ULL;
     for (unsigned int value = 0u; value < count; value += 1u)
     {
-        bits |= (values[value] & mask) << held;
+        bits |= (values[value] & mask_bits) << held;
         held += writer->bit_width;
         while (held >= 8u)
         {
@@ -371,12 +371,12 @@ typedef struct
 static int parquet_ref_bytes_order(const ParquetShardRef *left, const ParquetShardRef *right)
 {
     const unsigned long long shorter = (left->length < right->length) ? left->length : right->length;
-    const int compared = (shorter == 0ULL) ? 0
-                                           : EMBED_CALL(memor.cmp, MemoriaCfg, .src = left->bytes,
-                                                        .other = right->bytes, .bytes = (embed_word)shorter);
+    const embed_iword compared = (shorter == 0ULL) ? 0
+                                                   : EMBED_CALL(memor.cmp, MemoriaCfg, .src = left->bytes,
+                                                                .other = right->bytes, .bytes = (embed_word)shorter);
     if (compared != 0)
     {
-        return compared;
+        return (compared < 0) ? -1 : 1;
     }
     return (left->length < right->length) ? -1 : ((left->length > right->length) ? 1 : 0);
 }
@@ -741,7 +741,7 @@ static int parquet_runs_found(ParquetShardBuild *build, const unsigned char *reg
             ok = ok && PARQUET_CHECK((size <= (cursor.byte_count - cursor.position)) &&
                                          (packed <= (cursor.byte_count - cursor.position)),
                                      region, build->error, ENGINE_ERROR_REQUEST);
-            const unsigned long long mask = (bit_width >= 64u) ? ~0ULL : ((1ULL << bit_width) - 1ULL);
+            const unsigned long long mask_bits = (bit_width >= 64u) ? ~0ULL : ((1ULL << bit_width) - 1ULL);
             for (unsigned long long value = 0ULL; ok && (pass == 0u) && (value < (8ULL * size)); value += 1ULL)
             {
                 if ((place + value) < count)
@@ -757,7 +757,7 @@ static int parquet_runs_found(ParquetShardBuild *build, const unsigned char *reg
                     (window_bytes != 0u) ? EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = cursor.bytes + first_byte,
                                                       .width = (mmgr_endian_width)window_bytes)
                                          : 0ULL;
-                ok = parquet_build_number(build, (window >> (first_bit & 7ULL)) & mask);
+                ok = parquet_build_number(build, (window >> (first_bit & 7ULL)) & mask_bits);
             }
             cursor.position += packed;
             place += 8ULL * size;

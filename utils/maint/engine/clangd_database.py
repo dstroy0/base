@@ -25,6 +25,10 @@
 # The analyzer reads no entry in CUDA. Thus the workflow gives --cuda-as-cxx, and each CUDA source goes as the C++ of
 # its host. The bounds check of utils/maint/source reads C alone and gives --no-toolchain, which asks imp for no
 # toolkit, and thus builds no imp.
+#
+# A header with an entry of its own has no caller there, and the analyzer then reports each static function of it as
+# unused. The workflow gives --no-reached-headers. A header that a source of --under reaches then gets no entry, and
+# the analyzer reads it through that source.
 import argparse
 import json
 import os
@@ -217,6 +221,8 @@ def arguments():
                         help="a database of a build; its entries stay, and a translation unit it does not have gets one")
     parser.add_argument("--no-toolchain", action="store_true",
                         help="ask imp for no CUDA and no MSVC; a CUDA entry gets no toolkit, for a reader of C alone")
+    parser.add_argument("--no-reached-headers", action="store_true",
+                        help="no entry for a header that a source with an entry reaches")
     parser.add_argument("--cuda-as-cxx", action="store_true",
                         help="each CUDA source as the C++ of its host, for a scanner that reads no CUDA")
     return parser.parse_args()
@@ -283,10 +289,16 @@ def main():
         cuda_flags = cxx_flags + version_words(cuda)
     flags_of = {"c": c_flags, "cuda": cuda_flags, "c++": cxx_flags}
     bounds = [slashed(os.path.join(ROOT, folder)) + "/" for folder in options.under]
+    through = set()
+    if options.no_reached_headers:
+        own = [path for path in files if not bounds or any(path.startswith(bound) for bound in bounds)]
+        through = set().union(*(headers_from(suffix, own, by_name) for suffix in (".c", ".cu", ".cpp")))
     entries = []
     counts = {"cuda": 0, "c": 0, "c++": 0}
     for path in files:
         if bounds and (in_library(path) or not any(path.startswith(bound) for bound in bounds)):
+            continue
+        if path in through:
             continue
         if path.endswith(".cpp"):
             type = "c++"

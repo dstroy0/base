@@ -20,6 +20,7 @@ on:
       - "includes/**"
       - "deps/**"
       - "utils/test/includes/**"
+      - "utils/test/harness_coverage.py"
       - "utils/maint/engine/clangd_database.py"
       - "sonar-project.properties"
       - ".github/workflows/sonarcloud.yml"
@@ -28,6 +29,7 @@ on:
       - "includes/**"
       - "deps/**"
       - "utils/test/includes/**"
+      - "utils/test/harness_coverage.py"
       - "utils/maint/engine/clangd_database.py"
       - "sonar-project.properties"
       - ".github/workflows/sonarcloud.yml"
@@ -79,7 +81,17 @@ jobs:
       # Each .c, .cu and .cpp of the folders of sources gets an entry as clang compiles it, and the analyzer
       # reads it. MMgr and embedded_types get no entry.
       - name: The compile database
-        run: python -I utils/maint/engine/clangd_database.py --under includes --cuda-as-cxx --out build/sonarqube/compile_commands.json
+        run: python -I utils/maint/engine/clangd_database.py --under includes --cuda-as-cxx --no-reached-headers --out build/sonarqube/compile_commands.json
+
+      # Each check holds the code to vectors, or to a library from outside the tree. A check that fails stops the job
+      # before it reports the coverage of a broken build.
+      - name: The libraries of the checks
+        run: |
+          sudo apt-get install -y gcc fuse3 libblosc1 libdeflate0 liblz4-1 libzstd1
+          python -m pip install --require-hashes --only-binary :all: -r utils/test/requirements-coverage.txt
+
+      - name: The checks, with their coverage
+        run: python utils/test/harness.py coverage run
 
       - name: SonarQube Scan
         uses: SonarSource/sonarqube-scan-action@4d1dc0c91ee400dcf8a6dddf2f705ac36542e304 # v8

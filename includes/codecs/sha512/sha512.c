@@ -94,7 +94,6 @@ static void sha512_compress(unsigned long long state[SHA512_STATE_WORDS], const 
 void sha512_begun(Sha512 *sha)
 {
     EMBED_CALL(memor.cpy, MemoriaCfg, .dst = sha->state, .src = s_initial_state, .bytes = EMBED_SIZEOF(sha->state));
-    sha->buffered = 0u;
     sha->taken = 0ULL;
 }
 
@@ -102,20 +101,18 @@ void sha512_taken(Sha512 *sha, const void *data, embed_word bytes)
 {
     const unsigned char *at = (const unsigned char *)data;
     embed_word left = bytes;
-    sha->taken += bytes;
     while (left > 0u)
     {
-        const embed_word room = SHA512_BLOCK_BYTES - sha->buffered;
+        const unsigned int held = (unsigned int)(sha->taken % SHA512_BLOCK_BYTES);
+        const embed_word room = SHA512_BLOCK_BYTES - held;
         const embed_word piece = (left < room) ? left : room;
-        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = sha->block + sha->buffered, .src = at, .bytes = piece);
-        // a piece is at max the block's 128 bytes, which an unsigned int represents
-        sha->buffered += (unsigned int)piece;
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = sha->block + held, .src = at, .bytes = piece);
+        sha->taken += piece;
         at += piece;
         left -= piece;
-        if (sha->buffered == SHA512_BLOCK_BYTES)
+        if (piece == room)
         {
             sha512_compress(sha->state, sha->block);
-            sha->buffered = 0u;
         }
     }
 }
@@ -125,17 +122,16 @@ void sha512_ended(Sha512 *sha, unsigned char digest[SHA512_BYTES])
     // the call pads the message with a one bit, zeros, and its length in bits as 128 bits (section 5.1.2)
     const unsigned long long low_bits = sha->taken << 3u;
     const unsigned long long high_bits = sha->taken >> 61u;
-    sha->block[sha->buffered] = 0x80u;
-    sha->buffered += 1u;
-    if (sha->buffered > (SHA512_BLOCK_BYTES - SHA512_LENGTH_BYTES))
+    unsigned int held = (unsigned int)(sha->taken % SHA512_BLOCK_BYTES);
+    sha->block[held] = 0x80u;
+    held += 1u;
+    if (held > (SHA512_BLOCK_BYTES - SHA512_LENGTH_BYTES))
     {
-        EMBED_CALL(memor.set, MemoriaCfg, .dst = sha->block + sha->buffered,
-                   .bytes = SHA512_BLOCK_BYTES - sha->buffered, .val = 0);
+        EMBED_CALL(memor.set, MemoriaCfg, .dst = sha->block + held, .bytes = SHA512_BLOCK_BYTES - held, .val = 0);
         sha512_compress(sha->state, sha->block);
-        sha->buffered = 0u;
+        held = 0u;
     }
-    EMBED_CALL(memor.set, MemoriaCfg, .dst = sha->block + sha->buffered, .bytes = SHA512_BLOCK_BYTES - sha->buffered,
-               .val = 0);
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = sha->block + held, .bytes = SHA512_BLOCK_BYTES - held, .val = 0);
     (void)EMBED_CALL(magna_extremitas.wr, EndianCfg, .dst = &sha->block[SHA512_BLOCK_BYTES - 16u], .val = high_bits,
                      .width = MMGR_ENDIAN_64);
     (void)EMBED_CALL(magna_extremitas.wr, EndianCfg, .dst = &sha->block[SHA512_BLOCK_BYTES - 8u], .val = low_bits,

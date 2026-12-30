@@ -528,7 +528,7 @@ static int floors_slots_ran(const FloorsSlot *const *slots, unsigned int count)
 // The request's results crossed out of its slot after its launch. An encode carries each strip's bytes, length and
 // overflow out, and a decode carries the plane's values out. The host waits only for the bytes that it carries out.
 // The slot keeps its cells. 1, or 0 where a crossing fails
-static int floors_slot_emptied(const KcrFloorsJobRequest *request, FloorsSlot *slot)
+static int floors_slot_emptied(const KcrFloorsJobRequest *request, const FloorsSlot *slot)
 {
     const unsigned long long lanes = (request->plane[0] * request->plane[1] * request->plane[2] * request->plane[3]);
     const unsigned long long strips = request->strip_count;

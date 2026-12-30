@@ -142,8 +142,9 @@ static void hdf5_chunk_copy(const Hdf5Gather *gather, const unsigned char *chunk
                             const unsigned long long *low, const unsigned long long *high)
 {
     const unsigned int rank = gather->object->rank;
+    const unsigned int last = rank - 1u;
     const unsigned long long element = gather->object->element_bytes;
-    const embed_word run = (embed_word)((high[rank - 1u] - low[rank - 1u]) * element);
+    const embed_word run = (embed_word)((high[last] - low[last]) * element);
     unsigned long long position[ENGINE_ARRAY_RANK];
     EMBED_CALL(memor.cpy, MemoriaCfg, .dst = position, .src = low, .bytes = rank * EMBED_SIZEOF(position[0u]));
     int more = 1;
@@ -151,7 +152,7 @@ static void hdf5_chunk_copy(const Hdf5Gather *gather, const unsigned char *chunk
     {
         unsigned long long source = 0ULL;
         unsigned long long target = 0ULL;
-        for (unsigned int axis = 0u; axis < rank; axis += 1u)
+        for (unsigned int axis = 0u; axis <= last; axis += 1u)
         {
             source += (position[axis] - origin[axis]) * gather->chunk_stride[axis];
             target += (position[axis] - ((axis == 0u) ? gather->first : 0ULL)) * gather->out_stride[axis];
@@ -159,7 +160,7 @@ static void hdf5_chunk_copy(const Hdf5Gather *gather, const unsigned char *chunk
         EMBED_CALL(memor.cpy, MemoriaCfg, .dst = &gather->out[target * element], .src = &chunk[source * element],
                    .bytes = run);
         more = 0;
-        for (unsigned int axis = rank - 1u; axis > 0u; axis -= 1u)
+        for (unsigned int axis = last; axis > 0u; axis -= 1u)
         {
             const unsigned int moving = axis - 1u;
             position[moving] += 1ULL;
@@ -225,7 +226,14 @@ int hdf5_chunk_place(Hdf5Gather *gather, const unsigned long long *origin, unsig
             : EMBED_NULL;
     int ok = (data != EMBED_NULL) && (!filtered || (spare != EMBED_NULL)) &&
              ((gather->bridge == EMBED_NULL) || (kept != EMBED_NULL));
-    ok = ok ? hdf5_fetch(file, address, stored, data) : hdf5_error(file, "no memory for a chunk");
+    if (ok)
+    {
+        ok = hdf5_fetch(file, address, stored, data);
+    }
+    else
+    {
+        (void)hdf5_error(file, "no memory for a chunk");
+    }
     if (ok && (kept != EMBED_NULL))
     {
         EMBED_CALL(memor.cpy, MemoriaCfg, .dst = kept, .src = data, .bytes = (embed_word)stored);
@@ -287,7 +295,7 @@ int hdf5_chunk_tree(Hdf5Gather *gather, unsigned long long address, unsigned int
         const unsigned long long child_address = EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = &key[key_bytes],
                                                             .width = (mmgr_endian_width)file->offset_bytes);
         unsigned long long origin[ENGINE_ARRAY_RANK + 1u];
-        for (unsigned int axis = 0u; axis < dimensions; axis += 1u)
+        for (unsigned int axis = 0u; axis <= object->rank; axis += 1u)
         {
             origin[axis] =
                 EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = &key[8u + (8u * axis)], .width = MMGR_ENDIAN_64);
@@ -295,7 +303,7 @@ int hdf5_chunk_tree(Hdf5Gather *gather, unsigned long long address, unsigned int
         if (node_level == 0u)
         {
             int after = !gather->keyed;
-            for (unsigned int axis = 0u; !after && (axis < dimensions); axis += 1u)
+            for (unsigned int axis = 0u; !after && (axis <= object->rank); axis += 1u)
             {
                 if (origin[axis] != gather->last_key[axis])
                 {

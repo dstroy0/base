@@ -568,7 +568,7 @@ static void row_changed(float *share, int width, float x, float change)
     share[pixel + 1] += change * right;
 }
 
-// What a row of cover goes into: the raster through a paint, or a mask of the clip
+// What a row of cover goes into: the raster through `paint`, or `mask` of the clip where `paint` is EMBED_NULL
 typedef struct
 {
     PdfCanvas *canvas;
@@ -631,7 +631,7 @@ static void row_put(const ScanSink *sink, float *share, int width, int y)
         share[x] = 0.0f;
         float part = arith_min_f32(cover / (float)SCAN_LINES, 1.0f);
         part = (held != EMBED_NULL) ? (part * (float)held[x]) / 255.0f : part;
-        if (sink->mask != EMBED_NULL)
+        if (sink->paint == EMBED_NULL)
         {
             // a part is 0 to 1
             sink->mask[row + (unsigned int)x] = (unsigned char)((arith_max_f32(part, 0.0f) * 255.0f) + 0.5f);

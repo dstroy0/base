@@ -101,16 +101,22 @@ static unsigned int kcr_floor_log2(unsigned long long value)
     return kcr_bit_length(value) - 1u;
 }
 
-// (1 << 24) / (i + 1), libjxl's divlookup, which its division stands in for
-static long long kcr_sc_divide(unsigned long long i)
-{
-    return (long long)((1ULL << 24) / (i + 1ULL));
-}
+// (1 << 24) / (i + 1) at each i below 64, libjxl's divlookup. A sum of errors comes here at 6 bits, and a sum of
+// weights at 5
+static const long long KCR_SC_DIVIDE[64] = {
+    16777216LL, 8388608LL, 5592405LL, 4194304LL, 3355443LL, 2796202LL, 2396745LL, 2097152LL, 1864135LL, 1677721LL,
+    1525201LL,  1398101LL, 1290555LL, 1198372LL, 1118481LL, 1048576LL, 986895LL,  932067LL,  883011LL,  838860LL,
+    798915LL,   762600LL,  729444LL,  699050LL,  671088LL,  645277LL,  621378LL,  599186LL,  578524LL,  559240LL,
+    541200LL,   524288LL,  508400LL,  493447LL,  479349LL,  466033LL,  453438LL,  441505LL,  430185LL,  419430LL,
+    409200LL,   399457LL,  390167LL,  381300LL,  372827LL,  364722LL,  356962LL,  349525LL,  342392LL,  335544LL,
+    328965LL,   322638LL,  316551LL,  310689LL,  305040LL,  299593LL,  294337LL,  289262LL,  284359LL,  279620LL,
+    275036LL,   270600LL,  266305LL,  262144LL,
+};
 
 static long long kcr_sc_error_weight(unsigned long long summed, unsigned int max_weight)
 {
     const int shift = ((int)kcr_floor_log2(summed + 1ULL) - 5 > 0) ? ((int)kcr_floor_log2(summed + 1ULL) - 5) : 0;
-    return 4LL + (((long long)max_weight * kcr_sc_divide(summed >> shift)) >> shift);
+    return 4LL + (((long long)max_weight * KCR_SC_DIVIDE[summed >> shift]) >> shift);
 }
 
 static long long kcr_sc_average(const long long *prediction, long long *weight)
@@ -132,7 +138,7 @@ static long long kcr_sc_average(const long long *prediction, long long *weight)
     {
         sum += prediction[sub] * weight[sub];
     }
-    return tower_floor_shift(sum * kcr_sc_divide(sum_weight - 1ULL), 24u);
+    return tower_floor_shift(sum * KCR_SC_DIVIDE[sum_weight - 1ULL], 24u);
 }
 
 static long long kcr_sc_max(long long a, long long b)

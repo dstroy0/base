@@ -201,8 +201,8 @@ KCR_CORE void kcr_range_close(KcrRange *range)
     const unsigned long long last = range->low + (unsigned long long)range->range - 1ULL;
     for (unsigned int zeros = 32u; zeros > 0u; zeros -= 1u)
     {
-        const unsigned long long mask = (1ULL << zeros) - 1ULL;
-        const unsigned long long value = (range->low + mask) & ~mask;
+        const unsigned long long mask_bits = (1ULL << zeros) - 1ULL;
+        const unsigned long long value = (range->low + mask_bits) & ~mask_bits;
         if (value <= last)
         {
             range->low = value;
