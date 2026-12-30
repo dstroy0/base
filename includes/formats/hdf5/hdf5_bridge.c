@@ -707,7 +707,7 @@ static int hdf5_hole_order(const void *left, const void *right)
     return (left_offset < right_offset) ? -1 : ((left_offset > right_offset) ? 1 : 0);
 }
 
-int hdf5_bridge_side(Hdf5File *file, const Hdf5Object *object, Hdf5Bridge *bridge, EngineSideBytes *side,
+int hdf5_bridge_side(const Hdf5File *file, const Hdf5Object *object, const Hdf5Bridge *bridge, EngineSideBytes *side,
                      EngineError *error)
 {
     if (bridge->broken)
@@ -1034,7 +1034,7 @@ long long hdf5_member_write(const EngineSideBytes *side, unsigned long long leaf
         const unsigned long long offset = hdf5_word(table, (unsigned int)(HDF5_HOLE_WORDS * hole));
         const unsigned long long bytes = hdf5_word(table, (unsigned int)((HDF5_HOLE_WORDS * hole) + 1ULL));
         unsigned long long at = hdf5_word(table, (unsigned int)((HDF5_HOLE_WORDS * hole) + 2ULL));
-        unsigned long long origin[ENGINE_ARRAY_RANK];
+        unsigned long long origin[ENGINE_ARRAY_RANK] = {0ULL};
         for (unsigned int axis = 0u; ok && (axis < rank); axis += 1u)
         {
             ok = hdf5_number_get(parts, parts_bytes, &at, &origin[axis]);

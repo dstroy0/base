@@ -213,6 +213,13 @@ static unsigned int ruleset_flat_names(const RulesetName *names, unsigned int co
     return at_character;
 }
 
+// The place of `placed` in the cell of `flat`, to write. The cell is the flat's own, and the code writes its lists once
+static unsigned char *ruleset_flat_place(const RulesetFlat *flat, const void *placed)
+{
+    unsigned char *const base = (unsigned char *)flat->cell;
+    return base + ((const unsigned char *)placed - base);
+}
+
 void ruleset_flat_schema(const RulesetSchema *schema, RulesetFlat *flat)
 {
     RulesetCellPlan plan = {EMBED_NULL, 0ULL};
@@ -230,15 +237,14 @@ void ruleset_flat_schema(const RulesetSchema *schema, RulesetFlat *flat)
         return;
     }
     ruleset_flat_layout(schema, &plan, &flat->schema);
-    // the cell is the flat's own, and the code writes its lists once here
-    unsigned char *const characters = (unsigned char *)flat->schema.characters;
-    unsigned int written =
-        ruleset_flat_names(schema->forms, schema->form_count, characters, 0u, (RulesetCoreSpan *)flat->schema.forms);
+    unsigned char *const characters = ruleset_flat_place(flat, flat->schema.characters);
+    unsigned int written = ruleset_flat_names(schema->forms, schema->form_count, characters, 0u,
+                                              (RulesetCoreSpan *)(void *)ruleset_flat_place(flat, flat->schema.forms));
     written = ruleset_flat_names(schema->banks, schema->bank_count, characters, written,
-                                 (RulesetCoreSpan *)flat->schema.banks);
+                                 (RulesetCoreSpan *)(void *)ruleset_flat_place(flat, flat->schema.banks));
     (void)ruleset_flat_names(schema->fixed, schema->fixed_count, characters, written,
-                             (RulesetCoreSpan *)flat->schema.fixed);
-    unsigned int *const parameters = (unsigned int *)flat->schema.form_parameters;
+                             (RulesetCoreSpan *)(void *)ruleset_flat_place(flat, flat->schema.fixed));
+    unsigned int *const parameters = (unsigned int *)(void *)ruleset_flat_place(flat, flat->schema.form_parameters);
     for (unsigned int form = 0u; form < schema->form_count; form += 1u)
     {
         parameters[form] = schema->forms[form].parameters;

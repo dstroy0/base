@@ -894,10 +894,10 @@ static int platform_device_stack_set(unsigned long long bytes);
 static int platform_device_memory_taken(unsigned long long bytes, void **memory);
 static int platform_device_host_mapped(void *host, unsigned long long bytes, void **device);
 
-// A crossing on the copy engines, which the carries below define: `count` bytes into the device at `device` from
-// `host` where `into` is 1, else out of `device` into `host`. 1, or 0 where the driver refuses the carry or the wait
+// A crossing on the copy engines, which the carries below define: `count` bytes of `from` into `to`. `to` is of the
+// device where `into` is 1, else `from` is. 1, or 0 where the driver refuses the carry or the wait
 // passes its bound
-static int platform_device_crossing_carried(int into, void *host, void *device, unsigned long long count);
+static int platform_device_crossing_carried(int into, const void *from, void *to, unsigned long long count);
 
 // the bytes of the stack of each device thread: those that the program declares, else PLATFORM_DEVICE_STACK_BYTES
 static unsigned long long platform_device_stack_bytes(void)
@@ -1202,11 +1202,10 @@ extern "C" int platform_device_movable_crossed_into(const void *cell, unsigned l
                                                     unsigned long long count, unsigned int place)
 {
     void *working = EMBED_NULL;
-    // Explicit cast takes the bytes of the host as the source of the carry, which the carry only reads
     const int crossed =
         platform_device_room_held(count, place, 1, &working) &&
         ((count == 0ULL) ||
-         (platform_device_crossing_carried(1, (void *)bytes, working, count) &&
+         (platform_device_crossing_carried(1, bytes, working, count) &&
           platform_device_movable_spans_ran(cell, offset, EMBED_NULL, (const unsigned char *)working, 0u, count)));
     platform_device_given(working, place);
     return crossed;
@@ -1220,7 +1219,7 @@ extern "C" int platform_device_movable_crossed_out(void *bytes, const void *cell
     const int crossed = platform_device_room_held(count, place, 1, &working) &&
                         ((count == 0ULL) || (platform_device_movable_spans_ran(cell, offset, (unsigned char *)working,
                                                                                EMBED_NULL, 0u, count) &&
-                                             platform_device_crossing_carried(0, bytes, working, count)));
+                                             platform_device_crossing_carried(0, working, bytes, count)));
     platform_device_given(working, place);
     return crossed;
 }
@@ -1251,14 +1250,12 @@ extern "C" int platform_device_movable_filled(const void *cell, unsigned long lo
 // The crossings of the host and the device go on the copy engines (platform_device_crossing_carried)
 extern "C" int platform_device_crossed_into(void *into, const void *bytes, unsigned long long count)
 {
-    // Explicit cast takes the bytes of the host as the source of the carry, which the carry only reads
-    return platform_device_crossing_carried(1, (void *)bytes, into, count);
+    return platform_device_crossing_carried(1, bytes, into, count);
 }
 
 extern "C" int platform_device_crossed_out(void *bytes, const void *from, unsigned long long count)
 {
-    // Explicit cast takes the cell of the device as the source of the carry, which the carry only reads
-    return platform_device_crossing_carried(0, bytes, (void *)from, count);
+    return platform_device_crossing_carried(0, from, bytes, count);
 }
 
 extern "C" int platform_device_filled(void *into, unsigned char value, unsigned long long count)
@@ -2137,7 +2134,7 @@ static int platform_device_carry_waited(const PlatformDeviceMark *done)
 //
 // A carry that failed can still run on the copy engines, and it then uses the round. The next crossing uses the round
 // again. Thus the call waits for every stream of the context before it refuses.
-static int platform_device_crossing_carried(int into, void *host, void *device, unsigned long long count)
+static int platform_device_crossing_carried(int into, const void *from, void *to, unsigned long long count)
 {
     if (!platform_device_carry_stream_made())
     {
@@ -2148,9 +2145,9 @@ static int platform_device_crossing_carried(int into, void *host, void *device, 
         return 1;
     }
     unsigned char *const round = s_stage + PLATFORM_DEVICE_ROUND_PLACE;
-    // Explicit casts take the bytes of the host and of the device as bytes, for the place of each piece
-    unsigned char *const host_bytes = (unsigned char *)host;
-    unsigned char *const device_bytes = (unsigned char *)device;
+    // Explicit casts take both sides as bytes, for the place of each piece
+    const unsigned char *const from_bytes = (const unsigned char *)from;
+    unsigned char *const to_bytes = (unsigned char *)to;
     int crossed = platform_device_marked(&s_crossing_after);
     for (unsigned long long at = 0ULL; (crossed != 0) && (at < count); at += PLATFORM_DEVICE_ROUND_BYTES)
     {
@@ -2159,17 +2156,17 @@ static int platform_device_crossing_carried(int into, void *host, void *device, 
         if (into != 0)
         {
             // Explicit cast takes the bytes of the piece, which the round bounds, as an embed_word
-            EMBED_CALL(memor.cpy, MemoriaCfg, .dst = round, .src = host_bytes + at, .bytes = (embed_word)piece);
+            EMBED_CALL(memor.cpy, MemoriaCfg, .dst = round, .src = from_bytes + at, .bytes = (embed_word)piece);
         }
         const int carried =
             (into != 0)
-                ? platform_device_carried_into(device_bytes + at, round, piece, &s_crossing_after, &s_crossing_done)
-                : platform_device_carried_out(round, device_bytes + at, piece, &s_crossing_after, &s_crossing_done);
+                ? platform_device_carried_into(to_bytes + at, round, piece, &s_crossing_after, &s_crossing_done)
+                : platform_device_carried_out(round, from_bytes + at, piece, &s_crossing_after, &s_crossing_done);
         crossed = carried && platform_device_carry_waited(&s_crossing_done);
         if ((into == 0) && (crossed != 0))
         {
             // Explicit cast takes the bytes of the piece, which the round bounds, as an embed_word
-            EMBED_CALL(memor.cpy, MemoriaCfg, .dst = host_bytes + at, .src = round, .bytes = (embed_word)piece);
+            EMBED_CALL(memor.cpy, MemoriaCfg, .dst = to_bytes + at, .src = round, .bytes = (embed_word)piece);
         }
     }
     if (!crossed)

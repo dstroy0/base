@@ -90,6 +90,7 @@ WORDS = {
     "blosc_replay": ("libblosc", lambda: library_words("blosc")),
     "deflate_libdeflate": ("libdeflate", libdeflate_words),
     "deflate_zlib": ("zlib 1.3.1 in its Python", lambda: [] if zlib.ZLIB_RUNTIME_VERSION == "1.3.1" else None),
+    "hdf5_read": ("h5py", lambda: python_words("h5py")),
     "kcr_bytes": ("", lambda: [os.path.join(ROOT, "includes", "codecs", "kcr", "kcr_bytes.c"),
                                os.path.join(ROOT, "includes", "codecs", "lz4", "lz4.c")]),
     "lz4_fast": ("liblz4", lambda: library_words("lz4")),

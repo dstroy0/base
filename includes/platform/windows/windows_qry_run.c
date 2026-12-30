@@ -68,16 +68,11 @@ void qry_writer_shared_released(QryShared *shared)
 int qry_writer_stream_put(const char *qry, const char *name, unsigned int name_length, const unsigned char *bytes,
                           unsigned long long size)
 {
-    char path[QRY_WRITER_TOP_MAX_LEN + QRY_NAME_MAX_LEN + 2u];
-    const embed_word length = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = qry, .cap = PLATFORM_TEXT_TO_TERMINATOR);
-    if ((length >= QRY_WRITER_TOP_MAX_LEN) || (name_length > QRY_NAME_MAX_LEN))
+    char path[QRY_STREAM_PATH_MAX_LEN];
+    if (!qry_stream_path(qry, name, name_length, path))
     {
         return 0;
     }
-    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = path, .src = qry, .bytes = length);
-    path[length] = ':';
-    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = path + length + 1u, .src = name, .bytes = name_length);
-    path[length + 1u + name_length] = '\0';
     wchar_t wide[QRY_WIDE_MAX_LEN];
     const HANDLE file =
         platform_wide(path, wide, QRY_WIDE_MAX_LEN)

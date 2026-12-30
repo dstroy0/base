@@ -179,11 +179,12 @@ int hdf5_chunk_place(Hdf5Gather *gather, const unsigned long long *origin, unsig
 {
     Hdf5File *const file = gather->file;
     const Hdf5Object *const object = gather->object;
+    const unsigned int last = object->rank - 1u;
     unsigned long long low[ENGINE_ARRAY_RANK];
     unsigned long long high[ENGINE_ARRAY_RANK];
     int edge = 0;
     int overlaps = 1;
-    for (unsigned int axis = 0u; overlaps && (axis < object->rank); axis += 1u)
+    for (unsigned int axis = 0u; overlaps && (axis <= last); axis += 1u)
     {
         const unsigned long long span = object->chunk[axis];
         if ((origin[axis] % span) != 0ULL)

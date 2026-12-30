@@ -55,7 +55,7 @@ static int tiff_lzw_parsed(const unsigned char *packed, unsigned long long bytes
     *clears = 0ULL;
     *places_bytes = 0ULL;
     *ended = 0u;
-    for (;;)
+    while (*ended == 0u)
     {
         while ((accumulated_bits < width) && (at < bytes))
         {
@@ -94,7 +94,7 @@ static int tiff_lzw_parsed(const unsigned char *packed, unsigned long long bytes
         if (code == TIFF_LZW_END)
         {
             *ended = 1u;
-            break;
+            continue;
         }
         if ((code > next) || ((previous == TIFF_LZW_CODES) && (code >= TIFF_LZW_CLEAR)))
         {
@@ -424,7 +424,8 @@ static long long tiff_packbits_row(const unsigned char *in, unsigned long long c
                                                    .bytes = (embed_word)(count - at - 1ULL), .val = value);
         at += run;
         // each pass is one step of libtiff's switch, and a step that goes again (its goto) passes once more
-        for (;;)
+        int goes = 1;
+        while (goes)
         {
             // a byte that a literal takes needs one byte of room, and each other step that writes needs two
             const unsigned long long room = (state == TIFF_PACK_LITERAL_RUN)
@@ -454,10 +455,7 @@ static long long tiff_packbits_row(const unsigned char *in, unsigned long long c
                 out[put + 1ULL] = value;
                 put += 2ULL;
                 // a run past 128 bytes goes again with the bytes that remain
-                if (run <= 128ULL)
-                {
-                    break;
-                }
+                goes = run > 128ULL;
                 run -= taken;
                 continue;
             }
@@ -467,14 +465,15 @@ static long long tiff_packbits_row(const unsigned char *in, unsigned long long c
                 state = (out[literal] == 127u) ? TIFF_PACK_BASE : TIFF_PACK_LITERAL;
                 out[put] = value;
                 put += 1ULL;
-                break;
+                goes = 0;
+                continue;
             }
             literal = put;
             out[put] = 0u;
             out[put + 1ULL] = value;
             put += 2ULL;
             state = TIFF_PACK_LITERAL;
-            break;
+            goes = 0;
         }
     }
     return (long long)put;

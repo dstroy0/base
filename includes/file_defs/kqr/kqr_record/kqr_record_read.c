@@ -330,7 +330,8 @@ static unsigned int kqr_first_code(const KqrRecord *record)
     return krep_record_read(&record->file, 0u, &entry, EMBED_NULL, 0u) ? entry.code : KREP_RECORD_NONE;
 }
 
-int kqr_read(KqrRecord *record, const char *path, const char *member, char *error, embed_word room)
+// `record` made empty for the member `member` of the file `path`: 1, or 0 with the reason in `error`
+static int kqr_begun(KqrRecord *record, const char *path, const char *member, char *error, embed_word room)
 {
     if (!kqr_opened(record, member))
     {
@@ -342,6 +343,15 @@ int kqr_read(KqrRecord *record, const char *path, const char *member, char *erro
             &(VerbaFinisCfg){.out = error,
                              .cap = room,
                              .at = kqr_error_put(error, room, error_at, s_no_room, EMBED_SIZEOF(s_no_room) - 1u)});
+        return 0;
+    }
+    return 1;
+}
+
+int kqr_read(KqrRecord *record, const char *path, const char *member, char *error, embed_word room)
+{
+    if (!kqr_begun(record, path, member, error, room))
+    {
         return 0;
     }
     const int read = krep_read(&record->file, path, KQR_TYPE, error, room);
@@ -381,16 +391,8 @@ int kqr_read(KqrRecord *record, const char *path, const char *member, char *erro
 int kqr_viewed_at(KqrRecord *record, const char *path, const char *name, const char *member, char *error,
                   embed_word room)
 {
-    if (!kqr_opened(record, member))
+    if (!kqr_begun(record, path, member, error, room))
     {
-        static const char s_no_room[] = ": no room for the table of queries";
-        const embed_word error_at =
-            kqr_error_put(error, room, 0u, path,
-                          EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = path, .cap = PLATFORM_TEXT_TO_TERMINATOR));
-        verba_finis.finish(
-            &(VerbaFinisCfg){.out = error,
-                             .cap = room,
-                             .at = kqr_error_put(error, room, error_at, s_no_room, EMBED_SIZEOF(s_no_room) - 1u)});
         return 0;
     }
     int ok = krep_viewed_at(path, KQR_TABLE, name, &record->file, error, room);

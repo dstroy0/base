@@ -15,11 +15,11 @@
 // the state of the twister: its 624 words and the place of the next
 #define TABLE_DRAW_WORDS 624u
 
-struct TableDraw
+typedef struct TableDraw
 {
     unsigned int word[TABLE_DRAW_WORDS];
     unsigned int at;
-};
+} TableDraw;
 
 // the twister seeded with `seed`, as mt19937's constructor of one value seeds it
 static inline void table_draw_seeded(TableDraw *draw, unsigned int seed)
@@ -128,6 +128,7 @@ static inline unsigned long long table_draw_below(TableDraw *draw, unsigned long
     }
 }
 
+#if defined(__cplusplus)
 // the `count` elements at `elements` shuffled as MSVC's std::shuffle shuffles them, the draws from `draw`
 template <typename T> static inline void table_shuffled(T *elements, unsigned long long count, TableDraw *draw)
 {
@@ -142,5 +143,6 @@ template <typename T> static inline void table_shuffled(T *elements, unsigned lo
         }
     }
 }
+#endif
 
 #endif

@@ -22,6 +22,7 @@
  */
 
 #include "arm.h"
+#include "arm_limbs.h"
 #include "embed_types.h"
 
 #if defined(__aarch64__) || defined(__ARM_NEON) || defined(_M_ARM64)
@@ -91,26 +92,10 @@ static int neon_magnitude_compare(const embed_u32 *left, const embed_u32 *right)
         const uint32x4_t two = vld1q_u32(right + at);
         if (vminvq_u32(vceqq_u32(one, two)) == 0u)
         {
-            embed_word back = at + (embed_word)ORIOR_NEON_LANES;
-            while (back > at)
-            {
-                back--;
-                if (left[back] != right[back])
-                {
-                    return (left[back] < right[back]) ? -1 : 1;
-                }
-            }
+            return arm_limbs_order(left, right, at + (embed_word)ORIOR_NEON_LANES, at);
         }
     }
-    while (at > 0u)
-    {
-        at--;
-        if (left[at] != right[at])
-        {
-            return (left[at] < right[at]) ? -1 : 1;
-        }
-    }
-    return 0;
+    return arm_limbs_order(left, right, at, 0u);
 }
 
 /**

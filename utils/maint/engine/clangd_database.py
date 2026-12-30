@@ -56,6 +56,8 @@ LIBRARIES = tuple(os.path.join(ROOT, "deps", name) for name in ("mmgr", "embedde
 MMGR_SETTINGS = ("-DMMGR_ENABLE_DMA=0", "-DMMGR_ENABLE_EXTRAM=0", "-DMMGR_ALIGN_BYTES=32")
 # the owners of a program, which its build includes ahead of every source (platform_places.h). A library has none
 OWNERS = os.path.join(ROOT, "ui", "cli", "src", "cli_owners.h")
+# where a suite finds its support and Unity, as harness_unity.py builds it. The harness fetches Unity into build/unity
+SUITE_FOLDERS = (os.path.join(ROOT, "deps", "export"), os.path.join(ROOT, "build", "unity", "src"))
 
 
 def slashed(path):
@@ -275,7 +277,7 @@ def main():
     cuda, architecture, host = ("", "sm_86", []) if options.no_toolchain else toolchain()
     folders = {scope: ["-I" + directory for directory in sorted(found)] for scope, found in header_folders.items()}
     owners = ["-include", slashed(OWNERS)] if os.path.isfile(OWNERS) else []
-    includes = library_flags() + owners + folders[""] + ["-I" + slashed(ROOT)]
+    includes = library_flags() + owners + folders[""] + ["-I" + slashed(folder) for folder in (ROOT, *SUITE_FOLDERS)]
     cuda_flags = ["clang++", "-xcuda", "--cuda-gpu-arch=" + architecture, "-Wno-unknown-cuda-version", "-std=c++17"]
     if cuda:
         cuda_flags.insert(2, "--cuda-path=" + cuda)

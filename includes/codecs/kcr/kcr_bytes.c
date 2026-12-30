@@ -118,7 +118,7 @@ typedef struct
     unsigned long long in_bytes;
     unsigned int *heads;
     unsigned int *tree;
-    unsigned long long mask;
+    unsigned long long slot_mask;
     unsigned int key_bits;
     unsigned long long found;
     unsigned int pairs;
@@ -371,7 +371,7 @@ static unsigned long long kcr_bytes_key(const KcrBytesMatcher *matcher, unsigned
     const unsigned long long key =
         EMBED_CALL(magna_extremitas.rd, EndianCfg, .src = matcher->in + at, .width = MMGR_ENDIAN_24);
     // the top `key_bits` of the low 32 bits of the key times Knuth's multiplier
-    return (((key * KCR_BYTES_KEY_MULTIPLIER) & 0xFFFFFFFFULL) >> (32u - matcher->key_bits)) & matcher->mask;
+    return (((key * KCR_BYTES_KEY_MULTIPLIER) & 0xFFFFFFFFULL) >> (32u - matcher->key_bits)) & matcher->slot_mask;
 }
 
 // The count of the bytes at `earlier` and at `at` that agree, `limit` at most. cellul.diff gives it, a word at a time.
@@ -490,7 +490,7 @@ static void kcr_bytes_matched(const unsigned char *in, unsigned long long count,
     // Explicit cast reads each part of the work, at a boundary of 16, as the array that it holds
     matcher->heads = (unsigned int *)(void *)heads;
     matcher->tree = (unsigned int *)(void *)tree;
-    matcher->mask = slots - 1ULL;
+    matcher->slot_mask = slots - 1ULL;
     matcher->key_bits = (key_bits == 0u) ? 1u : key_bits;
     matcher->found = 0ULL;
     matcher->pairs = 0u;
@@ -643,18 +643,18 @@ static unsigned long long kcr_bytes_part_parsed(KcrBytesParse *parse, unsigned l
     nodes[0].state = *state;
     parse->farthest = 0ULL;
     unsigned long long end = 0ULL;
-    for (unsigned long long step = 0ULL;; step += 1ULL)
+    int goes = 1;
+    while (goes)
     {
-        const unsigned long long here = at + step;
-        if ((step != 0ULL) && ((step == parse->farthest) || (step >= KCR_BYTES_SPAN) || (here == matcher->in_bytes)))
+        const unsigned long long here = at + end;
+        if ((end != 0ULL) && ((end == parse->farthest) || (end >= KCR_BYTES_SPAN) || (here == matcher->in_bytes)))
         {
-            end = step;
             break;
         }
-        if (step != 0ULL)
+        if (end != 0ULL)
         {
-            KcrBytesNode *const node = &nodes[step];
-            node->state = nodes[step - node->token.length].state;
+            KcrBytesNode *const node = &nodes[end];
+            node->state = nodes[end - node->token.length].state;
             kcr_bytes_moved(&node->state, node->token.kind, node->token.distance);
         }
         if (matcher->found != (here + 1ULL))
@@ -662,17 +662,14 @@ static unsigned long long kcr_bytes_part_parsed(KcrBytesParse *parse, unsigned l
             kcr_bytes_found(matcher, here);
         }
         KcrBytesToken taken = {0u, 0u, 0u};
-        kcr_bytes_paths(parse, at, step, &taken);
-        if ((taken.length != 0u) && (step == 0ULL))
+        kcr_bytes_paths(parse, at, end, &taken);
+        if ((taken.length != 0u) && (end == 0ULL))
         {
             tokens[0] = taken;
             return 1ULL;
         }
-        if (taken.length != 0u)
-        {
-            end = step;
-            break;
-        }
+        goes = taken.length == 0u;
+        end += goes ? 1ULL : 0ULL;
     }
     unsigned long long count = 0ULL;
     for (unsigned long long place = end; place != 0ULL; place -= nodes[place].token.length)

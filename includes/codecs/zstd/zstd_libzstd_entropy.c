@@ -1060,7 +1060,8 @@ static unsigned int zstd_libzstd_huffman_depth(const unsigned int *count, unsign
     const unsigned int least = zstd_libzstd_high(symbols) + 1u;
     unsigned long long best = ~0ULL - 1ULL;
     unsigned int chosen = ZSTD_LIBZSTD_HUFFMAN_LOG;
-    for (unsigned int log = least; log <= ZSTD_LIBZSTD_HUFFMAN_LOG; log += 1u)
+    int goes = 1;
+    for (unsigned int log = least; goes && (log <= ZSTD_LIBZSTD_HUFFMAN_LOG); log += 1u)
     {
         ZstdLibzstdHuffman probe;
         EMBED_CALL(memor.set, MemoriaCfg, .dst = &probe, .bytes = EMBED_SIZEOF(probe), .val = 0);
@@ -1080,10 +1081,7 @@ static unsigned int zstd_libzstd_huffman_depth(const unsigned int *count, unsign
             continue;
         }
         const unsigned long long size = zstd_libzstd_huffman_cost(&probe, count, max_symbol) + described;
-        if (size > (best + 1ULL))
-        {
-            break;
-        }
+        goes = size <= (best + 1ULL);
         if (size < best)
         {
             best = size;

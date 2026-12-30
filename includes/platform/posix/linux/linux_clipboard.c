@@ -831,7 +831,8 @@ EMBED_INLINE int x11_property_alloc(const PosixClipboardCtx *args)
     unsigned char *const piece = g_platform_guard->temporary_buf_alloc(X11_PIECE, g_platform_owner);
     int read = piece != EMBED_NULL;
     *size = 0ULL;
-    for (unsigned long long offset = 0ULL; read;)
+    int more = read;
+    for (unsigned long long offset = 0ULL; more;)
     {
         unsigned char request[24];
         request[0] = (unsigned char)X11_GET_PROPERTY;
@@ -866,10 +867,7 @@ EMBED_INLINE int x11_property_alloc(const PosixClipboardCtx *args)
             read = clipboard_window_given(args->to, (const char *)piece, taken);
             *args->came += taken;
         }
-        if (after == 0ULL)
-        {
-            break;
-        }
+        more = read && (after != 0ULL);
         offset += got / 4ULL;
     }
     g_platform_guard->buf_release(piece, g_platform_owner);

@@ -568,13 +568,13 @@ static void row_changed(float *share, int width, float x, float change)
     share[pixel + 1] += change * right;
 }
 
-// What a row of cover goes into: the raster through `paint`, or `mask` of the clip where `paint` is EMBED_NULL
+// What a row of cover goes into: the raster through `paint`, or `cover_mask` of the clip where `paint` is EMBED_NULL
 typedef struct
 {
     PdfCanvas *canvas;
     const PdfClip *clip;
     const PdfPaint *paint;
-    unsigned char *mask;
+    unsigned char *cover_mask;
 } ScanSink;
 
 // one part `source` of a color over the part `ground`, as the blend mode `blend` mixes them, both 0 to 1
@@ -623,7 +623,8 @@ static void row_put(const ScanSink *sink, float *share, int width, int y)
     const Raster *const raster = sink->canvas->raster;
     const PdfClip *const clip = sink->clip;
     const unsigned long long row = ((unsigned long long)y * raster->width) + (unsigned int)clip->left;
-    const unsigned char *const held = (clip->mask != 0u) ? sink->canvas->mask[clip->mask - 1u] + row : EMBED_NULL;
+    const unsigned char *const held =
+        (clip->mask_at != 0u) ? sink->canvas->masks[clip->mask_at - 1u] + row : EMBED_NULL;
     float cover = 0.0f;
     for (int x = 0; x < width; x += 1)
     {
@@ -634,7 +635,7 @@ static void row_put(const ScanSink *sink, float *share, int width, int y)
         if (sink->paint == EMBED_NULL)
         {
             // a part is 0 to 1
-            sink->mask[row + (unsigned int)x] = (unsigned char)((arith_max_f32(part, 0.0f) * 255.0f) + 0.5f);
+            sink->cover_mask[row + (unsigned int)x] = (unsigned char)((arith_max_f32(part, 0.0f) * 255.0f) + 0.5f);
             continue;
         }
         if (part < 0.002f)
@@ -719,7 +720,7 @@ static void edges_drawn(const ScanEdges *edges, int even, const ScanSink *sink)
         }
         if (rows.actives == 0u)
         {
-            if (sink->mask != EMBED_NULL)
+            if (sink->cover_mask != EMBED_NULL)
             {
                 row_put(sink, rows.share, width, y);
             }
@@ -768,7 +769,7 @@ static void shape_drawn(const ScanShape *shape, const ScanSink *sink)
     {
         if (run == 1u)
         {
-            if ((edges.count == 0ULL) && (sink->mask == EMBED_NULL))
+            if ((edges.count == 0ULL) && (sink->cover_mask == EMBED_NULL))
             {
                 return;
             }
@@ -858,24 +859,24 @@ static int path_box(const PdfPath *path, float *box)
 // comes after the mask of the clip
 static void shape_masked(PdfCanvas *canvas, const ScanShape *shape, PdfClip *clip)
 {
-    const unsigned int masks = clip->mask;
+    const unsigned int masks = clip->mask_at;
     if ((clip->left >= clip->right) || (clip->top >= clip->bottom) || (masks >= PDF_MASKS))
     {
         return;
     }
-    if (canvas->mask[masks] == EMBED_NULL)
+    if (canvas->masks[masks] == EMBED_NULL)
     {
-        canvas->mask[masks] =
+        canvas->masks[masks] =
             pdf_taken(canvas->document, (unsigned long long)canvas->raster->width * canvas->raster->height);
         // the mask serves each clip at its depth, thus it stays to the end of the document
         pdf_stays(canvas->document);
     }
-    if (canvas->mask[masks] == EMBED_NULL)
+    if (canvas->masks[masks] == EMBED_NULL)
     {
         return;
     }
-    shape_drawn(shape, &(ScanSink){.canvas = canvas, .clip = clip, .mask = canvas->mask[masks]});
-    clip->mask = masks + 1u;
+    shape_drawn(shape, &(ScanSink){.canvas = canvas, .clip = clip, .cover_mask = canvas->masks[masks]});
+    clip->mask_at = masks + 1u;
 }
 
 void pdf_path_stroke_clipped(PdfCanvas *canvas, const PdfPath *path, const PdfPen *pen, PdfClip *clip)
@@ -896,8 +897,10 @@ void pdf_path_clipped(PdfCanvas *canvas, const PdfPath *path, int even, PdfClip 
     const int boxed = path_box(path, box);
     if (!boxed)
     {
-        box[0] = box[2] = path->point[0][0];
-        box[1] = box[3] = path->point[0][1];
+        box[0] = path->point[0][0];
+        box[1] = path->point[0][1];
+        box[2] = box[0];
+        box[3] = box[1];
         for (unsigned int at = 1u; at < path->points; at += 1u)
         {
             box[0] = arith_min_f32(box[0], path->point[at][0]);

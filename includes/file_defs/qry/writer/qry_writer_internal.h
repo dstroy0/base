@@ -6,7 +6,10 @@
 #ifndef QRY_WRITER_INTERNAL_H
 #define QRY_WRITER_INTERNAL_H
 
+#include "cellularum_laboro/cellularum_laboro.h"
 #include "embed_atomic.h"
+#include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 #include "qry_member.h"
 
 // The shared region of the run takes its layout from the bytes that the writer starts with, the request. The writer
@@ -74,6 +77,23 @@ struct QryShared
     unsigned long long records_at;
     embed_atomic_u64 whole;
 };
+
+// The path of the stream `name` of the .qry at `qry` into `path`: `<qry>:<name>`. 1, or 0 where either is too long
+#define QRY_STREAM_PATH_MAX_LEN (QRY_WRITER_TOP_MAX_LEN + QRY_NAME_MAX_LEN + 2u)
+static inline int qry_stream_path(const char *qry, const char *name, unsigned int name_length,
+                                  char path[QRY_STREAM_PATH_MAX_LEN])
+{
+    const embed_word length = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = qry, .cap = PLATFORM_TEXT_TO_TERMINATOR);
+    if ((length >= QRY_WRITER_TOP_MAX_LEN) || (name_length > QRY_NAME_MAX_LEN))
+    {
+        return 0;
+    }
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = path, .src = qry, .bytes = length);
+    path[length] = ':';
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = path + length + 1u, .src = name, .bytes = name_length);
+    path[length + 1u + name_length] = '\0';
+    return 1;
+}
 
 // The layout of the region from the requested bytes. That is the members, the places and the bytes of the records into
 // each, and the whole that the region takes. The head and each part are on a 64-byte boundary

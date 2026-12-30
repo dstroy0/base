@@ -102,7 +102,7 @@ static unsigned int kcr_floor_log2(unsigned long long value)
 }
 
 // (1 << 24) / (i + 1) at each i below 64, libjxl's divlookup. A sum of errors comes here at 6 bits, and a sum of
-// weights at 5
+// weights at 5. The mask of 63 takes no bit off either
 static const long long KCR_SC_DIVIDE[64] = {
     16777216LL, 8388608LL, 5592405LL, 4194304LL, 3355443LL, 2796202LL, 2396745LL, 2097152LL, 1864135LL, 1677721LL,
     1525201LL,  1398101LL, 1290555LL, 1198372LL, 1118481LL, 1048576LL, 986895LL,  932067LL,  883011LL,  838860LL,
@@ -116,7 +116,7 @@ static const long long KCR_SC_DIVIDE[64] = {
 static long long kcr_sc_error_weight(unsigned long long summed, unsigned int max_weight)
 {
     const int shift = ((int)kcr_floor_log2(summed + 1ULL) - 5 > 0) ? ((int)kcr_floor_log2(summed + 1ULL) - 5) : 0;
-    return 4LL + (((long long)max_weight * KCR_SC_DIVIDE[summed >> shift]) >> shift);
+    return 4LL + (((long long)max_weight * KCR_SC_DIVIDE[(summed >> shift) & 63ULL]) >> shift);
 }
 
 static long long kcr_sc_average(const long long *prediction, long long *weight)
@@ -138,7 +138,7 @@ static long long kcr_sc_average(const long long *prediction, long long *weight)
     {
         sum += prediction[sub] * weight[sub];
     }
-    return tower_floor_shift(sum * KCR_SC_DIVIDE[sum_weight - 1ULL], 24u);
+    return tower_floor_shift(sum * KCR_SC_DIVIDE[(sum_weight - 1ULL) & 63ULL], 24u);
 }
 
 static long long kcr_sc_max(long long a, long long b)

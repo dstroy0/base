@@ -245,6 +245,35 @@ static void stack_rolled(ColorStack *stack, long long count, long long by)
     memor.cpy(&(MemoriaCfg){.dst = from, .src = moved, .bytes = (unsigned long long)count * EMBED_SIZEOF(float)});
 }
 
+// the answer of a word that compares `first` to `last`, 1 or 0, or that joins their bits. WORD_XOR is the last of them
+static float word_compared(unsigned int word, float first, float last)
+{
+    // the whole numbers of a program are small
+    const long long first_whole = (long long)first;
+    const long long last_whole = (long long)last;
+    switch (word)
+    {
+    case WORD_EQ:
+        return (first == last) ? 1.0f : 0.0f;
+    case WORD_NE:
+        return (first != last) ? 1.0f : 0.0f;
+    case WORD_GE:
+        return (first >= last) ? 1.0f : 0.0f;
+    case WORD_GT:
+        return (first > last) ? 1.0f : 0.0f;
+    case WORD_LE:
+        return (first <= last) ? 1.0f : 0.0f;
+    case WORD_LT:
+        return (first < last) ? 1.0f : 0.0f;
+    case WORD_AND:
+        return (float)(first_whole & last_whole);
+    case WORD_OR:
+        return (float)(first_whole | last_whole);
+    default:
+        return (float)(first_whole ^ last_whole);
+    }
+}
+
 // the word `word` run on the stack
 static void word_run(ColorStack *stack, unsigned int word)
 {
@@ -272,9 +301,6 @@ static void word_run(ColorStack *stack, unsigned int word)
         break;
     case WORD_ADD:
         stack_put(stack, first + last);
-        break;
-    case WORD_AND:
-        stack_put(stack, (float)(first_whole & last_whole));
         break;
     case WORD_ATAN: {
         const float angle = arith_atan2_f32(first, last) / s_degree;
@@ -316,9 +342,6 @@ static void word_run(ColorStack *stack, unsigned int word)
         stack_put(stack, last);
         stack_put(stack, last);
         break;
-    case WORD_EQ:
-        stack_put(stack, (first == last) ? 1.0f : 0.0f);
-        break;
     case WORD_EXCH:
         stack_put(stack, last);
         stack_put(stack, first);
@@ -329,12 +352,6 @@ static void word_run(ColorStack *stack, unsigned int word)
     case WORD_FLOOR:
         stack_put(stack, arith_floor_f32(last));
         break;
-    case WORD_GE:
-        stack_put(stack, (first >= last) ? 1.0f : 0.0f);
-        break;
-    case WORD_GT:
-        stack_put(stack, (first > last) ? 1.0f : 0.0f);
-        break;
     case WORD_IDIV:
         stack_put(stack, (last_whole != 0LL) ? (float)(first_whole / last_whole) : 0.0f);
         break;
@@ -343,17 +360,11 @@ static void word_run(ColorStack *stack, unsigned int word)
                              ? stack->value[stack->count - 1u - (unsigned int)last_whole]
                              : 0.0f);
         break;
-    case WORD_LE:
-        stack_put(stack, (first <= last) ? 1.0f : 0.0f);
-        break;
     case WORD_LN:
         stack_put(stack, (last > 0.0f) ? arith_log_f32(last) : 0.0f);
         break;
     case WORD_LOG:
         stack_put(stack, (last > 0.0f) ? arith_log_f32(last) / 2.30258509f : 0.0f);
-        break;
-    case WORD_LT:
-        stack_put(stack, (first < last) ? 1.0f : 0.0f);
         break;
     case WORD_MOD:
         stack_put(stack, (last_whole != 0LL) ? (float)(first_whole % last_whole) : 0.0f);
@@ -361,17 +372,11 @@ static void word_run(ColorStack *stack, unsigned int word)
     case WORD_MUL:
         stack_put(stack, first * last);
         break;
-    case WORD_NE:
-        stack_put(stack, (first != last) ? 1.0f : 0.0f);
-        break;
     case WORD_NEG:
         stack_put(stack, -last);
         break;
     case WORD_NOT:
         stack_put(stack, (last == 0.0f) ? 1.0f : 0.0f);
-        break;
-    case WORD_OR:
-        stack_put(stack, (float)(first_whole | last_whole));
         break;
     case WORD_POP:
         break;
@@ -391,7 +396,7 @@ static void word_run(ColorStack *stack, unsigned int word)
         stack_put(stack, first - last);
         break;
     default:
-        stack_put(stack, (float)(first_whole ^ last_whole));
+        stack_put(stack, word_compared(word, first, last));
         break;
     }
 }

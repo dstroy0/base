@@ -27,6 +27,7 @@
  */
 
 #include "arm.h"
+#include "arm_limbs.h"
 #include "embed_types.h"
 
 #include <immintrin.h>
@@ -132,26 +133,10 @@ static int avx2_magnitude_compare(const embed_u32 *left, const embed_u32 *right)
         const __m256i two = _mm256_loadu_si256((const __m256i *)(right + at));
         if (_mm256_movemask_epi8(_mm256_cmpeq_epi32(one, two)) != -1)
         {
-            embed_word back = at + (embed_word)ORIOR_AVX2_LANES;
-            while (back > at)
-            {
-                back--;
-                if (left[back] != right[back])
-                {
-                    return (left[back] < right[back]) ? -1 : 1;
-                }
-            }
+            return arm_limbs_order(left, right, at + (embed_word)ORIOR_AVX2_LANES, at);
         }
     }
-    while (at > 0u)
-    {
-        at--;
-        if (left[at] != right[at])
-        {
-            return (left[at] < right[at]) ? -1 : 1;
-        }
-    }
-    return 0;
+    return arm_limbs_order(left, right, at, 0u);
 }
 
 /**

@@ -5,8 +5,8 @@
 //
 // Each index gives the chunks that the file holds, and hdf5_chunk_place reads each of them, as for the other indexes.
 // A chunk outside the read's rows, or one with no address, goes past. The extensible array keeps its first elements
-// in its index block. Its later elements lie in data blocks, which the index block or its super blocks address. Each
-// data block of a super block that is larger than a page lies in pages, and a bit of the super block marks each page
+// in its index block. Its later elements lie in data blocks, which the index block or its super blocks address. A
+// data block of a super block lies in pages where it is larger than one page. A bit of the super block marks each page
 // that the file holds
 #include "embed_types.h"
 #include "hdf5_internal.h"
@@ -20,7 +20,7 @@
 // the bytes of a signature, a version and a client number, the start of each block of the extensible array
 #define HDF5_ARRAY_HEAD 6u
 
-// the most super blocks that an array of 64 bits of elements can have
+// the most super blocks of an array whose count of elements takes 64 bits
 #define HDF5_ARRAY_SUPER_BLOCKS 65u
 
 // The extensible array's sizes from its header and the place of each part of its index block
@@ -160,7 +160,7 @@ static int hdf5_array_head(const Hdf5Array *array, const unsigned char *block, c
 
 // The data block at `address` of `elements` elements, its first one at `block_offset` past the index block's
 // elements. `stated` is the offset that the block holds. `pages` holds a bit for each page of a paged block, high bit
-// first, and EMBED_NULL marks each page as held
+// first, and EMBED_NULL marks each page as there
 static int hdf5_array_data_block(Hdf5Array *array, unsigned long long address, unsigned long long block_offset,
                                  unsigned long long stated, unsigned long long elements, const unsigned char *pages)
 {
@@ -379,12 +379,12 @@ int hdf5_chunk_extensible(Hdf5Gather *gather)
     int ok = (hdf5_sealed(index, (embed_word)index_bytes) && hdf5_array_head(&array, index, "EAIB")) ||
              hdf5_error(file, "an extensible array index block whose signature or checksum does not match");
     ok = ok && hdf5_array_elements(&array, 0ULL, &index[elements_at], array.index_elements);
-    // Each super block holds 2 to the power of half its number of data blocks, each of 2 to the power of half its
-    // number plus one times the least elements of a block. The index block addresses the data blocks of its first
-    // super blocks itself
+    // Super block n holds 2 to the power of n / 2 data blocks. Each of them holds 2 to the power of (n + 1) / 2 times
+    // the least elements of a block. The index block addresses the data blocks of its first super blocks itself
     unsigned long long block_offset = 0ULL;
     unsigned long long data = 0ULL;
-    for (unsigned int super = 0u; ok && (super < array.super_blocks); super += 1u)
+    int goes = 1;
+    for (unsigned int super = 0u; ok && goes && (super < array.super_blocks); super += 1u)
     {
         const unsigned long long blocks = 1ULL << (super / 2u);
         const unsigned long long elements = (1ULL << ((super + 1u) / 2u)) * array.block_least;
@@ -395,8 +395,8 @@ int hdf5_chunk_extensible(Hdf5Gather *gather)
                 const unsigned long long data_address = EMBED_CALL(
                     parva_extremitas.rd, EndianCfg, .src = &index[blocks_at + ((data + block) * array.offset_bytes)],
                     .width = (mmgr_endian_width)array.offset_bytes);
-                // libhdf5 states the offset of such a block as the super block's first element plus the number of
-                // the block among all those of the index block times its elements
+                // The offset that libhdf5 states counts from the first element of the super block. It adds the elements
+                // of every block of the index block before this one, at the size of this one
                 ok = (data + block) < array.index_blocks;
                 ok = ok && hdf5_array_data_block(&array, data_address, block_offset + (block * elements),
                                                  block_offset + ((data + block) * elements), elements, EMBED_NULL);
@@ -412,15 +412,9 @@ int hdf5_chunk_extensible(Hdf5Gather *gather)
             ok = hdf5_array_super_block(&array, super_address, super, block_offset);
         }
         // the elements of this super block, past which the count stops where it passes the largest set index
-        if (blocks > ((~0ULL - block_offset) / elements))
-        {
-            break;
-        }
-        block_offset += blocks * elements;
-        if ((array.index_elements + block_offset) >= array.max_index)
-        {
-            break;
-        }
+        goes = blocks <= ((~0ULL - block_offset) / elements);
+        block_offset += goes ? (blocks * elements) : 0ULL;
+        goes = goes && ((array.index_elements + block_offset) < array.max_index);
     }
     platform_cell_released(index, platform_place_g_program_owner);
     return ok;

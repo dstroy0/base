@@ -377,7 +377,7 @@ int hdf5_bridge_chunk(Hdf5Gather *gather, const unsigned long long *origin, unsi
 
 // The side of a whole read from the bridge's holes and parts: one leaf, the file less its holes and the parts. 1, or 0
 // with the error set where the pool or a read fails. A broken bridge leaves the side empty
-int hdf5_bridge_side(Hdf5File *file, const Hdf5Object *object, Hdf5Bridge *bridge, EngineSideBytes *side,
+int hdf5_bridge_side(const Hdf5File *file, const Hdf5Object *object, const Hdf5Bridge *bridge, EngineSideBytes *side,
                      EngineError *error);
 
 #endif

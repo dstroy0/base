@@ -79,10 +79,26 @@ def emit(name, lines):
         target.write("\n".join(lines) + "\n")
 
 
+# A step across a few zero bytes only moves the high bits down. The operators across 1 byte and across 2 thus hold the
+# units from bit 0 up, after 8 columns and after 16. The macro CRC_KEY_UNITS names the first UNITS of them
+UNITS = 48
+
+
+def operator(power):
+    columns = advance[power]
+    ahead = 8 << power
+    if ahead + UNITS > len(columns):
+        return rows(columns, 4, "            ")
+    assert columns[ahead:ahead + UNITS] == [1 << bit for bit in range(UNITS)]
+    parts = [rows(columns[:ahead], 4, "            "), "            CRC_KEY_UNITS"]
+    after = columns[ahead + UNITS:]
+    return (",\n").join(parts + ([rows(after, 4, "            ")] if after else []))
+
+
 def operators(first, last):
     blocks = []
     for power in range(first, last):
-        blocks.append("        { \\\n" + rows(advance[power], 4, "            ").replace(",\n", ", \\\n") + " \\\n        }")
+        blocks.append("        { \\\n" + operator(power).replace(",\n", ", \\\n") + " \\\n        }")
     return (", \\\n").join(blocks)
 
 
@@ -95,6 +111,8 @@ for part, first, last in (("low", 0, HALF), ("high", HALF, POWERS)):
         "#ifndef %s_H" % guard,
         "#define %s_H" % guard,
         "",
+        *(["// the units from bit 0 to bit %d" % (UNITS - 1), "#define CRC_KEY_UNITS \\",
+           rows([1 << bit for bit in range(UNITS)], 4, "    ").replace(",\n", ", \\\n"), ""] if first == 0 else []),
         "#define %s \\" % guard,
         operators(first, last),
         "",

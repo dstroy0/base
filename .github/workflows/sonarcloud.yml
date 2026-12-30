@@ -78,10 +78,10 @@ jobs:
           sudo apt-get install -y cuda-nvcc-12-6 cuda-cudart-dev-12-6 cuda-cccl-12-6
           echo "CUDA_PATH=/usr/local/cuda-12.6" >> "$GITHUB_ENV"
 
-      # Each .c, .cu and .cpp of the folders of sources gets an entry as clang compiles it, and the analyzer
-      # reads it. MMgr and embedded_types get no entry.
+      # Each .c, .cu and .cpp of the folders of sources and of tests gets an entry as clang compiles it, and the analyzer
+      # reads it. A header that only a suite calls goes through that suite. The deps get no entry.
       - name: The compile database
-        run: python -I utils/maint/engine/clangd_database.py --under includes --cuda-as-cxx --no-reached-headers --out build/sonarqube/compile_commands.json
+        run: python -I utils/maint/engine/clangd_database.py --under includes --under utils/test/includes --cuda-as-cxx --no-reached-headers --out build/sonarqube/compile_commands.json
 
       # Each check holds the code to vectors, or to a library from outside the tree. A check that fails stops the job
       # before it reports the coverage of a broken build.

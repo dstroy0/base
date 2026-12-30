@@ -10,6 +10,7 @@
 #include "base/callback_cfg/callback_cfg.h"
 #include "base/pool/pool.h"
 #include "base/system_calls/system_calls.h"
+#include "platform/clipboard_units.h"
 #include "platform/platform_services.h"
 
 #if defined(_WIN32)
@@ -210,17 +211,7 @@ int clipboard_units_take(const ClipboardUnitsCtx *args)
 
 int clipboard_units_append(const CarcerMovableCfg *args)
 {
-    const unsigned long long count = args->bytes / EMBED_SIZEOF(*s_units);
-    if ((s_units == EMBED_NULL) || (count > (s_units_capacity - s_units_at)))
-    {
-        return 0;
-    }
-    const int read = g_platform_guard->movable_buf_read(&(CarcerMovableCfg){.cell = args->cell,
-                                                                            .offset = args->offset,
-                                                                            .dst = s_units + s_units_at,
-                                                                            .bytes = count * EMBED_SIZEOF(*s_units)});
-    s_units_at += read ? count : 0ULL;
-    return read;
+    return clipboard_units_read(args, s_units, s_units_capacity, &s_units_at);
 }
 
 int clipboard_units_append_text(const SizeTextCtx *args)

@@ -95,16 +95,16 @@ EMBED_HOST_DEVICE static inline long long tower_forward_at(const int *from, unsi
 
 // The forward step from `from` into `to` for the indexes from `first` on, `jump` apart. A value past
 // ENGINE_COEFFICIENT_LIMIT sets `*overflow`
-EMBED_HOST_DEVICE static inline void tower_forward_span(const int *from, int *to, TowerStep step,
+EMBED_HOST_DEVICE static inline void tower_forward_span(const int *from, int *to, const TowerStep *step,
                                                         unsigned int *overflow, unsigned long long first,
                                                         unsigned long long jump)
 {
-    for (unsigned long long index = first; index < step.count; index += jump)
+    for (unsigned long long index = first; index < step->count; index += jump)
     {
         unsigned long long along = 0ULL;
-        const unsigned long long line = tower_line(&step, index, &along);
-        const unsigned long long stride = step.stride[step.axis];
-        const long long value = tower_forward_at(from, line, stride, step.extent[step.axis], along);
+        const unsigned long long line = tower_line(step, index, &along);
+        const unsigned long long stride = step->stride[step->axis];
+        const long long value = tower_forward_at(from, line, stride, step->extent[step->axis], along);
         if ((value >= ENGINE_COEFFICIENT_LIMIT) || (value <= -ENGINE_COEFFICIENT_LIMIT))
         {
 #if defined(__CUDA_ARCH__)
@@ -144,26 +144,26 @@ EMBED_HOST_DEVICE static inline long long tower_inverse_at(const int *from, unsi
 }
 
 // The inverse step from `from` into `to` for the indexes from `first` on, `jump` apart
-EMBED_HOST_DEVICE static inline void tower_inverse_span(const int *from, int *to, TowerStep step,
+EMBED_HOST_DEVICE static inline void tower_inverse_span(const int *from, int *to, const TowerStep *step,
                                                         unsigned long long first, unsigned long long jump)
 {
-    for (unsigned long long index = first; index < step.count; index += jump)
+    for (unsigned long long index = first; index < step->count; index += jump)
     {
         unsigned long long along = 0ULL;
-        const unsigned long long line = tower_line(&step, index, &along);
-        const unsigned long long stride = step.stride[step.axis];
-        to[line + (along * stride)] = (int)tower_inverse_at(from, line, stride, step.extent[step.axis], along);
+        const unsigned long long line = tower_line(step, index, &along);
+        const unsigned long long stride = step->stride[step->axis];
+        to[line + (along * stride)] = (int)tower_inverse_at(from, line, stride, step->extent[step->axis], along);
     }
 }
 
 // The region of the step copied from `from` into `to` for the indexes from `first` on, `jump` apart
-EMBED_HOST_DEVICE static inline void tower_copy_span(const int *from, int *to, TowerStep step, unsigned long long first,
-                                                     unsigned long long jump)
+EMBED_HOST_DEVICE static inline void tower_copy_span(const int *from, int *to, const TowerStep *step,
+                                                     unsigned long long first, unsigned long long jump)
 {
-    for (unsigned long long index = first; index < step.count; index += jump)
+    for (unsigned long long index = first; index < step->count; index += jump)
     {
         unsigned long long along = 0ULL;
-        const unsigned long long lane = tower_line(&step, index, &along) + (along * step.stride[step.axis]);
+        const unsigned long long lane = tower_line(step, index, &along) + (along * step->stride[step->axis]);
         to[lane] = from[lane];
     }
 }

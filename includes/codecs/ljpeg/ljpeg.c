@@ -1017,6 +1017,33 @@ static int ljpeg_marker(LjpegWalk *walk, unsigned int *marker)
     return 1;
 }
 
+// 1 where ljpeg_table_read reads the segment of `marker`: a frame, a set of Huffman tables or a restart interval
+static int ljpeg_table_marker(unsigned int marker)
+{
+    return (marker == LJPEG_SOF3) || (marker == LJPEG_DHT) || (marker == LJPEG_DRI);
+}
+
+// The segment of `marker`, one of ljpeg_table_marker, and its `length` read. 1, or 0 where the segment is not as the
+// syntax has it
+static int ljpeg_table_read(LjpegWalk *walk, unsigned int marker, unsigned long long length)
+{
+    if (marker == LJPEG_SOF3)
+    {
+        return ljpeg_frame(walk, length);
+    }
+    if (marker == LJPEG_DHT)
+    {
+        return ljpeg_tables(walk, length);
+    }
+    if (length != 4ULL)
+    {
+        return ljpeg_fail(walk, "a DRI segment whose length is not 4");
+    }
+    walk->restart_interval = (unsigned int)EMBED_CALL(magna_extremitas.rd, EndianCfg, .src = &walk->in[walk->at + 2ULL],
+                                                      .width = MMGR_ENDIAN_16);
+    return 1;
+}
+
 // the marker segments of B.2 in order, to EOI. The walk reads a table segment and steps over a miscellaneous one.
 // It refuses a frame of any process other than lossless with Huffman coding
 static int ljpeg_walk(LjpegWalk *walk)
@@ -1047,21 +1074,9 @@ static int ljpeg_walk(LjpegWalk *walk)
             return ljpeg_fail(walk, "a SOI, RST or TEM marker outside the place the syntax gives it");
         }
         int done = 1;
-        if (marker == LJPEG_SOF3)
+        if (ljpeg_table_marker(marker))
         {
-            done = ljpeg_frame(walk, length);
-        }
-        else if (marker == LJPEG_DHT)
-        {
-            done = ljpeg_tables(walk, length);
-        }
-        else if (marker == LJPEG_DRI)
-        {
-            done = (length == 4ULL) ? 1 : ljpeg_fail(walk, "a DRI segment whose length is not 4");
-            walk->restart_interval =
-                done ? (unsigned int)EMBED_CALL(magna_extremitas.rd, EndianCfg, .src = &walk->in[walk->at + 2ULL],
-                                                .width = MMGR_ENDIAN_16)
-                     : 0ULL;
+            done = ljpeg_table_read(walk, marker, length);
         }
         else if (marker == LJPEG_SOS)
         {
@@ -1352,21 +1367,9 @@ static int ljpeg_replay_markers(LjpegWalk *walk, LjpegScan *scan, int *scanning,
             return 0;
         }
         int done = 1;
-        if (marker == LJPEG_SOF3)
+        if (ljpeg_table_marker(marker))
         {
-            done = ljpeg_frame(walk, length);
-        }
-        else if (marker == LJPEG_DHT)
-        {
-            done = ljpeg_tables(walk, length);
-        }
-        else if (marker == LJPEG_DRI)
-        {
-            done = (length == 4ULL) ? 1 : ljpeg_fail(walk, "a DRI segment whose length is not 4");
-            walk->restart_interval =
-                done ? (unsigned int)EMBED_CALL(magna_extremitas.rd, EndianCfg, .src = &walk->in[walk->at + 2ULL],
-                                                .width = MMGR_ENDIAN_16)
-                     : 0ULL;
+            done = ljpeg_table_read(walk, marker, length);
         }
         else if (marker == LJPEG_SOS)
         {

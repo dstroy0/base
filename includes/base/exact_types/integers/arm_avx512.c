@@ -30,6 +30,7 @@
  */
 
 #include "arm.h"
+#include "arm_limbs.h"
 #include "embed_types.h"
 
 #if defined(ORIOR_EXACT_HAVE_AVX512) && ORIOR_EXACT_HAVE_AVX512
@@ -136,26 +137,10 @@ static int avx512_magnitude_compare(const embed_u32 *left, const embed_u32 *righ
         const __m512i two = _mm512_loadu_si512((const void *)(right + at));
         if (_mm512_cmpeq_epi32_mask(one, two) != ORIOR_AVX512_ALL)
         {
-            embed_word back = at + (embed_word)ORIOR_AVX512_LANES;
-            while (back > at)
-            {
-                back--;
-                if (left[back] != right[back])
-                {
-                    return (left[back] < right[back]) ? -1 : 1;
-                }
-            }
+            return arm_limbs_order(left, right, at + (embed_word)ORIOR_AVX512_LANES, at);
         }
     }
-    while (at > 0u)
-    {
-        at--;
-        if (left[at] != right[at])
-        {
-            return (left[at] < right[at]) ? -1 : 1;
-        }
-    }
-    return 0;
+    return arm_limbs_order(left, right, at, 0u);
 }
 
 /**

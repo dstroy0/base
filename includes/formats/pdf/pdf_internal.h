@@ -235,7 +235,7 @@ typedef struct
     int top;
     int right;
     int bottom;
-    unsigned int mask;
+    unsigned int mask_at;
 } PdfClip;
 
 // The most masks at once. Each has a byte for each pixel of the raster
@@ -273,7 +273,7 @@ typedef struct
 {
     PdfDocument *document;
     Raster *raster;
-    unsigned char *mask[PDF_MASKS];
+    unsigned char *masks[PDF_MASKS];
 } PdfCanvas;
 
 // `path` filled in `clip` by the nonzero rule, or by the even and odd one where `even` is 1
