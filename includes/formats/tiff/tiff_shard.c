@@ -425,7 +425,7 @@ static int tiff_chunk_decoded(void *context, unsigned long long item)
     {
         return 1;
     }
-    tiff_chunk_turned(batch->file, page, job->chunk, job->place.rows);
+    tiff_chunk_turned(batch->file, page, job->chunk, job->place.rows, EMBED_NULL);
     for (unsigned long long line = 0ULL; (batch->out != EMBED_NULL) && (line < job->place.rows); line += 1ULL)
     {
         const unsigned long long place =
@@ -480,7 +480,9 @@ static unsigned int tiff_batch_begun(const TiffFile *file, const TiffPage *page,
     batch->file = file;
     batch->page = page;
     batch->capacity = page->chunk_width * page->chunk_height * page->element_bytes;
-    const unsigned int streamed = (page->compression != 1ULL) && (page->compression != 7ULL);
+    // A chunk under Predictor 3 turns its rows through a row of the scratch, and so it decodes on the main thread
+    const unsigned int streamed =
+        (page->compression != 1ULL) && (page->compression != 7ULL) && (page->predictor != 3ULL);
     batch->decoder = streamed ? tiff_chunk_decoder(file, page->compression) : EMBED_NULL;
     return (each != EMBED_NULL) && (batch->decoder != EMBED_NULL) && (batch->capacity != 0ULL);
 }
@@ -685,8 +687,9 @@ long tiff_shard_side(const TiffShardRequest *request)
             tiff_fail(file, "out of memory");
         }
         // The scan decodes each chunk once, in the file's own order, and keeps its part, its kind and first element.
-        // The overviews of a one-page array derive from it, and the scan builds the first one (tiff_derived.c)
-        read.scratch.record = 1u;
+        // The overviews of a one-page array derive from it, and the scan builds the first one (tiff_derived.c). With
+        // no record, the scan and its head do not start
+        read.scratch.record = (record != EMBED_NULL) ? 1u : 0u;
         read.scratch.derived = &read.derived;
         if ((request->derive != 0u) && (planes == 1ULL))
         {
@@ -890,7 +893,11 @@ long tiff_grid_tile_read(const TiffGrid *grid, const char *path, const EngineIng
         unsigned long long *offsets = EMBED_NULL;
         unsigned long long *counts = EMBED_NULL;
         tiff_plane_opened(file, &read, first_plane + plane, &page, &offsets, &counts);
-        const unsigned long long chunks = (file->reason == EMBED_NULL) ? tiff_tile_chunks(&page, rows, columns) : 0ULL;
+        // a page whose tables did not open gives no chunk, and so the loops below read neither table
+        const unsigned long long chunks =
+            ((file->reason == EMBED_NULL) && (offsets != EMBED_NULL) && (counts != EMBED_NULL))
+                ? tiff_tile_chunks(&page, rows, columns)
+                : 0ULL;
         // the workers decode the tile's chunks a batch at a time into their rows, where the tools give a runner
         TiffDecodeBatch batch;
         const unsigned int batched = (file->reason == EMBED_NULL) && tiff_batch_begun(file, &page, tools->each, &batch);
@@ -1342,8 +1349,11 @@ static int tiff_tile_written(TiffShardWriter *writer, unsigned long long plane, 
     tiff_tile_place(grid, tile, &first_plane, &planes, &walk.row, &walk.column, &walk.rows, &walk.columns);
     walk.tile_plane = plane - first_plane;
     walk.value = &grid->values[tile * page.element_bytes];
+    // a page whose tables did not open gives no chunk, and so the walk reads neither table
     const unsigned long long chunks =
-        (file->reason == EMBED_NULL) ? tiff_tile_chunks(&page, walk.rows, walk.columns) : 0ULL;
+        ((file->reason == EMBED_NULL) && (offsets != EMBED_NULL) && (counts != EMBED_NULL))
+            ? tiff_tile_chunks(&page, walk.rows, walk.columns)
+            : 0ULL;
     const unsigned int deflated = (page.compression == 8ULL) || (page.compression == 32946ULL);
     const unsigned int batched = deflated && (state->each != EMBED_NULL) && (chunks > 1ULL);
     const unsigned int processors = platform_processors();

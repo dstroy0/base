@@ -203,6 +203,10 @@ typedef struct
     // record writes them again as zlib 1.3.1 does, first under the settings of the chunk before (tiff_bridge.c)
     unsigned char *inflated;
     unsigned long long inflated_capacity;
+    // One row of a chunk under Predictor 3. Through it, the read and the write move each sample's bytes between
+    // planes and samples (tiff_page.c, tiff_bridge.c)
+    unsigned char *line;
+    unsigned long long line_capacity;
     DeflateZlibRecipe deflate_recipe;
     // The try of libzstd's settings that wrote the last zstd chunk, which the record of the next one tries first
     // (tiff_replay.c)
@@ -279,8 +283,10 @@ int tiff_chunk_decode(TiffFile *file, const TiffPage *page, TiffScratch *scratch
 EngineBytesDecode tiff_chunk_decoder(const TiffFile *file, unsigned long long compression);
 
 // The decoded samples of a chunk's first `rows` rows turned to the read's order. The call swaps their bytes where the
-// file is big-endian, and undoes the differences of Predictor 2
-void tiff_chunk_turned(const TiffFile *file, const TiffPage *page, unsigned char *chunk, unsigned long long rows);
+// file is big-endian, and undoes the differences of Predictor 2. Under Predictor 3 it undoes the differences of the
+// planes, through `line`, which holds a row. `line` can be EMBED_NULL under any other Predictor
+void tiff_chunk_turned(const TiffFile *file, const TiffPage *page, unsigned char *chunk, unsigned long long rows,
+                       unsigned char *line);
 
 // the bytes of a packed row of the page's chunks
 unsigned long long tiff_packed_row_bytes(const TiffPage *page);

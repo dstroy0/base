@@ -111,10 +111,10 @@ static int tiff_page_extent(TiffFile *file, TiffPage *page, const TiffEntry *fou
     {
         return tiff_fail(file, "YCbCr samples that YCbCrSubSampling thins are not supported");
     }
-    if (!lossless_jpeg && !packed && (bits != 8ULL) && (bits != 16ULL) && (bits != 32ULL))
+    if (!lossless_jpeg && !packed && (bits != 8ULL) && (bits != 16ULL) && (bits != 32ULL) && (bits != 64ULL))
     {
         return tiff_fail_number(file, "BitsPerSample", bits,
-                                "is not supported; only 8, 16 and 32 are, and 9 to 15 uncompressed");
+                                "is not supported; only 8, 16, 32 and 64 are, and 9 to 15 uncompressed");
     }
     if ((sample_format < 1ULL) || (sample_format > 3ULL) || ((sample_format == 3ULL) && (bits == 8ULL)))
     {
@@ -125,9 +125,14 @@ static int tiff_page_extent(TiffFile *file, TiffPage *page, const TiffEntry *fou
     {
         return tiff_fail_number(file, "Compression", compression, "is not supported");
     }
-    if ((page->predictor != 1ULL) && (page->predictor != 2ULL))
+    if ((page->predictor != 1ULL) && (page->predictor != 2ULL) && (page->predictor != 3ULL))
     {
         return tiff_fail_number(file, "Predictor", page->predictor, "is not supported");
+    }
+    // libtiff takes Predictor 3 for floating-point samples alone (libtiff 4.7.0, tif_predict.c, PredictorSetup)
+    if ((page->predictor == 3ULL) && (sample_format != 3ULL))
+    {
+        return tiff_fail_number(file, "SampleFormat", sample_format, "is not supported under Predictor 3");
     }
     // DNG tags that set the samples of a chunk in another order than its rows (DNG 1.7.1.0, Chapter 4). The reader
     // takes the order of rows alone
@@ -303,7 +308,18 @@ int tiff_page_chunks(TiffFile *file, const TiffPage *page, unsigned long long **
                                                         platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
     if ((*offsets == EMBED_NULL) || (*counts == EMBED_NULL))
     {
-        tiff_fail(file, "out of memory");
+        // the refusal gives back the table that the pool did give, and reads neither
+        if (*offsets != EMBED_NULL)
+        {
+            platform_cell_released(*offsets, platform_place_g_program_owner);
+        }
+        if (*counts != EMBED_NULL)
+        {
+            platform_cell_released(*counts, platform_place_g_program_owner);
+        }
+        *offsets = EMBED_NULL;
+        *counts = EMBED_NULL;
+        return tiff_fail(file, "out of memory");
     }
     tiff_entry_integers(file, &page->offsets, *offsets, chunks);
     tiff_entry_integers(file, &page->byte_counts, *counts, chunks);
@@ -486,6 +502,31 @@ static void tiff_undo_differencing(unsigned char *chunk, unsigned long long rows
     }
 }
 
+// Predictor 3 undone in each of `rows` rows (libtiff 4.7.0, tif_predict.c, fpAcc). Each byte of a row sums with the
+// byte `distance` before it. The row then holds a plane for each byte of a sample, the high byte first. Each sample
+// comes back low byte first, through `line`, which holds a row
+static void tiff_undo_float_differencing(unsigned char *chunk, unsigned long long rows, unsigned long long row_bytes,
+                                         unsigned int element_bytes, unsigned int distance, unsigned char *line)
+{
+    const unsigned long long count = row_bytes / element_bytes;
+    for (unsigned long long row = 0ULL; row < rows; row += 1ULL)
+    {
+        unsigned char *const bytes = &chunk[row * row_bytes];
+        for (unsigned long long at = distance; at < row_bytes; at += 1ULL)
+        {
+            bytes[at] = (unsigned char)(((unsigned int)bytes[at] + (unsigned int)bytes[at - distance]) & 0xFFu);
+        }
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = line, .src = bytes, .bytes = (embed_word)row_bytes);
+        for (unsigned long long sample = 0ULL; sample < count; sample += 1ULL)
+        {
+            for (unsigned int byte = 0u; byte < element_bytes; byte += 1u)
+            {
+                bytes[(sample * element_bytes) + byte] = line[((element_bytes - 1u - byte) * count) + sample];
+            }
+        }
+    }
+}
+
 unsigned long long tiff_packed_row_bytes(const TiffPage *page)
 {
     return ((page->chunk_width * page->bits) + 7ULL) / 8ULL;
@@ -598,7 +639,12 @@ int tiff_chunk_decode(TiffFile *file, const TiffPage *page, TiffScratch *scratch
         return tiff_fail_number(file, "a strip or tile under Compression", compression, "does not decode to its size");
     }
     scratch->chunk_bytes = (unsigned long long)produced;
-    tiff_chunk_turned(file, page, scratch->chunk, rows);
+    if ((page->predictor == 3ULL) &&
+        !tiff_reserve(file, &scratch->line, &scratch->line_capacity, page->chunk_width * page->chunk_element_bytes))
+    {
+        return file->reason == EMBED_NULL;
+    }
+    tiff_chunk_turned(file, page, scratch->chunk, rows, scratch->line);
     return file->reason == EMBED_NULL;
 }
 
@@ -615,10 +661,19 @@ EngineBytesDecode tiff_chunk_decoder(const TiffFile *file, unsigned long long co
     return (compression == 50000ULL) ? file->tools->decode[ENGINE_CODEC_ZSTD] : file->tools->decode[ENGINE_CODEC_ZLIB];
 }
 
-void tiff_chunk_turned(const TiffFile *file, const TiffPage *page, unsigned char *chunk, unsigned long long rows)
+void tiff_chunk_turned(const TiffFile *file, const TiffPage *page, unsigned char *chunk, unsigned long long rows,
+                       unsigned char *line)
 {
-    // a lossless JPEG decode and an unpack give their samples low byte first whatever the file's order (ljpeg.h)
     const unsigned int pixel = page->chunk_element_bytes / page->element_bytes;
+    // The planes of Predictor 3 hold the high byte first, whatever the file's order. libtiff swaps no byte of them
+    // (libtiff 4.7.0, tif_predict.c, PredictorSetupDecode)
+    if (page->predictor == 3ULL)
+    {
+        tiff_undo_float_differencing(chunk, rows, page->chunk_width * page->chunk_element_bytes, page->element_bytes,
+                                     pixel, line);
+        return;
+    }
+    // a lossless JPEG decode and an unpack give their samples low byte first whatever the file's order (ljpeg.h)
     if (file->big_endian && (page->element_bytes > 1u) && (page->compression != 7ULL) && (page->bits >= 16ULL))
     {
         tiff_swap(chunk, rows * page->chunk_width * pixel, page->element_bytes);

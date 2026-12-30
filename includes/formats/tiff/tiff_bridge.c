@@ -369,10 +369,48 @@ static void tiff_swap_back(unsigned char *chunk, unsigned long long elements, un
     }
 }
 
-// The chunk's samples as the file stores them. The read swapped the bytes and then summed the differences of the
-// first `rows` rows, and this undoes the two in turn
-static void tiff_stored_order(const TiffFile *file, const TiffPage *page, unsigned char *chunk, unsigned long long rows)
+// Predictor 3 in each of `rows` rows (libtiff 4.7.0, tif_predict.c, fpDiff). The bytes of each sample go to their
+// planes through `line`, which holds a row. Plane 0 takes the high byte of each sample, and the samples sit low byte
+// first. Then each byte, from the row's end, takes the difference from the byte `distance` before it
+static void tiff_redo_float_differencing(unsigned char *chunk, unsigned long long rows, unsigned long long row_bytes,
+                                         unsigned int element_bytes, unsigned int distance, unsigned char *line)
 {
+    const unsigned long long count = row_bytes / element_bytes;
+    for (unsigned long long row = 0ULL; row < rows; row += 1ULL)
+    {
+        unsigned char *const bytes = &chunk[row * row_bytes];
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = line, .src = bytes, .bytes = (embed_word)row_bytes);
+        for (unsigned long long sample = 0ULL; sample < count; sample += 1ULL)
+        {
+            for (unsigned int byte = 0u; byte < element_bytes; byte += 1u)
+            {
+                bytes[((element_bytes - 1u - byte) * count) + sample] = line[(sample * element_bytes) + byte];
+            }
+        }
+        for (unsigned long long at = row_bytes; at > distance; at -= 1ULL)
+        {
+            bytes[at - 1ULL] =
+                (unsigned char)(((unsigned int)bytes[at - 1ULL] - (unsigned int)bytes[at - 1ULL - distance]) & 0xFFu);
+        }
+    }
+}
+
+// The chunk's samples as the file stores them. The read swapped the bytes and then summed the differences of the
+// first `rows` rows, and this undoes the two in turn. Under Predictor 3 the read turned planes to samples, and this
+// turns them back through the scratch's row. 0 where the pool gives no room for the row
+static int tiff_stored_order(TiffFile *file, const TiffPage *page, TiffScratch *scratch, unsigned char *chunk,
+                             unsigned long long rows)
+{
+    if (page->predictor == 3ULL)
+    {
+        const unsigned long long row_bytes = page->chunk_width * page->chunk_element_bytes;
+        if (tiff_reserve(file, &scratch->line, &scratch->line_capacity, row_bytes))
+        {
+            tiff_redo_float_differencing(chunk, rows, row_bytes, page->element_bytes,
+                                         page->chunk_element_bytes / page->element_bytes, scratch->line);
+        }
+        return file->reason == EMBED_NULL;
+    }
     if (page->predictor == 2ULL)
     {
         tiff_redo_differencing(chunk, rows, page->chunk_width * page->chunk_element_bytes, page->element_bytes,
@@ -383,6 +421,7 @@ static void tiff_stored_order(const TiffFile *file, const TiffPage *page, unsign
         tiff_swap_back(chunk, rows * page->chunk_width * (page->chunk_element_bytes / page->element_bytes),
                        page->element_bytes);
     }
+    return file->reason == EMBED_NULL;
 }
 
 // 1 where a chunk of `compression` comes back from its samples and a record of tiff_replay.c: LZW, PackBits and zstd
@@ -528,7 +567,10 @@ static int tiff_deflate_found(TiffFile *file, const TiffPage *page, TiffScratch 
         return 0;
     }
     EMBED_CALL(memor.cpy, MemoriaCfg, .dst = scratch->inflated, .src = scratch->chunk, .bytes = (embed_word)data_bytes);
-    tiff_stored_order(file, page, scratch->inflated, rows);
+    if (!tiff_stored_order(file, page, scratch, scratch->inflated, rows))
+    {
+        return 0;
+    }
     const long long written = tiff_deflate_matched(scratch, data_bytes, bytes);
     if (written == ENGINE_BYTES_ERROR)
     {
@@ -575,7 +617,10 @@ static int tiff_replay_found(TiffFile *file, const TiffPage *page, TiffScratch *
         return 0;
     }
     EMBED_CALL(memor.cpy, MemoriaCfg, .dst = scratch->inflated, .src = scratch->chunk, .bytes = (embed_word)data_bytes);
-    tiff_stored_order(file, page, scratch->inflated, rows);
+    if (!tiff_stored_order(file, page, scratch, scratch->inflated, rows))
+    {
+        return 0;
+    }
     long long recipe = -1LL;
     if (page->compression == 5ULL)
     {
@@ -676,7 +721,10 @@ static int tiff_deflate_encode(TiffFile *file, const TiffPage *page, TiffScratch
     {
         return tiff_fail(file, "a Deflate chunk's part does not hold its writer's settings");
     }
-    tiff_stored_order(file, page, scratch->chunk, rows);
+    if (!tiff_stored_order(file, page, scratch, scratch->chunk, rows))
+    {
+        return 0;
+    }
     const DeflateZlibRecipe recipe = {other[0], other[1], other[2], other[3]};
     const long long written =
         tiff_deflate_written(scratch->chunk, data_bytes, target, bytes, EMBED_NULL, 0ULL, &recipe);
@@ -722,7 +770,10 @@ int tiff_chunk_encode(TiffFile *file, const TiffPage *page, TiffScratch *scratch
         {
             return tiff_fail(file, "an uncompressed chunk's part does not fill its strip or tile");
         }
-        tiff_stored_order(file, page, scratch->chunk, rows);
+        if (!tiff_stored_order(file, page, scratch, scratch->chunk, rows))
+        {
+            return 0;
+        }
         EMBED_CALL(memor.cpy, MemoriaCfg, .dst = target, .src = scratch->chunk, .bytes = (embed_word)data_bytes);
         if (extra > 0ULL)
         {
@@ -736,7 +787,10 @@ int tiff_chunk_encode(TiffFile *file, const TiffPage *page, TiffScratch *scratch
     }
     if (tiff_compression_replayed(page->compression))
     {
-        tiff_stored_order(file, page, scratch->chunk, rows);
+        if (!tiff_stored_order(file, page, scratch, scratch->chunk, rows))
+        {
+            return 0;
+        }
         long long written = -1LL;
         if (page->compression == 5ULL)
         {
@@ -774,6 +828,7 @@ void tiff_scratch_release(TiffScratch *scratch)
     platform_text_ended(&scratch->parts);
     platform_cell_released(scratch->recipe, platform_place_g_program_owner);
     platform_cell_released(scratch->inflated, platform_place_g_program_owner);
+    platform_cell_released(scratch->line, platform_place_g_program_owner);
     EMBED_CALL(memor.set, MemoriaCfg, .dst = scratch, .bytes = EMBED_SIZEOF(*scratch), .val = 0);
 }
 

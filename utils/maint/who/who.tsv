@@ -874,3 +874,6 @@ number	source
 0x0369	deps/export/utils/test/includes/formats/mpeg4/test_mpeg4/test_mpeg4.c
 0x036a	deps/export/utils/test/includes/formats/mpeg4/test_mpeg4/unity_runner.c
 0x036b	utils/test/includes/codecs/deflate/deflate_libdeflate_check.c
+0x036c	deps/export/utils/test/includes/platform/windows/test_platform_windows/test_platform_windows.c
+0x036d	deps/export/utils/test/includes/platform/windows/test_platform_windows/unity_runner.c
+0x036e	utils/test/includes/formats/tiff/tiff_values_check.c
