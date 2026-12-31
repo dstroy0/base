@@ -117,9 +117,9 @@ static void run_test(UnityTestFunction func, const char* name, UNITY_LINE_TYPE l
   run_test(test_a_long_text_goes_both_ways_in_pieces, "test_a_long_text_goes_both_ways_in_pieces", 189);
   run_test(test_files_go_as_a_file_manager_puts_them, "test_files_go_as_a_file_manager_puts_them", 229);
   run_test(test_files_come_from_another_program_with_a_cut_or_without_a_word_of_it, "test_files_come_from_another_program_with_a_cut_or_without_a_word_of_it", 249);
-  run_test(test_units_of_two_bytes_go_both_ways, "test_units_of_two_bytes_go_both_ways", 269);
-  run_test(test_a_cleared_clipboard_holds_nothing, "test_a_cleared_clipboard_holds_nothing", 297);
-  run_test(test_no_call_works_with_no_display, "test_no_call_works_with_no_display", 308);
+  run_test(test_units_of_two_bytes_go_both_ways, "test_units_of_two_bytes_go_both_ways", 275);
+  run_test(test_a_cleared_clipboard_holds_nothing, "test_a_cleared_clipboard_holds_nothing", 303);
+  run_test(test_no_call_works_with_no_display, "test_no_call_works_with_no_display", 314);
 
   return UNITY_END();
 }
