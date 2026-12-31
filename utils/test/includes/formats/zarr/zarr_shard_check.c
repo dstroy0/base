@@ -15,8 +15,8 @@
 #include "codecs/zip/zip.h"
 #include "codecs/zstd/zstd_libzstd.h"
 #include "formats/zarr/zarr.h"
-#include "platform/platform.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 
 #define CHECK_MEMBERS 32u
 #define CHECK_MEMBER_BYTES 4096u
@@ -695,6 +695,98 @@ static void check_n5(const char *root)
     check_side_release(&side);
 }
 
+#define CHECK_RELEASE_ROWS 32u
+#define CHECK_RELEASE_COLUMNS 64u
+#define CHECK_RELEASE_BYTES (CHECK_RELEASE_ROWS * CHECK_RELEASE_COLUMNS)
+
+// A store of one zstd chunk that the release `release` wrote at `level`, with a checksum or none, compared with what
+// its shard writes back. The record must name a release that writes the frame, and the image must give the file again.
+// `*apart` counts the frames that the first release does not write
+static int check_release(const char *root, const unsigned char *image, int level, unsigned int checksum,
+                         unsigned int release, unsigned int *apart)
+{
+    static unsigned char s_frame[CHECK_MEMBER_BYTES];
+    static unsigned char s_other[CHECK_MEMBER_BYTES];
+    ZstdLibzstdRequest encode = {image, CHECK_RELEASE_BYTES,           s_frame, EMBED_SIZEOF(s_frame), EMBED_NULL,
+                                 0ULL,  {level, checksum, release, 0u}};
+    const long long size = zstd_libzstd_encode(&encode);
+    if (size < 0LL)
+    {
+        // the writer has some searches of 1.4.5 alone, and refuses its other levels
+        return release == ZSTD_LIBZSTD_RELEASE_145;
+    }
+    encode.out = s_other;
+    encode.recipe.release = ZSTD_LIBZSTD_RELEASE_156;
+    const int same =
+        (zstd_libzstd_encode(&encode) == size) &&
+        (EMBED_CALL(memor.cmp, MemoriaCfg, .src = s_frame, .other = s_other, .bytes = (embed_word)size) == 0);
+    *apart += same ? 0u : 1u;
+    ZarrLayout layout;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &layout, .bytes = EMBED_SIZEOF(layout), .val = 0);
+    layout.format = ZARR_FORMAT_V3;
+    layout.extent.rank = 2u;
+    layout.extent.sizes[0] = CHECK_RELEASE_ROWS;
+    layout.extent.sizes[1] = CHECK_RELEASE_COLUMNS;
+    layout.extent.element_bytes = 1u;
+    layout.extent.axes[0] = 'y';
+    layout.extent.axes[1] = 'x';
+    layout.chunk[0] = CHECK_RELEASE_ROWS;
+    layout.chunk[1] = CHECK_RELEASE_COLUMNS;
+    layout.separator = '/';
+    layout.prefixed = 1u;
+    layout.chain.count = 1u;
+    layout.chain.codec[0] = ENGINE_CODEC_ZSTD;
+    layout.chain.zstd_level = level;
+    layout.chain.zstd_checksum = checksum;
+    layout.order[1] = 1u;
+    const ZarrShardArray array = {"r", &layout, 0ULL, -1, {0ULL}};
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    EngineSideBytes side;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &side, .bytes = EMBED_SIZEOF(side), .val = 0);
+    const ZarrShardRequest request = {root, &array, 1u, &side, &error};
+    int ok = check_file(root, "r/c/0/0", s_frame, (unsigned long long)size) && (zarr_shard_side(&request) == 0L) &&
+             (side.leaves == 1ULL) && (side.pixel_stored[0] == CHECK_RELEASE_BYTES);
+    ZarrShardWriter writer;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &writer, .bytes = EMBED_SIZEOF(writer), .val = 0);
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &s_sink, .bytes = EMBED_SIZEOF(s_sink), .val = 0);
+    ok = ok && (zarr_shard_begun(&writer, &side, check_sunk, EMBED_NULL, &error) == 0L) &&
+         (zarr_shard_image(&writer, image, CHECK_RELEASE_BYTES, &error) == 0L) &&
+         (zarr_shard_ended(&writer, &error) == size) && check_given(root, &side);
+    zarr_shard_released(&writer);
+    check_side_release(&side);
+    return ok;
+}
+
+// The stores that each release of libzstd writes, at a level of each search
+static void check_releases(const char *root)
+{
+    static const char *const names[ZSTD_LIBZSTD_RELEASES] = {"1.5.6", "1.5.7", "1.5.5", "1.5.4", "1.5.2", "1.4.5"};
+    static const int levels[6] = {1, 3, 5, 8, 13, 17};
+    static unsigned char s_image[CHECK_RELEASE_BYTES];
+    unsigned int seed = 11u;
+    for (unsigned int at = 0u; at < CHECK_RELEASE_BYTES; at += 1u)
+    {
+        // runs that come again at uneven distances, with a changed byte here and there
+        seed = (seed * 1103515245u) + 12345u;
+        const unsigned int back = 17u + ((at / 97u) * 13u);
+        const int again = (at > back) && (((seed >> 16u) % 9u) != 0u);
+        s_image[at] = again ? s_image[at - back] : (unsigned char)('a' + ((seed >> 20u) % 12u));
+    }
+    for (unsigned int release = 0u; release < ZSTD_LIBZSTD_RELEASES; release += 1u)
+    {
+        unsigned int apart = 0u;
+        int ok = 1;
+        for (unsigned int each = 0u; each < 12u; each += 1u)
+        {
+            ok = check_release(root, s_image, levels[each / 2u], each % 2u, release, &apart) && ok;
+        }
+        check_line(names[release], "a store that this release of libzstd wrote comes back", ok);
+        check_line(names[release], "the first release alone writes no frame of its own",
+                   (apart == 0u) == (release == ZSTD_LIBZSTD_RELEASE_156));
+    }
+}
+
 // One record of the sparse checks: a raw chunk of zeros, a byte an element, of one array with a c axis and two others
 typedef struct
 {
@@ -926,6 +1018,9 @@ int program_main(int count, char **words)
     char n5[CHECK_PATH];
     check_path(n5, words[1], "n5");
     check_n5(n5);
+    char releases[CHECK_PATH];
+    check_path(releases, words[1], "releases");
+    check_releases(releases);
     check_grids();
     check_sparse();
 

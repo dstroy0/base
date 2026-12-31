@@ -617,9 +617,10 @@ static int zarr_shard_released_by(const ZarrShardRequest *request, const char *c
         unsigned int matched = 0u;
         for (unsigned int one = 0u; one < ZSTD_LIBZSTD_RELEASES; one += 1u)
         {
-            // Explicit casts narrow the level and the checksum, which zarr_shard_recorded takes from the layout
+            // Explicit casts narrow the level and the checksum, which zarr_shard_recorded takes from the layout. The
+            // checksum is the lowest bit of its word, under the flags of N5 and the version
             const ZstdLibzstdRecipe recipe = {(int)(long long)zarr_shard_word(record, 1ULL),
-                                              (unsigned int)zarr_shard_word(record, 2ULL), one, 0u};
+                                              (unsigned int)(zarr_shard_word(record, 2ULL) & 1ULL), one, 0u};
             const ZstdLibzstdRequest encode = {raw, raw_bytes, EMBED_NULL, 0ULL, scratch, size, recipe};
             matched |= (zstd_libzstd_encode(&encode) == (long long)size) ? (1u << one) : 0u;
         }
