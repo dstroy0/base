@@ -26,21 +26,24 @@
 // The bytes of one read at max, which the mount option max_read sets. A reply holds them after its head
 #define MOUNT_READ_MAX 131072u
 
-// The bytes of one request at max. The kernel refuses a read of the descriptor below FUSE_MIN_READ_BUFFER, or below
-// the head of a write and the max_write of the reply to INIT
-#define MOUNT_REQUEST_MAX 65536u
-#define MOUNT_WRITE_MAX 4096u
+// The bytes of one write at max, and those of one request, which holds a write after its two heads. The kernel refuses
+// a read of the descriptor below FUSE_MIN_READ_BUFFER, or below those heads and the max_write of the reply to INIT
+#define MOUNT_WRITE_MAX 131072u
+#define MOUNT_REQUEST_MAX (MOUNT_WRITE_MAX + 4096u)
 
 // the protocol of FUSE spoken: 7.23 laid out fuse_init_out as it is now, and the mount asks for no later feature
 #define MOUNT_MINOR_LEAST 23u
 #define MOUNT_MINOR 31u
 
-// the seconds that the kernel keeps a name and its attributes. The tree never changes while the mount serves it
+// The seconds that the kernel keeps a name and its attributes. No name changes while the mount serves the tree. A size
+// changes by a write or a resize through the kernel alone, and the kernel then takes the new one
 #define MOUNT_VALID_SECONDS 86400ULL
 
-// the kinds of a node and the modes of the system: a folder read and searched by all, a file read by all
+// The kinds of a node and the modes of the system. All users read and search a folder, and read a file. The owner alone
+// writes a file of a program that takes writes
 #define MOUNT_MODE_FOLDER 0040555u
 #define MOUNT_MODE_FILE 0100444u
+#define MOUNT_MODE_FILE_WRITTEN 0100644u
 #define MOUNT_DIRENT_FOLDER 4u
 #define MOUNT_DIRENT_FILE 8u
 
@@ -79,6 +82,7 @@ typedef struct
     MountNode *nodes;
     unsigned long long node_count;
     unsigned long long *opened;
+    unsigned long long *sizes; // the size of each file now
     unsigned char *request;
     unsigned char *reply;
     MountWaiting *waiting;
@@ -170,7 +174,10 @@ static int mount_tree_made(MountCtx *ctx)
     ctx->opened = (unsigned long long *)platform_cell_cleared((embed_word)mount->file_count + 1u,
                                                               EMBED_SIZEOF(unsigned long long),
                                                               platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
-    if ((ctx->nodes == EMBED_NULL) || (ctx->opened == EMBED_NULL))
+    ctx->sizes = (unsigned long long *)platform_cell_cleared((embed_word)mount->file_count + 1u,
+                                                             EMBED_SIZEOF(unsigned long long),
+                                                             platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+    if ((ctx->nodes == EMBED_NULL) || (ctx->opened == EMBED_NULL) || (ctx->sizes == EMBED_NULL))
     {
         return mount_failed(ctx, "the pool could not hold the tree of ", "the mount");
     }
@@ -179,6 +186,7 @@ static int mount_tree_made(MountCtx *ctx)
     for (unsigned long long file = 0ULL; file < mount->file_count; file += 1ULL)
     {
         const char *const path = mount->files[file].path;
+        ctx->sizes[file] = mount->files[file].bytes;
         const embed_word length =
             EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = path, .cap = PLATFORM_TEXT_TO_TERMINATOR);
         unsigned long long folder = MOUNT_ROOT;
@@ -210,6 +218,13 @@ static int mount_tree_made(MountCtx *ctx)
     return 1;
 }
 
+// 1 where the program takes writes
+static int mount_writable(const MountCtx *ctx)
+{
+    return (ctx->mount->written != EMBED_NULL) && (ctx->mount->resized != EMBED_NULL) &&
+           (ctx->mount->synced != EMBED_NULL);
+}
+
 // one reply: the head, then `count` bytes of payload that lie after it in ctx->reply. A negative `error` is an errno
 // and carries no payload
 static void mount_replied(const MountCtx *ctx, unsigned long long unique, int error, embed_word count)
@@ -237,9 +252,9 @@ static void mount_attr(const MountCtx *ctx, unsigned long long node, struct fuse
     const MountNode *const it = &ctx->nodes[node];
     const int folder = (it->file == ~0ULL);
     attr->ino = node;
-    attr->size = folder ? 0ULL : ctx->mount->files[it->file].bytes;
+    attr->size = folder ? 0ULL : ctx->sizes[it->file];
     attr->blocks = (attr->size + 511ULL) / 512ULL;
-    attr->mode = folder ? MOUNT_MODE_FOLDER : MOUNT_MODE_FILE;
+    attr->mode = folder ? MOUNT_MODE_FOLDER : (mount_writable(ctx) ? MOUNT_MODE_FILE_WRITTEN : MOUNT_MODE_FILE);
     attr->nlink = folder ? 2u : 1u;
     attr->uid = ctx->user;
     attr->gid = ctx->group;
@@ -285,8 +300,9 @@ static void mount_getattr(const MountCtx *ctx, const struct fuse_in_header *in)
     mount_replied(ctx, in->unique, 0, EMBED_SIZEOF(*out));
 }
 
-// An open of a file read only. The first open of each file calls the program's `opened`. The page cache keeps what a
-// read gave, as the file never changes
+// An open of a file, for a write only where the program takes writes. The first open of each file calls the program's
+// `opened`. The page cache keeps what a read gave. The file changes through the kernel alone, which puts each write in
+// that cache too
 static void mount_open(MountCtx *ctx, const struct fuse_in_header *in, const struct fuse_open_in *open)
 {
     const int known = mount_node_known(ctx, in->nodeid);
@@ -296,7 +312,7 @@ static void mount_open(MountCtx *ctx, const struct fuse_in_header *in, const str
         mount_replied(ctx, in->unique, known ? -KERNEL_EISDIR : -KERNEL_ENOENT, 0u);
         return;
     }
-    if ((open->flags & (unsigned int)KERNEL_O_ACCMODE) != (unsigned int)KERNEL_O_RDONLY)
+    if (!mount_writable(ctx) && ((open->flags & (unsigned int)KERNEL_O_ACCMODE) != (unsigned int)KERNEL_O_RDONLY))
     {
         mount_replied(ctx, in->unique, -KERNEL_EROFS, 0u);
         return;
@@ -318,7 +334,7 @@ static void mount_open(MountCtx *ctx, const struct fuse_in_header *in, const str
 static int mount_read_answered(MountCtx *ctx, unsigned long long unique, unsigned long long file, unsigned long long at,
                                unsigned int count)
 {
-    const unsigned long long bytes = ctx->mount->files[file].bytes;
+    const unsigned long long bytes = ctx->sizes[file];
     const unsigned long long left = (at < bytes) ? (bytes - at) : 0ULL;
     const unsigned long long given = (left < (unsigned long long)count) ? left : (unsigned long long)count;
     if (given == 0ULL)
@@ -396,6 +412,71 @@ static void mount_interrupt(MountCtx *ctx, const struct fuse_interrupt_in *inter
     }
 }
 
+// A write of the bytes after its head. The size grows where the write ends past it. The reply gives the count written
+static void mount_write(const MountCtx *ctx, const struct fuse_in_header *in, const struct fuse_write_in *write,
+                        embed_word body_bytes)
+{
+    const unsigned long long file = write->fh;
+    // the kernel gives each byte that the head counts. An offset past 63 bits is no place in a file of Linux
+    if ((file >= ctx->mount->file_count) || (write->size > MOUNT_WRITE_MAX) ||
+        ((body_bytes - EMBED_SIZEOF(*write)) < write->size) || (write->offset > (~0ULL >> 1u) - MOUNT_WRITE_MAX))
+    {
+        mount_replied(ctx, in->unique, -KERNEL_EIO, 0u);
+        return;
+    }
+    if (!mount_writable(ctx))
+    {
+        mount_replied(ctx, in->unique, -KERNEL_EROFS, 0u);
+        return;
+    }
+    // Explicit cast reads the bytes that lie after the head of the write
+    const unsigned char *const bytes = (const unsigned char *)(const void *)(write + 1);
+    if ((write->size != 0u) && (ctx->mount->written(ctx->mount->context, file, write->offset, bytes, write->size) == 0))
+    {
+        mount_replied(ctx, in->unique, -KERNEL_EIO, 0u);
+        return;
+    }
+    const unsigned long long end = write->offset + write->size;
+    ctx->sizes[file] = ((write->size != 0u) && (end > ctx->sizes[file])) ? end : ctx->sizes[file];
+    struct fuse_write_out *const out = (struct fuse_write_out *)mount_payload(ctx);
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = out, .bytes = EMBED_SIZEOF(*out), .val = 0);
+    out->size = write->size;
+    mount_replied(ctx, in->unique, 0, EMBED_SIZEOF(*out));
+}
+
+// The attributes of a node set. A size goes to the program. The mount takes the times and keeps none of them, as a copy
+// of a file sets them after its bytes. It refuses an owner or a mode, which it cannot keep
+static void mount_setattr(const MountCtx *ctx, const struct fuse_in_header *in, const struct fuse_setattr_in *set)
+{
+    const int known = mount_node_known(ctx, in->nodeid);
+    const unsigned long long file = known ? ctx->nodes[in->nodeid].file : ~0ULL;
+    int error = (file != ~0ULL) ? 0 : (known ? -KERNEL_EPERM : -KERNEL_ENOENT);
+    error = ((error == 0) && !mount_writable(ctx)) ? -KERNEL_EROFS : error;
+    error = ((error == 0) && ((set->valid & (FATTR_MODE | FATTR_UID | FATTR_GID)) != 0u)) ? -KERNEL_EPERM : error;
+    if ((error == 0) && ((set->valid & FATTR_SIZE) != 0u) && (set->size != ctx->sizes[file]))
+    {
+        // a resize by a path comes with no open before it
+        const int opened = (ctx->opened[file] != 0ULL) || (ctx->mount->opened(ctx->mount->context, file) != 0);
+        ctx->opened[file] = opened ? 1ULL : 0ULL;
+        error = (opened && (ctx->mount->resized(ctx->mount->context, file, set->size) != 0)) ? 0 : -KERNEL_EIO;
+        ctx->sizes[file] = (error == 0) ? set->size : ctx->sizes[file];
+    }
+    if (error != 0)
+    {
+        mount_replied(ctx, in->unique, error, 0u);
+        return;
+    }
+    mount_getattr(ctx, in);
+}
+
+// the writes of a file sent to the storage device by the program
+static void mount_fsync(const MountCtx *ctx, const struct fuse_in_header *in, unsigned long long file)
+{
+    const int sent = !mount_writable(ctx) ||
+                     ((file < ctx->mount->file_count) && (ctx->mount->synced(ctx->mount->context, file) != 0));
+    mount_replied(ctx, in->unique, sent ? 0 : -KERNEL_EIO, 0u);
+}
+
 // The entries of a folder from the place `read->offset`: ".", "..", then its children in their order. Each entry
 // names the place of the next, and the reply holds as many whole entries as fit `read->size`
 static void mount_readdir(const MountCtx *ctx, const struct fuse_in_header *in, const struct fuse_read_in *read)
@@ -466,8 +547,8 @@ static void mount_statfs(const MountCtx *ctx, const struct fuse_in_header *in)
     mount_replied(ctx, in->unique, 0, EMBED_SIZEOF(*out));
 }
 
-// The reply to INIT: the protocol the mount speaks, with no feature asked for. 1, or 0 where the kernel speaks no
-// protocol that lays out fuse_init_out as the mount does
+// The reply to INIT: the protocol that the mount speaks. It asks for one feature, a write past one page. 1, or 0 where
+// the kernel speaks no protocol that lays out fuse_init_out as the mount does
 static int mount_init(MountCtx *ctx, const struct fuse_in_header *in, const struct fuse_init_in *init)
 {
     if ((init->major != FUSE_KERNEL_VERSION) || (init->minor < MOUNT_MINOR_LEAST))
@@ -480,6 +561,7 @@ static int mount_init(MountCtx *ctx, const struct fuse_in_header *in, const stru
     out->major = FUSE_KERNEL_VERSION;
     out->minor = (init->minor < MOUNT_MINOR) ? init->minor : MOUNT_MINOR;
     out->max_readahead = init->max_readahead;
+    out->flags = init->flags & (embed_u32)FUSE_BIG_WRITES;
     out->max_write = MOUNT_WRITE_MAX;
     out->time_gran = 1u;
     mount_replied(ctx, in->unique, 0, EMBED_SIZEOF(*out));
@@ -536,6 +618,39 @@ static int mount_request(MountCtx *ctx, embed_word bytes)
             return MOUNT_GOES_ON;
         }
         break;
+    case FUSE_WRITE:
+        if (body_bytes >= EMBED_SIZEOF(struct fuse_write_in))
+        {
+            mount_write(ctx, in, (const struct fuse_write_in *)(const void *)body, body_bytes);
+            return MOUNT_GOES_ON;
+        }
+        break;
+    case FUSE_SETATTR:
+        if (body_bytes >= EMBED_SIZEOF(struct fuse_setattr_in))
+        {
+            mount_setattr(ctx, in, (const struct fuse_setattr_in *)(const void *)body);
+            return MOUNT_GOES_ON;
+        }
+        break;
+    case FUSE_FSYNC:
+        if (body_bytes >= EMBED_SIZEOF(struct fuse_fsync_in))
+        {
+            mount_fsync(ctx, in, ((const struct fuse_fsync_in *)(const void *)body)->fh);
+            return MOUNT_GOES_ON;
+        }
+        break;
+    case FUSE_CREATE:
+    case FUSE_MKNOD:
+    case FUSE_MKDIR:
+    case FUSE_SYMLINK:
+    case FUSE_LINK:
+    case FUSE_UNLINK:
+    case FUSE_RMDIR:
+    case FUSE_RENAME:
+    case FUSE_RENAME2:
+        // the names of the tree are the program's, and no reader changes them
+        mount_replied(ctx, in->unique, -KERNEL_EPERM, 0u);
+        return MOUNT_GOES_ON;
     case FUSE_READDIR:
         if (body_bytes >= EMBED_SIZEOF(struct fuse_read_in))
         {
@@ -625,9 +740,14 @@ static int mount_device_taken(MountCtx *ctx, const char *folder)
     char given[24];
     mount_decimal(given, (unsigned int)ends[0]);
     const PlatformSetting settings[1] = {{"_FUSE_COMMFD", given}};
-    const char *const words[] = {
-        "fusermount3", "-o",   "ro,nosuid,nodev,max_read=131072,fsname=" PROGRAM_NAME ",subtype=" PROGRAM_NAME,
-        "--",          folder, EMBED_NULL};
+    const char *const words[] = {"fusermount3",
+                                 "-o",
+                                 mount_writable(ctx)
+                                     ? "rw,nosuid,nodev,max_read=131072,fsname=" PROGRAM_NAME ",subtype=" PROGRAM_NAME
+                                     : "ro,nosuid,nodev,max_read=131072,fsname=" PROGRAM_NAME ",subtype=" PROGRAM_NAME,
+                                 "--",
+                                 folder,
+                                 EMBED_NULL};
     PlatformStart start;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &start, .bytes = EMBED_SIZEOF(start), .val = 0);
     start.words = words;
@@ -743,6 +863,7 @@ int platform_mount_served(PlatformMount *mount, const char *folder, VerbaLinea *
     platform_cell_released(ctx.waiting, platform_place_g_program_owner);
     platform_cell_released(ctx.reply, platform_place_g_program_owner);
     platform_cell_released(ctx.request, platform_place_g_program_owner);
+    platform_cell_released(ctx.sizes, platform_place_g_program_owner);
     platform_cell_released(ctx.opened, platform_place_g_program_owner);
     platform_cell_released(ctx.nodes, platform_place_g_program_owner);
     return served;

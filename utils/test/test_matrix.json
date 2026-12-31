@@ -40,6 +40,17 @@
         "includes/formats/dicom"
       ]
     },
+    "mount_write": {
+      "desc": "A folder that takes writes through FUSE, held to a plain folder of the disk: drawn writes, resizes and reads, a map, a copy, and what it refuses.",
+      "script": "utils/test/includes/platform/posix/linux/mount_write_check.sh",
+      "src": [
+        "+<../includes/platform/posix/linux/linux_mount.c>",
+        "+<../includes/platform/platform_mount.h>"
+      ],
+      "tests": [
+        "includes/platform/posix/linux"
+      ]
+    },
     "krep_stack": {
       "desc": "A shard as a stack of parts: each push, a push that stopped at any byte, a changed byte, and a part that lies inside another.",
       "script": "utils/test/includes/file_defs/krep/krep_stack_check.sh",
