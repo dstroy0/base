@@ -836,7 +836,9 @@ int krep_shard_begun(const char *path, unsigned int parent, EngineError *error)
     unsigned char head[KREP_HEAD_BYTES + (4u * KSH_HEAD_LIMBS) + 1u];
     VerbaLinea line = mmgr_line_over((char *)head, EMBED_SIZEOF(head));
     const unsigned int limbs[KSH_HEAD_LIMBS] = {KSH_FORMAT_PARTS, parent};
+    // a resumed shard holds its lock and its kept bytes until krep_shard_ended, and no other shard starts before that
     if (!KREP_CHECK(krep_store_whole() == 0, path, error, ENGINE_ERROR_REQUEST) ||
+        !KREP_CHECK(s_krep_shard.resumed == 0, path, error, ENGINE_ERROR_REQUEST) ||
         !KREP_IO(krep_head_write(&line, KREP_TYPE_SHARD) != 0, &line, error) ||
         !KREP_IO(krep_limbs_write(&line, limbs, KSH_HEAD_LIMBS) != 0, &line, error))
     {
@@ -891,7 +893,8 @@ int krep_shard_appended(const char *path, const KrepShardPart *part, EngineError
 static int krep_shard_given(const char *path, int ok, EngineError *error)
 {
     int sent = ok && krep_shard_synced(path, error);
-    if (sent == 0)
+    // with no path the call can cut no file, and the next open of the shard finds the pushes after the last sync
+    if ((sent == 0) && (path != EMBED_NULL))
     {
         (void)platform_file_cut(path, s_krep_shard.kept);
     }
@@ -905,7 +908,7 @@ int krep_shard_ended(const char *path, int whole, EngineError *error)
     int ok = KREP_CHECK(path != EMBED_NULL, &path, error, ENGINE_ERROR_REQUEST) && (whole != 0) &&
              KREP_CHECK(s_krep_shard.open != 0, path, error, ENGINE_ERROR_LOGIC);
     // a resumed shard holds its lock until here, a failed push or a null path included
-    if ((s_krep_shard.resumed != 0) && (path != EMBED_NULL))
+    if (s_krep_shard.resumed != 0)
     {
         ok = krep_shard_given(path, ok, error);
     }

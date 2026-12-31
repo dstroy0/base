@@ -156,8 +156,8 @@ extern "C"
         unsigned long long at; // where the part's bytes start in the file, on an index.
     } KrepShardPart;
 
-    // A shard begun at `path`: its head, its format and its parent's format (KrepParent), with no part yet. 1, or
-    // 0 with the error set
+    // A shard begun at `path`: its head, its format and its parent's format (KrepParent), with no part yet. The call
+    // refuses while a shard that krep_shard_resumed opened has no end. 1, or 0 with the error set
     int krep_shard_begun(const char *path, unsigned int parent, EngineError *error);
 
     // `part` pushed after the parts before it: its tag, its bytes and its tag again (ksh.h). After a push that failed
@@ -182,8 +182,12 @@ extern "C"
     // with the error set
     int krep_shard_synced(const char *path, EngineError *error);
 
-    // The last part of a resumed shard taken off, with every byte before it as it was. The shard keeps its head. 1, or
-    // 0 with the error set where the shard has no part
+    // The last part of a resumed shard taken off, with every byte before it as it was. The shard keeps its head. A pop
+    // is final: the file loses the part at once, a part that a sync kept too, and no end gives it back.
+    //
+    // A writer that changes the construction set pushes the new one after the old one. It never pops the old one first,
+    // as a stop before the new one would leave parts that no set names. 1, or 0 with the error set where the shard has
+    // no part
     int krep_shard_popped(const char *path, EngineError *error);
 
     // The parts of the shard at `path`, found from its head and its tags alone, each read by its place in the file. A

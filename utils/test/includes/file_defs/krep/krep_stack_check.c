@@ -318,6 +318,20 @@ static void check_writes(const char *path, const char *cut)
     check("the lock goes back at the end", krep_shard_ended(path, 1, &error) && platform_file_locked(path, &lock) &&
                                                !krep_shard_popped(path, &error) && !krep_shard_synced(path, &error));
     platform_file_unlocked(lock);
+    // The resumed shard stays as it is through a begin of another, and the other file is not there after it
+    (void)platform_file_removed(cut);
+    int apart =
+        check_resumed(path, 2u) && check_pushed(path, 2u) && krep_shard_synced(path, &error) && check_pushed(path, 3u);
+    apart =
+        apart && !krep_shard_begun(cut, 1u, &error) && (check_size(cut) == 0ULL) && !platform_file_locked(path, &lock);
+    apart = apart && !krep_shard_ended(path, 0, &error) && check_same(path, ends[3]) && check_begun(cut, 1u);
+    check("no shard starts while a resumed one has no end", apart);
+    int given = check_resumed(path, 3u) && check_pushed(path, 3u) && !krep_shard_ended(EMBED_NULL, 1, &error);
+    given = given && platform_file_locked(path, &lock);
+    platform_file_unlocked(lock);
+    check("an end with no path gives the lock back, and the shard opens again",
+          given && check_resumed(path, 4u) && krep_shard_popped(path, &error) && krep_shard_popped(path, &error) &&
+              !krep_shard_ended(path, 0, &error) && check_same(path, ends[2]));
     krep_disk_sealing(1);
     const int sealed = !check_resumed(path, 2u);
     krep_disk_sealing(0);
