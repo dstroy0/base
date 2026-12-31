@@ -69,7 +69,8 @@ int command_line_registry_user_value(const OutCapacityCtx *args);
 int command_line_registry_set_user_value(const ErrMsgNameCtx *args);
 // every open program, told that the environment changed
 void registry_announce(void);
-// the %NAME% parts of a text, expanded
+// The %NAME% parts of a text, expanded into `out`, sized for `capacity`. Where the text does not fit, `out` takes an
+// empty text
 void command_line_registry_expand(const OutCtx *args);
 
 // the folder `root` and all under it, watched by the system (platform/windows_watch.c, platform/posix_watch.c). The

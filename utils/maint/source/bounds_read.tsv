@@ -2,8 +2,6 @@
 # separated, are the path, the function, the place and the text. Then come the copy's order among the same four and
 # the verdict, bounded or unread. Last come the digest of the text that a bounded read rests on, and why.
 # unread ceiling: 0
-includes/platform/posix/posix_registry.c	command_line_registry_expand	args->out	args->text	1	bounded	9dd0e952c72c30a4	each caller reads text into a room of PATH_TEXT and gives out the same room
-includes/platform/windows/windows_registry.c	command_line_registry_expand	args->out	args->text	1	bounded	75373b75c5174b30	each caller reads text into a room of PATH_TEXT and gives out the same room
 includes/program/command_line/catalog.c	command_line_catalog_text	args->catalog->text + at	args->text	1	bounded	89aceebeb5bf357e	the check above refuses a text past text_max, the room that the catalog's begin gives
 includes/program/command_line/catalog.c	command_line_values_append	args->values_out->key[at]	args->key	1	bounded	74b24b1ff7da2ed2	the check above refuses a new key whose bytes with its end pass the room of one key
 includes/program/command_line/catalog.c	command_line_values_append	args->values_out->text + args->values_out->used	args->value	1	bounded	458a7fd0dda2a654	the check above refuses a value past VALUES_TEXT, the room of the values' text

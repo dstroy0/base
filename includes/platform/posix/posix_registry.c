@@ -4,10 +4,10 @@
 // the reader's PATH goes into their shell's profile instead
 #include "base/pool/pool.h"
 #include "base/system_calls/system_calls.h"
-#include "platform/platform_services.h"
-#include "text/messages/messages.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform_services.h"
+#include "text/messages/messages.h"
 
 #if !defined(_WIN32)
 int command_line_registry_machine_path(const OutCtx *args)
@@ -39,8 +39,15 @@ void registry_announce(void)
 
 void command_line_registry_expand(const OutCtx *args)
 {
-    memor.cpy(&(MemoriaCfg){.dst = args->out,
-                            .src = args->text,
-                            .bytes = cellul.len(&(CatenaFinitaCfg){.src = args->text, .cap = POOL_BYTES}) + 1u});
+    // the text and its end fit the room, or the room takes an empty text
+    const embed_word length = cellul.len(&(CatenaFinitaCfg){.src = args->text, .cap = args->capacity});
+    if (length < args->capacity)
+    {
+        memor.cpy(&(MemoriaCfg){.dst = args->out, .src = args->text, .bytes = length + 1u});
+    }
+    else if (args->capacity != 0u)
+    {
+        args->out[0] = '\0';
+    }
 }
 #endif
