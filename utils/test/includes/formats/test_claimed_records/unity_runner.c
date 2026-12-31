@@ -6,6 +6,7 @@
 #include "codecs/deflate/deflate.h"
 #include "codecs/zip/zip.h"
 #include "endian/endian.h"
+#include "file_defs/kcr/kcr_codec.h"
 #include "file_defs/krep/krep.h"
 #include "formats/hdf5/hdf5.h"
 #include "formats/parquet/parquet.h"
@@ -26,6 +27,8 @@ extern void test_the_numbers_of_a_history(void);
 extern void test_a_history_whose_count_passes_a_word(void);
 extern void test_the_starts_of_the_frames_rise(void);
 extern void test_a_member_of_no_real_file_is_refused(void);
+extern void test_two_members_of_one_name_are_not_packed(void);
+extern void test_a_set_with_two_members_of_one_name_is_not_read(void);
 
 
 /*=======Mock Management=====*/
@@ -115,22 +118,28 @@ static void run_test(UnityTestFunction func, const char* name, UNITY_LINE_TYPE l
       UNITY_PRINT_EOL();
       UnityPrint("  test_a_member_of_no_real_file_is_refused");
       UNITY_PRINT_EOL();
+      UnityPrint("  test_two_members_of_one_name_are_not_packed");
+      UNITY_PRINT_EOL();
+      UnityPrint("  test_a_set_with_two_members_of_one_name_is_not_read");
+      UNITY_PRINT_EOL();
       return 0;
     }
     return parse_status;
   }
 #endif
   UnityBegin("utils/test/includes/formats/test_claimed_records/test_claimed_records.c");
-  run_test(test_the_words_of_a_run, "test_the_words_of_a_run", 217);
-  run_test(test_the_words_of_a_packed_run, "test_the_words_of_a_packed_run", 223);
-  run_test(test_the_words_of_chunks, "test_the_words_of_chunks", 247);
-  run_test(test_a_grid_of_no_real_file_is_refused, "test_a_grid_of_no_real_file_is_refused", 266);
-  run_test(test_the_values_of_a_page_lie_in_its_lanes, "test_the_values_of_a_page_lie_in_its_lanes", 350);
-  run_test(test_the_pieces_of_a_file_lie_inside_it, "test_the_pieces_of_a_file_lie_inside_it", 362);
-  run_test(test_the_numbers_of_a_history, "test_the_numbers_of_a_history", 417);
-  run_test(test_a_history_whose_count_passes_a_word, "test_a_history_whose_count_passes_a_word", 450);
-  run_test(test_the_starts_of_the_frames_rise, "test_the_starts_of_the_frames_rise", 473);
-  run_test(test_a_member_of_no_real_file_is_refused, "test_a_member_of_no_real_file_is_refused", 512);
+  run_test(test_the_words_of_a_run, "test_the_words_of_a_run", 218);
+  run_test(test_the_words_of_a_packed_run, "test_the_words_of_a_packed_run", 224);
+  run_test(test_the_words_of_chunks, "test_the_words_of_chunks", 248);
+  run_test(test_a_grid_of_no_real_file_is_refused, "test_a_grid_of_no_real_file_is_refused", 267);
+  run_test(test_the_values_of_a_page_lie_in_its_lanes, "test_the_values_of_a_page_lie_in_its_lanes", 351);
+  run_test(test_the_pieces_of_a_file_lie_inside_it, "test_the_pieces_of_a_file_lie_inside_it", 363);
+  run_test(test_the_numbers_of_a_history, "test_the_numbers_of_a_history", 418);
+  run_test(test_a_history_whose_count_passes_a_word, "test_a_history_whose_count_passes_a_word", 451);
+  run_test(test_the_starts_of_the_frames_rise, "test_the_starts_of_the_frames_rise", 474);
+  run_test(test_a_member_of_no_real_file_is_refused, "test_a_member_of_no_real_file_is_refused", 513);
+  run_test(test_two_members_of_one_name_are_not_packed, "test_two_members_of_one_name_are_not_packed", 557);
+  run_test(test_a_set_with_two_members_of_one_name_is_not_read, "test_a_set_with_two_members_of_one_name_is_not_read", 580);
 
   return UNITY_END();
 }

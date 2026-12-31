@@ -9,6 +9,7 @@
 #include "codecs/deflate/deflate.h"
 #include "codecs/zip/zip.h"
 #include "endian/endian.h"
+#include "file_defs/kcr/kcr_codec.h"
 #include "file_defs/krep/krep.h"
 #include "formats/hdf5/hdf5.h"
 #include "formats/parquet/parquet.h"
@@ -531,4 +532,98 @@ void test_a_member_of_no_real_file_is_refused(void)
         }
         TEST_ASSERT_EQUAL_INT((at < 4u) ? 0 : 1, read);
     }
+}
+
+// the sides of three members with the names of `names`, of 2 bytes each at max, and one side byte for each
+static EngineSideBytes members_made(const char *const names[3], char *text, unsigned long long starts[4])
+{
+    static unsigned long long s_words[4];
+    static unsigned long long s_bytes_from[4] = {0ULL, 1ULL, 2ULL, 3ULL};
+    static unsigned char s_bytes[3] = {1u, 2u, 3u};
+    unsigned long long at = 0ULL;
+    for (unsigned int member = 0u; member < 3u; member += 1u)
+    {
+        const embed_word length =
+            EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = names[member], .cap = PLATFORM_TEXT_TO_TERMINATOR);
+        starts[member] = at;
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = text + at, .src = names[member], .bytes = length);
+        at += length;
+    }
+    starts[3] = at;
+    const EngineSideBytes side = {3ULL, s_words, s_bytes_from, s_bytes, starts, text, s_words, s_words, s_words, 0ULL};
+    return side;
+}
+
+void test_two_members_of_one_name_are_not_packed(void)
+{
+    static const char *const s_sets[7][3] = {{"a", "b", "c"}, {"b", "a", "ab"}, {"a", "", ""},    {"A", "a", ""},
+                                             {"a", "b", "a"}, {"b", "b", ""},   {"c", "ab", "ab"}};
+    char path[PATH_MAX_LEN];
+    file_path("names.k", path);
+    for (unsigned int set = 0u; set < 7u; set += 1u)
+    {
+        char text[8];
+        unsigned long long starts[4];
+        const EngineSideBytes side = members_made(s_sets[set], text, starts);
+        error_cleared();
+        // names that differ in a letter alone are two names, and any count of members can have none
+        TEST_ASSERT_EQUAL_INT((set < 4u) ? 1 : 0, krep_construction_write(path, &side, &s_error));
+        if (set < 4u)
+        {
+            EngineSideBytes back;
+            TEST_ASSERT_TRUE(krep_construction_read(path, 3ULL, &back, &s_error));
+            krep_side_release(&back);
+        }
+    }
+}
+
+void test_a_set_with_two_members_of_one_name_is_not_read(void)
+{
+    static const char *const s_names[3] = {"a", "b", "c"};
+    // the bytes of the members before their names: pixel_at, pixel_stored, crc and bytes of 3, and two starts of 4
+    static const unsigned long long s_names_at = 8ULL * 20ULL;
+    char path[PATH_MAX_LEN];
+    char text[8];
+    unsigned long long starts[4];
+    unsigned char raw[256];
+    unsigned char code[512];
+    file_path("names_read.k", path);
+    const EngineSideBytes side = members_made(s_names, text, starts);
+    error_cleared();
+    TEST_ASSERT_TRUE(krep_construction_write(path, &side, &s_error));
+    file_kept(path);
+    const unsigned long long raw_bytes = s_names_at + 3ULL + 3ULL;
+    const unsigned long long head = krep_construction_held(&side) - raw_bytes;
+    // the length of the code takes one byte under 128, 7 bits a byte
+    const unsigned long long length_bytes = (s_file[head] < 128u) ? 1ULL : 2ULL;
+    const unsigned long long code_at = head + length_bytes;
+    TEST_ASSERT_TRUE(kcr_bytes_decode(&s_file[code_at], s_file_bytes - code_at, raw, raw_bytes));
+    TEST_ASSERT_EQUAL_CHAR('c', raw[s_names_at + 2ULL]);
+    for (unsigned int again = 0u; again < 2u; again += 1u)
+    {
+        // the third name is as it was first, and then that of the first member
+        raw[s_names_at + 2ULL] = (again == 0u) ? 'c' : 'a';
+        const unsigned long long length = kcr_bytes_encode(raw, raw_bytes, code, EMBED_SIZEOF(code));
+        TEST_ASSERT_TRUE(length < 16384ULL);
+        unsigned long long at = head;
+        if (length >= 128ULL)
+        {
+            s_file[at] = (unsigned char)((length & 0x7FULL) | 0x80ULL);
+            at += 1ULL;
+        }
+        s_file[at] = (unsigned char)((length >= 128ULL) ? (length >> 7u) : length);
+        at += 1ULL;
+        TEST_ASSERT_TRUE((at + length) <= EMBED_SIZEOF(s_file));
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = &s_file[at], .src = code, .bytes = (embed_word)length);
+        TEST_ASSERT_TRUE(platform_file_written(path, s_file, at + length));
+        EngineSideBytes back;
+        error_cleared();
+        const int read = krep_construction_read(path, 3ULL, &back, &s_error);
+        if (read)
+        {
+            krep_side_release(&back);
+        }
+        TEST_ASSERT_EQUAL_INT((again == 0u) ? 1 : 0, read);
+    }
+    TEST_ASSERT_EQUAL_INT(ENGINE_ERROR_LOGIC, s_error.type);
 }

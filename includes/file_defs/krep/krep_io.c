@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // krep_io.c: words, limbs, the head, the seal and the parent's construction set
 #include "../kcr/kcr_codec.h"
+#include "base/error_frame/error_note.h"
 #include "base/whole_file/whole_file.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "formats/side_cells.h"
@@ -690,6 +691,71 @@ static int krep_members_sized(const unsigned long long *bytes, unsigned long lon
     return sized;
 }
 
+// the name of a member: its first byte and its length
+typedef struct
+{
+    const char *text;
+    embed_word length;
+} KrepName;
+
+// the order of two names by their bytes. The shorter one of two that begin alike goes first
+static int krep_name_order(const void *left, const void *right)
+{
+    const KrepName *const one = (const KrepName *)left;
+    const KrepName *const other = (const KrepName *)right;
+    const embed_word shorter = (one->length < other->length) ? one->length : other->length;
+    const embed_iword order =
+        (shorter != 0u) ? EMBED_CALL(memor.cmp, MemoriaCfg, .src = one->text, .other = other->text, .bytes = shorter)
+                        : 0;
+    if (order != 0)
+    {
+        return (order < 0) ? -1 : 1;
+    }
+    return (one->length < other->length) ? -1 : ((one->length > other->length) ? 1 : 0);
+}
+
+// 1 where no two members have one name, else 0 with the name in a note and the error set. A rebuild writes a file for
+// each name, and the second file of a name would take the place of the first. A member with no name gives no file of
+// its own, and any count of members can have none
+static int krep_names_differ(const EngineSideBytes *side, EngineError *error)
+{
+    const embed_word leaves = (embed_word)side->leaves;
+    if (leaves < 2u)
+    {
+        return 1;
+    }
+    // the names in their order and the merge end with this call: cells of the temporary tier
+    KrepName *const names = (KrepName *)platform_cell_cleared(leaves, EMBED_SIZEOF(KrepName),
+                                                              platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+    KrepName *const merged = (KrepName *)platform_cell_cleared(leaves, EMBED_SIZEOF(KrepName),
+                                                               platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+    int ok = KREP_CHECK((names != EMBED_NULL) && (merged != EMBED_NULL), &names, error, ENGINE_ERROR_RESOURCE);
+    for (embed_word leaf = 0u; ok && (leaf < leaves); leaf += 1u)
+    {
+        names[leaf].text = side->names + side->name_start[leaf];
+        names[leaf].length = (embed_word)(side->name_start[leaf + 1u] - side->name_start[leaf]);
+    }
+    ok = ok && KREP_CHECK(EMBED_CALL(memor.sort, MemoriaCfg, .dst = names, .scratch = merged, .count = leaves,
+                                     .bytes = EMBED_SIZEOF(KrepName), .order = krep_name_order),
+                          names, error, ENGINE_ERROR_LOGIC);
+    for (embed_word leaf = 1u; ok && (leaf < leaves); leaf += 1u)
+    {
+        if ((names[leaf].length != 0u) && (krep_name_order(&names[leaf - 1u], &names[leaf]) == 0))
+        {
+            EngineNote engine_note;
+            engine_note_begun(&engine_note);
+            mmgr_line_put(&engine_note.line, "krep: two members have the name ");
+            mmgr_line_put_max(&engine_note.line, names[leaf].text, names[leaf].length);
+            mmgr_line_ch(&engine_note.line, '\n');
+            engine_note_written(&engine_note);
+            ok = KREP_CHECK(0, &names[leaf], error, ENGINE_ERROR_LOGIC);
+        }
+    }
+    platform_cell_released(merged, platform_place_g_program_owner);
+    platform_cell_released(names, platform_place_g_program_owner);
+    return ok;
+}
+
 static int krep_members_read(KrepFileRead *read, const unsigned long long head[KREP_CONSTRUCTION_HEAD_WORDS],
                              EngineSideBytes *side, EngineError *error)
 {
@@ -733,6 +799,7 @@ static int krep_members_read(KrepFileRead *read, const unsigned long long head[K
            KREP_CHECK(krep_members_sized(side->member_bytes, side->leaves), side->member_bytes, error,
                       ENGINE_ERROR_LOGIC) &&
            KREP_IO(krep_bytes_read(read, side->names, (embed_word)names) != 0, side->names, error) &&
+           krep_names_differ(side, error) &&
            KREP_IO(krep_bytes_read(read, side->bytes, (embed_word)bytes) != 0, side->bytes, error);
 }
 
@@ -793,7 +860,7 @@ static unsigned long long krep_members_coded(const EngineSideBytes *side, unsign
                                           (embed_word)raw + 1u, platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY)
                                     : EMBED_NULL;
     VerbaLinea line = mmgr_line_over((char *)laid, (embed_word)raw + 1u);
-    int ok = KREP_CHECK(laid != EMBED_NULL, &laid, error, ENGINE_ERROR_RESOURCE) &&
+    int ok = KREP_CHECK(laid != EMBED_NULL, &laid, error, ENGINE_ERROR_RESOURCE) && krep_names_differ(side, error) &&
              krep_members_put(&line, side, error) &&
              KREP_CHECK(mmgr_line_ok(&line) && ((unsigned long long)line.at == raw), &line, error, ENGINE_ERROR_LOGIC);
     const unsigned long long length = ok ? kcr_bytes_encode(laid, raw, *code, bound) : ~0ULL;
