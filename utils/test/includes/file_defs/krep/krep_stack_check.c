@@ -5,6 +5,7 @@
 //
 //     krep_stack_check <folder> [<parts of the timed shard>]
 #include "codecs/crc/crc.h"
+#include "file_defs/krep/disk/krep_disk.h"
 #include "file_defs/krep/krep.h"
 #include "file_defs/ksh/ksh.h"
 #include "memoria_operor/memoria_operor.h"
@@ -242,6 +243,87 @@ static void check_closed(const char *path, const char *folder)
           !krep_shard_begun(gone, 1u, &error) && !check_pushed(gone, 0u) && !krep_shard_ended(gone, 1, &error));
 }
 
+// the shard at `path` opened for more parts, with `parts` parts in it now
+static int check_resumed(const char *path, unsigned int parts)
+{
+    static KrepShardPart found[CHECK_PARTS + 1u];
+    EngineError error = check_error();
+    unsigned long long count = 0ULL;
+    unsigned int parent = 0u;
+    return krep_shard_resumed(path, &parent, found, CHECK_PARTS + 1u, &count, &error) && (count == parts) &&
+           (parent == 1u);
+}
+
+// 1 where the file at `path` has `size` bytes, the first ones of s_file
+static int check_same(const char *path, unsigned long long size)
+{
+    return (check_size(path) == size) && check_read(path, s_back, size) &&
+           (EMBED_CALL(memor.cmp, MemoriaCfg, .src = s_back, .other = s_file, .bytes = size) == 0);
+}
+
+// a shard opened again for pushes and pops, against the bytes of a shard that one write made
+static void check_writes(const char *path, const char *cut)
+{
+    EngineError error = check_error();
+    unsigned long long ends[10];
+    int ok = 1;
+    for (unsigned int parts = 0u; parts < 10u; parts += 1u)
+    {
+        ok = ok && check_begun(path, parts);
+        ends[parts] = check_size(path);
+    }
+    ok = ok && check_read(path, s_file, ends[9]);
+    check("a shard opened again takes parts, and its bytes are those of one write",
+          ok && check_begun(path, 4u) && check_resumed(path, 4u) && check_pushed(path, 4u) && check_pushed(path, 5u) &&
+              krep_shard_ended(path, 1, &error) && check_resumed(path, 6u) && check_pushed(path, 6u) &&
+              krep_shard_synced(path, &error) && check_pushed(path, 7u) && check_pushed(path, 8u) &&
+              krep_shard_ended(path, 1, &error) && check_same(path, ends[9]));
+    int popped = check_resumed(path, 9u);
+    for (unsigned int parts = 9u; popped && (parts > 0u); parts -= 1u)
+    {
+        popped = krep_shard_popped(path, &error) && check_same(path, ends[parts - 1u]);
+    }
+    check("each pop gives the bytes before the push, down to the head", popped);
+    check("a shard of no part has nothing to pop", !krep_shard_popped(path, &error));
+    check("a push after the pops starts at the head",
+          check_pushed(path, 0u) && krep_shard_ended(path, 1, &error) && check_same(path, ends[1]));
+    check("an end that is not whole keeps the bytes to the last sync",
+          check_resumed(path, 1u) && check_pushed(path, 1u) && krep_shard_synced(path, &error) &&
+              check_pushed(path, 2u) && check_pushed(path, 3u) && !krep_shard_ended(path, 0, &error) &&
+              check_same(path, ends[2]));
+    int torn = 1;
+    for (unsigned long long size = ends[4]; torn && (size < ends[5]); size += 1ULL)
+    {
+        // each size takes a push, and one in 16 sends it to the storage device, since a sync waits for that device
+        const int sent = (size % 16ULL) == 0ULL;
+        torn = platform_file_written(cut, s_file, size) && check_resumed(cut, 4u) && check_same(cut, ends[4]) &&
+               check_pushed(cut, 4u) && check_same(cut, ends[5]) && (krep_shard_ended(cut, sent, &error) == sent) &&
+               check_same(cut, sent ? ends[5] : ends[4]);
+    }
+    check("a push that stopped at any byte goes, and the next push takes its place", torn);
+    int damaged = 1;
+    for (unsigned long long byte = 0ULL; byte < KSH_TAG_BYTES; byte += 1ULL)
+    {
+        s_file[ends[1] + byte] ^= 0x80u;
+        damaged = damaged && platform_file_written(cut, s_file, ends[5]) && !check_resumed(cut, 1u) &&
+                  check_same(cut, ends[5]) && !check_pushed(cut, 5u);
+        s_file[ends[1] + byte] ^= 0x80u;
+    }
+    check("a damaged shard opens for no push, and it keeps each byte", damaged);
+    long long lock = -1LL;
+    const int held = platform_file_locked(path, &lock) && !check_resumed(path, 2u);
+    platform_file_unlocked(lock);
+    check("a shard that another writer holds opens for no push",
+          held && check_resumed(path, 2u) && !check_resumed(path, 2u) && !platform_file_locked(path, &lock));
+    check("the lock goes back at the end", krep_shard_ended(path, 1, &error) && platform_file_locked(path, &lock) &&
+                                               !krep_shard_popped(path, &error) && !krep_shard_synced(path, &error));
+    platform_file_unlocked(lock);
+    krep_disk_sealing(1);
+    const int sealed = !check_resumed(path, 2u);
+    krep_disk_sealing(0);
+    check("a shard that the store seals opens for no push", sealed && check_same(path, ends[2]));
+}
+
 // the time of one walk of the shard at `path`, in microseconds
 static void check_timed(const char *path, const char *what)
 {
@@ -292,6 +374,7 @@ int program_main(int argc, char **argv)
     check_forged(path, cut);
     check_refusals(path);
     check_closed(path, argv[1]);
+    check_writes(path, cut);
     VerbaLinea *const out = platform_line_out();
     mmgr_line_put(out, "  krep_stack_check: ");
     mmgr_line_decimal(out, s_passed + s_failed, 1u);

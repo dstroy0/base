@@ -17,6 +17,9 @@ typedef struct
     WholeFile *writing;
     unsigned long long place;
     int open;
+    int resumed;             // 1 while a resumed shard holds its lock.
+    long long lock;          // the lock of a resumed shard.
+    unsigned long long kept; // the bytes of a resumed shard that the storage device has.
 } KrepShardCtx;
 
 static KrepShardCtx s_krep_shard;
@@ -883,10 +886,29 @@ int krep_shard_appended(const char *path, const KrepShardPart *part, EngineError
            krep_shard_tagged(path, words, error);
 }
 
+// A resumed shard ended: its pushes sent to the storage device where `ok` is 1, and cut off otherwise. The lock goes
+// back after both. 1, or 0 with the error set
+static int krep_shard_given(const char *path, int ok, EngineError *error)
+{
+    int sent = ok && krep_shard_synced(path, error);
+    if (sent == 0)
+    {
+        (void)platform_file_cut(path, s_krep_shard.kept);
+    }
+    platform_file_unlocked(s_krep_shard.lock);
+    s_krep_shard.resumed = 0;
+    return sent;
+}
+
 int krep_shard_ended(const char *path, int whole, EngineError *error)
 {
     int ok = KREP_CHECK(path != EMBED_NULL, &path, error, ENGINE_ERROR_REQUEST) && (whole != 0) &&
              KREP_CHECK(s_krep_shard.open != 0, path, error, ENGINE_ERROR_LOGIC);
+    // a resumed shard holds its lock until here, a failed push or a null path included
+    if ((s_krep_shard.resumed != 0) && (path != EMBED_NULL))
+    {
+        ok = krep_shard_given(path, ok, error);
+    }
     s_krep_shard.open = 0;
     // a sealed shard and its seal go into their places now, or away where the shard is not whole
     if (s_krep_shard.writing != EMBED_NULL)
@@ -894,6 +916,15 @@ int krep_shard_ended(const char *path, int whole, EngineError *error)
         ok = KREP_IO(whole_file_closed(s_krep_shard.writing, ok) != 0, path, error) && ok;
         s_krep_shard.writing = EMBED_NULL;
     }
+    return ok;
+}
+
+int krep_shard_synced(const char *path, EngineError *error)
+{
+    const int ok = KREP_CHECK((path != EMBED_NULL) && (s_krep_shard.open != 0) && (s_krep_shard.resumed != 0), &path,
+                              error, ENGINE_ERROR_REQUEST) &&
+                   KREP_IO(platform_file_synced(path) != 0, path, error);
+    s_krep_shard.kept = ok ? s_krep_shard.place : s_krep_shard.kept;
     return ok;
 }
 
@@ -1015,6 +1046,67 @@ int krep_shard_indexed(const char *path, unsigned int *parent, KrepShardPart *pa
     KrepShardEnd end;
     return krep_shard_walked(path, parent, parts, capacity, count, &end, error) &&
            KREP_CHECK((*count != 0ULL) && (end.state == KREP_SHARD_WHOLE), count, error, ENGINE_ERROR_LOGIC);
+}
+
+int krep_shard_resumed(const char *path, unsigned int *parent, KrepShardPart *parts, unsigned long long capacity,
+                       unsigned long long *count, EngineError *error)
+{
+    // one shard is in its write at a time, and a seal covers the whole file, which a push would change under it
+    if ((error == EMBED_NULL) ||
+        !KREP_CHECK((path != EMBED_NULL) && (count != EMBED_NULL) && (krep_store_whole() == 0) &&
+                        (s_krep_shard.open == 0) && (s_krep_shard.writing == EMBED_NULL),
+                    &path, error, ENGINE_ERROR_REQUEST) ||
+        !KREP_CHECK(krep_store_sealed(path) == 0, path, error, ENGINE_ERROR_REQUEST) ||
+        !KREP_IO(platform_file_locked(path, &s_krep_shard.lock) != 0, path, error))
+    {
+        return 0;
+    }
+    KrepShardEnd end;
+    // the walk comes after the lock, and no other writer then moves the end that it finds
+    int ok = krep_shard_walked(path, parent, parts, capacity, count, &end, error) &&
+             KREP_CHECK(end.state != KREP_SHARD_DAMAGED, &end, error, ENGINE_ERROR_LOGIC);
+    ok = ok && ((end.state == KREP_SHARD_WHOLE) || KREP_IO(platform_file_cut(path, end.at) != 0, path, error));
+    if (ok == 0)
+    {
+        platform_file_unlocked(s_krep_shard.lock);
+        return 0;
+    }
+    s_krep_shard.place = end.at;
+    s_krep_shard.kept = end.at;
+    s_krep_shard.open = 1;
+    s_krep_shard.resumed = 1;
+    return 1;
+}
+
+int krep_shard_popped(const char *path, EngineError *error)
+{
+    const unsigned long long head = KREP_HEAD_BYTES + (4ULL * KSH_HEAD_LIMBS);
+    if (!KREP_CHECK((path != EMBED_NULL) && (s_krep_shard.open != 0) && (s_krep_shard.resumed != 0) &&
+                        (s_krep_shard.place > head),
+                    &path, error, ENGINE_ERROR_REQUEST))
+    {
+        return 0;
+    }
+    // The walk or a push put the last tag right before the place, and no other writer has the lock. The tag thus names
+    // the part, and the place in it is where the part starts
+    unsigned char bytes[KSH_TAG_BYTES];
+    unsigned long long tag[KSH_TAG_WORDS] = {0ULL, 0ULL, 0ULL, 0ULL};
+    unsigned long long got = 0ULL;
+    KrepFileRead read = {bytes, KSH_TAG_BYTES, 0ULL, 0};
+    const unsigned long long last = s_krep_shard.place - KSH_TAG_BYTES;
+    const int ok =
+        KREP_IO((platform_file_read_at(path, last, bytes, KSH_TAG_BYTES, &got) != 0) && (got == KSH_TAG_BYTES), path,
+                error) &&
+        KREP_CHECK((krep_words_read(&read, tag, KSH_TAG_WORDS) != 0) && (tag[2] >= head) && (tag[2] < last) &&
+                       krep_shard_tag_whole(tag, tag[2]) && (tag[1] == (last - tag[2] - KSH_TAG_BYTES)),
+                   tag, error, ENGINE_ERROR_LOGIC) &&
+        KREP_IO(platform_file_cut(path, tag[2]) != 0, path, error);
+    if (ok)
+    {
+        s_krep_shard.place = tag[2];
+        s_krep_shard.kept = (s_krep_shard.kept < tag[2]) ? s_krep_shard.kept : tag[2];
+    }
+    return ok;
 }
 
 int krep_shard_part_read(const char *path, const KrepShardPart *part, unsigned char *out, EngineError *error)

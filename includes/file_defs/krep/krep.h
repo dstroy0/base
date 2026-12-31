@@ -165,9 +165,26 @@ extern "C"
     int krep_shard_appended(const char *path, const KrepShardPart *part, EngineError *error);
 
     // The end of the shard's write. Where `whole` is 1, a shard that the store seals goes into its place with its seal.
-    // Where `whole` is 0, the call takes such a shard and its seal away, and
-    // the caller removes any shard at the path. 1, or 0 with the error set where `whole` was 1
+    // A shard that krep_shard_resumed opened then goes to the storage device. Where `whole` is 0 or a push failed, a
+    // sealed shard and its seal go away, and a resumed shard keeps its bytes to its last sync. The caller removes any
+    // other shard at the path. 1, or 0 with the error set where `whole` was 1
     int krep_shard_ended(const char *path, int whole, EngineError *error);
+
+    // The shard that is at `path` opened for more parts, with its lock taken. The parts and the parent come as
+    // krep_shard_walked gives them. The call takes the bytes of a stopped push off. It refuses a damaged shard and
+    // changes nothing in it. It also refuses a shard that another writer holds, and one that the store seals.
+    // krep_shard_ended gives the lock back. 1, or 0 with the error set
+    int krep_shard_resumed(const char *path, unsigned int *parent, KrepShardPart *parts, unsigned long long capacity,
+                           unsigned long long *count, EngineError *error);
+
+    // The parts that krep_shard_resumed and the pushes after it put, sent to the storage device. A writer syncs the
+    // parts before it pushes the construction set that names them, and it syncs that set before it answers. 1, or 0
+    // with the error set
+    int krep_shard_synced(const char *path, EngineError *error);
+
+    // The last part of a resumed shard taken off, with every byte before it as it was. The shard keeps its head. 1, or
+    // 0 with the error set where the shard has no part
+    int krep_shard_popped(const char *path, EngineError *error);
 
     // The parts of the shard at `path`, found from its head and its tags alone, each read by its place in the file. A
     // reader then holds one part at a time and never the whole shard. `*count` takes the count of parts, and `parts`
