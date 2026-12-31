@@ -19,4 +19,5 @@ import ExactTypes.DecimalDouble
 import ExactTypes.Edouble
 import ExactTypes.Arm
 import ExactTypes.Widths
+import ExactTypes.Bounds
 import ExactTypes.Hypotheses
