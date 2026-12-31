@@ -773,6 +773,90 @@ static int zstd_libzstd_four(const unsigned char *in, unsigned long long ip, uns
             EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = &in[ip], .width = MMGR_ENDIAN_32));
 }
 
+// The place of the fast search. `ip0` is where it stands, `current0` the last place it put into the table, and
+// `match_index` the place that the hash names. `ip1` is the place after `ip0`, and `hash1` its hash. `late` is 1 where
+// `ip1` waits for the end of the match, as in 1.5.2
+typedef struct
+{
+    unsigned long long ip0;
+    unsigned long long ip1;
+    unsigned int current0;
+    unsigned int match_index;
+    unsigned int hash1;
+    unsigned int late;
+} ZstdLibzstdFastPlace;
+
+// The next match from `place->ip0`, with the search at most to `limit`. `bits` and `match` are those of the hash. The
+// answer is 1 where the repeat offset `offset_1` matches, 2 where the hash names a match, and 0 where there is none
+static unsigned int zstd_libzstd_fast_found(const ZstdLibzstdFrame *f, unsigned int *table, ZstdLibzstdFastPlace *place,
+                                            unsigned int offset_1, unsigned int prefix_index, unsigned long long limit,
+                                            unsigned long long step, unsigned int bits, unsigned int match)
+{
+    const unsigned char *const in = f->in;
+    unsigned long long next_step = place->ip0 + ZSTD_LIBZSTD_FAST_GROWTH;
+    unsigned long long ip2 = place->ip0 + step;
+    unsigned long long ip3 = ip2 + 1ULL;
+    place->ip1 = place->ip0 + 1ULL;
+    place->late = 0u;
+    if (ip3 >= limit)
+    {
+        return 0u;
+    }
+    unsigned int hash0 = zstd_libzstd_hash(&in[place->ip0], bits, match);
+    place->hash1 = zstd_libzstd_hash(&in[place->ip1], bits, match);
+    place->match_index = table[hash0];
+    do
+    {
+        place->current0 = (unsigned int)place->ip0 + ZSTD_LIBZSTD_START;
+        table[hash0] = place->current0;
+        if ((offset_1 > 0u) &&
+            (EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = &in[ip2], .width = MMGR_ENDIAN_32) ==
+             EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = &in[ip2 - offset_1], .width = MMGR_ENDIAN_32)))
+        {
+            table[place->hash1] = (unsigned int)place->ip1 + ZSTD_LIBZSTD_START;
+            place->ip0 = ip2;
+            return 1u;
+        }
+        if (zstd_libzstd_four(in, place->ip0, place->match_index, prefix_index))
+        {
+            table[place->hash1] = (unsigned int)place->ip1 + ZSTD_LIBZSTD_START;
+            return 2u;
+        }
+        place->match_index = table[place->hash1];
+        hash0 = place->hash1;
+        place->hash1 = zstd_libzstd_hash(&in[ip2], bits, match);
+        place->ip0 = place->ip1;
+        place->ip1 = ip2;
+        ip2 = ip3;
+        place->current0 = (unsigned int)place->ip0 + ZSTD_LIBZSTD_START;
+        table[hash0] = place->current0;
+        if (zstd_libzstd_four(in, place->ip0, place->match_index, prefix_index))
+        {
+            // libzstd writes the place a byte on back only while that place stays inside the match. From 1.5.4
+            // the step tells that before the match grows. 1.5.2 tests the end of the match after it grows
+            if ((step <= 4ULL) && (f->release != ZSTD_LIBZSTD_RELEASE_152))
+            {
+                table[place->hash1] = (unsigned int)place->ip1 + ZSTD_LIBZSTD_START;
+            }
+            place->late = (f->release == ZSTD_LIBZSTD_RELEASE_152) ? 1u : 0u;
+            return 2u;
+        }
+        place->match_index = table[place->hash1];
+        hash0 = place->hash1;
+        place->hash1 = zstd_libzstd_hash(&in[ip2], bits, match);
+        place->ip0 = place->ip1;
+        place->ip1 = ip2;
+        ip2 = place->ip0 + step;
+        ip3 = place->ip1 + step;
+        if (ip2 >= next_step)
+        {
+            step += 1ULL;
+            next_step += ZSTD_LIBZSTD_FAST_GROWTH;
+        }
+    } while (ip3 < limit);
+    return 0u;
+}
+
 // ZSTD_compressBlock_fast_noDict_generic: the sequences of the block from `start` of `size` bytes, its repeat offsets
 // in `rep`. One hash of the least match names the latest place of a key. The search tests two places a step apart and
 // the repeat offset at the second, then moves on by the step. The step grows by 1 each 128 places. The answer is the
@@ -810,97 +894,28 @@ static unsigned long long zstd_libzstd_fast(ZstdLibzstdFrame *f, unsigned int *r
             offset_1 = 0u;
         }
     }
-    for (;;)
+    ZstdLibzstdFastPlace place = {.ip0 = ip0};
+    for (unsigned int found =
+             zstd_libzstd_fast_found(f, table, &place, offset_1, prefix_index, limit, step_size, bits, match);
+         found != 0u;
+         found = zstd_libzstd_fast_found(f, table, &place, offset_1, prefix_index, limit, step_size, bits, match))
     {
-        unsigned long long step = step_size;
-        unsigned long long next_step = ip0 + ZSTD_LIBZSTD_FAST_GROWTH;
-        unsigned long long ip1 = ip0 + 1ULL;
-        unsigned long long ip2 = ip0 + step;
-        unsigned long long ip3 = ip2 + 1ULL;
-        if (ip3 >= limit)
+        ip0 = place.ip0;
+        unsigned long long match0 = ip0 - offset_1;
+        unsigned long long length = 4ULL;
+        unsigned int off_base = ZSTD_LIBZSTD_REPEAT_ONE;
+        if ((found == 1u) && (in[ip0 - 1ULL] == in[match0 - 1ULL]))
         {
-            break;
-        }
-        unsigned int hash0 = zstd_libzstd_hash(&in[ip0], bits, match);
-        unsigned int hash1 = zstd_libzstd_hash(&in[ip1], bits, match);
-        unsigned int match_index = table[hash0];
-        unsigned int current0 = 0u;
-        unsigned long long match0 = 0ULL;
-        unsigned long long length = 0ULL;
-        unsigned int off_base = 0u;
-        // 1 where the repeat offset matches, 2 where the hash names a match
-        unsigned int found = 0u;
-        // 1 where the place a byte on waits for the end of the match, as in 1.5.2
-        unsigned int late = 0u;
-        do
-        {
-            current0 = (unsigned int)ip0 + ZSTD_LIBZSTD_START;
-            table[hash0] = current0;
-            if ((offset_1 > 0u) &&
-                (EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = &in[ip2], .width = MMGR_ENDIAN_32) ==
-                 EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = &in[ip2 - offset_1], .width = MMGR_ENDIAN_32)))
-            {
-                ip0 = ip2;
-                match0 = ip0 - offset_1;
-                length = (in[ip0 - 1ULL] == in[match0 - 1ULL]) ? 1ULL : 0ULL;
-                ip0 -= length;
-                match0 -= length;
-                off_base = ZSTD_LIBZSTD_REPEAT_ONE;
-                length += 4ULL;
-                table[hash1] = (unsigned int)ip1 + ZSTD_LIBZSTD_START;
-                found = 1u;
-                break;
-            }
-            if (zstd_libzstd_four(in, ip0, match_index, prefix_index))
-            {
-                table[hash1] = (unsigned int)ip1 + ZSTD_LIBZSTD_START;
-                found = 2u;
-                break;
-            }
-            match_index = table[hash1];
-            hash0 = hash1;
-            hash1 = zstd_libzstd_hash(&in[ip2], bits, match);
-            ip0 = ip1;
-            ip1 = ip2;
-            ip2 = ip3;
-            current0 = (unsigned int)ip0 + ZSTD_LIBZSTD_START;
-            table[hash0] = current0;
-            if (zstd_libzstd_four(in, ip0, match_index, prefix_index))
-            {
-                // libzstd writes the place a byte on back only while that place stays inside the match. From 1.5.4
-                // the step tells that before the match grows. 1.5.2 tests the end of the match after it grows
-                if ((step <= 4ULL) && (f->release != ZSTD_LIBZSTD_RELEASE_152))
-                {
-                    table[hash1] = (unsigned int)ip1 + ZSTD_LIBZSTD_START;
-                }
-                late = (f->release == ZSTD_LIBZSTD_RELEASE_152) ? 1u : 0u;
-                found = 2u;
-                break;
-            }
-            match_index = table[hash1];
-            hash0 = hash1;
-            hash1 = zstd_libzstd_hash(&in[ip2], bits, match);
-            ip0 = ip1;
-            ip1 = ip2;
-            ip2 = ip0 + step;
-            ip3 = ip1 + step;
-            if (ip2 >= next_step)
-            {
-                step += 1ULL;
-                next_step += ZSTD_LIBZSTD_FAST_GROWTH;
-            }
-        } while (ip3 < limit);
-        if (found == 0u)
-        {
-            break;
+            ip0 -= 1ULL;
+            match0 -= 1ULL;
+            length += 1ULL;
         }
         if (found == 2u)
         {
-            match0 = match_index - ZSTD_LIBZSTD_START;
+            match0 = place.match_index - ZSTD_LIBZSTD_START;
             offset_2 = offset_1;
             offset_1 = (unsigned int)(ip0 - match0);
             off_base = offset_1 + ZSTD_REPEATS;
-            length = 4ULL;
             while ((ip0 > anchor) && (match0 > prefix) && (in[ip0 - 1ULL] == in[match0 - 1ULL]))
             {
                 ip0 -= 1ULL;
@@ -912,13 +927,13 @@ static unsigned long long zstd_libzstd_fast(ZstdLibzstdFrame *f, unsigned int *r
         zstd_libzstd_stored(f, ip0 - anchor, anchor, off_base, length);
         ip0 += length;
         anchor = ip0;
-        if ((late != 0u) && (ip1 < ip0))
+        if ((place.late != 0u) && (place.ip1 < ip0))
         {
-            table[hash1] = (unsigned int)ip1 + ZSTD_LIBZSTD_START;
+            table[place.hash1] = (unsigned int)place.ip1 + ZSTD_LIBZSTD_START;
         }
         if (ip0 <= limit)
         {
-            const unsigned int insert = current0 + 2u;
+            const unsigned int insert = place.current0 + 2u;
             table[zstd_libzstd_hash(&in[insert - ZSTD_LIBZSTD_START], bits, match)] = insert;
             table[zstd_libzstd_hash(&in[ip0 - 2ULL], bits, match)] = (unsigned int)(ip0 - 2ULL) + ZSTD_LIBZSTD_START;
             while ((offset_2 > 0u) && (ip0 <= limit) &&
@@ -935,6 +950,7 @@ static unsigned long long zstd_libzstd_fast(ZstdLibzstdFrame *f, unsigned int *r
                 anchor = ip0;
             }
         }
+        place.ip0 = ip0;
     }
     zstd_libzstd_repeats_kept(f, rep, offset_1, offset_2, saved_1, saved_2);
     return end - anchor;
@@ -2412,6 +2428,21 @@ static unsigned int zstd_libzstd_stretch_begun(ZstdLibzstdParse *parse, ZstdLibz
     return count;
 }
 
+// 1 where the longest of the `count` matches at the first place of a stretch is past the target length. That match,
+// after `literal_length` literals, then ends the stretch
+static unsigned int zstd_libzstd_stretch_ended(ZstdLibzstdParse *parse, const ZstdLibzstdFound *longest,
+                                               unsigned int literal_length)
+{
+    if (longest->length <= parse->sufficient)
+    {
+        return 0u;
+    }
+    parse->last.literal_length = literal_length;
+    parse->last.match_length = longest->length;
+    parse->last.off_base = longest->off_base;
+    return 1u;
+}
+
 // ZSTD_compressBlock_opt_generic with no dictionary: the sequences of the block from `start` of `size` bytes, its
 // repeat offsets in `rep`. From each place with a match, the parse weighs the prices of the paths to each place past
 // it. A match past the target length, or past the table, ends the stretch. The shortest path to its end becomes
@@ -2433,20 +2464,9 @@ static unsigned long long zstd_libzstd_optimal(ZstdLibzstdFrame *f, unsigned int
             continue;
         }
         unsigned int cur = 0u;
-        unsigned int last_pos = 0u;
-        unsigned int ended = 0u;
-        if (found[count - 1u].length > parse.sufficient)
-        {
-            parse.last.literal_length = 0u;
-            parse.last.match_length = found[count - 1u].length;
-            parse.last.off_base = found[count - 1u].off_base;
-            last_pos = parse.last.match_length;
-            ended = 1u;
-        }
-        else
-        {
-            last_pos = zstd_libzstd_optimal_first(f, count, parse.least);
-        }
+        unsigned int ended = zstd_libzstd_stretch_ended(&parse, &found[count - 1u], 0u);
+        unsigned int last_pos =
+            (ended != 0u) ? parse.last.match_length : zstd_libzstd_optimal_first(f, count, parse.least);
         for (cur = (ended != 0u) ? 0u : 1u; (ended == 0u) && (cur <= last_pos); cur += 1u)
         {
             const unsigned long long inr = parse.ip + cur;
@@ -2603,7 +2623,7 @@ static unsigned long long zstd_libzstd_sequences_stored(ZstdLibzstdFrame *f, uns
 static unsigned long long zstd_libzstd_sequences_parsed(ZstdLibzstdFrame *f, unsigned int *rep,
                                                         unsigned long long start, unsigned long long size)
 {
-    ZstdLibzstdStretch *const opt = f->stretches;
+    const ZstdLibzstdStretch *const opt = f->stretches;
     const ZstdLibzstdFound *const found = f->found;
     const ZstdLibzstdPrices *const p = &f->prices;
     ZstdLibzstdParse parse;
@@ -2616,19 +2636,8 @@ static unsigned long long zstd_libzstd_sequences_parsed(ZstdLibzstdFrame *f, uns
             continue;
         }
         unsigned int cur = 0u;
-        unsigned int last_pos = 0u;
-        unsigned int ended = 0u;
-        if (found[count - 1u].length > parse.sufficient)
-        {
-            parse.last.literal_length = opt[0].literal_length;
-            parse.last.match_length = found[count - 1u].length;
-            parse.last.off_base = found[count - 1u].off_base;
-            ended = 1u;
-        }
-        else
-        {
-            last_pos = zstd_libzstd_sequences_first(f, count, parse.least);
-        }
+        unsigned int ended = zstd_libzstd_stretch_ended(&parse, &found[count - 1u], opt[0].literal_length);
+        unsigned int last_pos = (ended != 0u) ? 0u : zstd_libzstd_sequences_first(f, count, parse.least);
         for (cur = (ended != 0u) ? 0u : 1u; (ended == 0u) && (cur <= last_pos); cur += 1u)
         {
             const unsigned long long inr = parse.ip + cur;
