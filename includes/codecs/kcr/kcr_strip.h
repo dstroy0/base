@@ -584,32 +584,67 @@ KCR_CORE void kcr_strip_row_found(const unsigned long long stride[4], const KcrB
     found->parent_row = (band->parent_ok != 0) ? kcr_parent_row(stride, band, t, z, y) : 0ULL;
 }
 
-// The index in the lattice and the contexts of the value at column `x` of the row `found` of `band`. The coder codes
-// each neighbor that they read before this value. `previous`, where not 0, is the lattice that the coder coded before
-// this one
-KCR_CORE unsigned long long kcr_strip_contexts(const unsigned long long stride[4], const KcrBand *band, const int *values,
+// The rows that the values of one row of a band read, each at the band's column 0. The row holds the values. North and
+// north2 are the rows one and two up, and before is the row one step back along t. Parent is the parent's row on the
+// floor above, at the parent band's column 0. Previous is the row in the lattice that the coder coded before this
+// one. A row that the place of the row does not reach is 0, and so is a parent where the band has none
+typedef struct
+{
+    unsigned long long t;
+    unsigned long long y;
+    int *row;
+    const int *north;
+    const int *north2;
+    const int *before;
+    const int *parent;
+    const int *previous;
+} KcrStripRows;
+
+// The rows of the row `found` of `band` in the lattice `values`, and in `previous` where it is not 0
+KCR_CORE void kcr_strip_rows_found(const unsigned long long stride[4], const KcrBand *band, int *values,
+                                   const int *previous, const KcrStripRow *found, KcrStripRows *rows)
+{
+    rows->t = found->t;
+    rows->y = found->y;
+    rows->row = values + found->start;
+    rows->north = (found->y > 0ULL) ? (values + (found->start - stride[2])) : 0;
+    rows->north2 = (found->y > 1ULL) ? (values + (found->start - (2ULL * stride[2]))) : 0;
+    rows->before = (found->t > 0ULL) ? (values + (found->start - stride[0])) : 0;
+    rows->parent = (band->parent_ok != 0) ? (values + found->parent_row) : 0;
+    rows->previous = (previous != 0) ? (previous + found->start) : 0;
+}
+
+// The contexts of the value at column `x` of a row of `band`, from the rows that it reads. The coder codes each
+// neighbor that they read before this value
+KCR_CORE void kcr_strip_rows_contexts(const KcrBand *band, const KcrStripRows *rows, unsigned long long x,
+                                      KcrContexts *contexts)
+{
+    const unsigned long long y = rows->y;
+    const unsigned long long width = band->size[3];
+    KcrNeighbors near;
+    near.west = (x > 0ULL) ? rows->row[x - 1ULL] : 0;
+    near.west2 = (x > 1ULL) ? rows->row[x - 2ULL] : 0;
+    near.north = (y > 0ULL) ? rows->north[x] : 0;
+    near.north_west = ((y > 0ULL) && (x > 0ULL)) ? rows->north[x - 1ULL] : 0;
+    near.north_east = ((y > 0ULL) && ((x + 1ULL) < width)) ? rows->north[x + 1ULL] : 0;
+    near.north2 = (y > 1ULL) ? rows->north2[x] : 0;
+    near.before = (rows->t > 0ULL) ? rows->before[x] : 0;
+    near.parent_ok = band->parent_ok;
+    near.parent = (band->parent_ok != 0) ? kcr_magnitude(rows->parent[kcr_parent_column(band, x)]) : 0ULL;
+    near.previous = (rows->previous != 0) ? kcr_magnitude(rows->previous[x]) : 0ULL;
+    kcr_contexts_formed(&near, band->class_at, contexts);
+}
+
+// The index in the lattice and the contexts of the value at column `x` of the row `found` of `band`. `previous`, where
+// not 0, is the lattice that the coder coded before this one
+KCR_CORE unsigned long long kcr_strip_contexts(const unsigned long long stride[4], const KcrBand *band, int *values,
                                                const int *previous, const KcrStripRow *found, unsigned long long x,
                                                KcrContexts *contexts)
 {
-    const unsigned long long y = found->y;
-    const unsigned long long t = found->t;
-    const unsigned long long at = found->start + x;
-    const unsigned long long width = band->size[3];
-    KcrNeighbors near;
-    near.west = (x > 0ULL) ? values[at - 1ULL] : 0;
-    near.west2 = (x > 1ULL) ? values[at - 2ULL] : 0;
-    near.north = (y > 0ULL) ? values[at - stride[2]] : 0;
-    near.north_west = ((y > 0ULL) && (x > 0ULL)) ? values[at - stride[2] - 1ULL] : 0;
-    near.north_east = ((y > 0ULL) && ((x + 1ULL) < width)) ? values[at - stride[2] + 1ULL] : 0;
-    near.north2 = (y > 1ULL) ? values[at - (2ULL * stride[2])] : 0;
-    near.before = (t > 0ULL) ? values[at - stride[0]] : 0;
-    near.parent_ok = band->parent_ok;
-    near.parent = (band->parent_ok != 0)
-                      ? kcr_magnitude(values[found->parent_row + kcr_parent_column(band, x)])
-                      : 0ULL;
-    near.previous = (previous != 0) ? kcr_magnitude(previous[at]) : 0ULL;
-    kcr_contexts_formed(&near, band->class_at, contexts);
-    return at;
+    KcrStripRows rows;
+    kcr_strip_rows_found(stride, band, values, previous, found, &rows);
+    kcr_strip_rows_contexts(band, &rows, x, contexts);
+    return found->start + x;
 }
 
 #ifdef __cplusplus

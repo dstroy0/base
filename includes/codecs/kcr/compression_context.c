@@ -251,7 +251,7 @@ static void compression_plan_released(CompressionPlan *plan)
 }
 
 // The data that the jobs of a floor share for one plane's strips. Each strip has its model and its range. Each value
-// that a strip coded in the round has its index and its contexts. Each strip lists the decisions of its row in the
+// that a strip coded in the round has its contexts. Each strip lists the decisions of its row in the
 // round, `decided_count` of them: the cell, with the bit in the top bit. The merge takes the 0s and 1s of each shared
 // cell in the round. Each part of the merge lists the cells of its own that the round touched
 typedef struct
@@ -259,7 +259,6 @@ typedef struct
     KcrStripModel *own;
     KcrRange *ranges;
     KcrContexts *contexts;
-    unsigned long long *at;
     unsigned int *zeros;
     unsigned int *ones;
     unsigned int *touched;
@@ -309,9 +308,40 @@ typedef struct
     unsigned long long work_bytes;
 } CompressionBlocks;
 
+// One band of a large floor in the window of an encode by rows. The ring holds `ring` rows of the band, and row y lies
+// in slot y % ring. The rows below `loaded` went in. `first` is the round of the band's first strip. The parents' ring
+// holds the rows of the band's parent on the floor above in the same way
+typedef struct
+{
+    int *rows;
+    unsigned long long ring;
+    unsigned long long loaded;
+    unsigned long long first;
+    int *parents;
+    unsigned long long parent_ring;
+    unsigned long long parent_loaded;
+} CompressionWindowBand;
+
+// The window of an encode by rows. The heads read the lattice `head` of `head_extent` for each plane, which holds every
+// band above the large floors. The rings of a large floor's bands lie in `rings`, `rings_ints` at most. Each band of
+// the plan has its record in `bands`. `failed` is 1 after a read that failed
+typedef struct
+{
+    CompressionRowsRead read;
+    void *user;
+    int *head;
+    unsigned long long head_extent[4];
+    unsigned long long head_lanes;
+    int *rings;
+    unsigned long long rings_ints;
+    CompressionWindowBand *bands;
+    int failed;
+} CompressionWindow;
+
 // The data that the jobs of one code read. It holds the batch, the plane and the round of the jobs in the ring, the
 // parts of the merge, and the work. The grantor sets them before it pushes a job. The push releases them to the pop.
-// Each plane has its model and its head's APM. A run of the byte form holds its blocks alone
+// Each plane has its model and its head's APM. A run of the byte form holds its blocks alone. An encode by rows holds
+// its window, and its coefficients are 0
 typedef struct
 {
     unsigned int index;
@@ -327,6 +357,7 @@ typedef struct
     CompressionFloor *floor;
     unsigned int role;
     CompressionBlocks *blocks;
+    CompressionWindow *window;
 } CompressionBatch;
 
 // The head's visit: one value of the walk through the plane's model and its APM, in one role
@@ -364,7 +395,11 @@ static void compression_head_coded(const CompressionBatch *batch, unsigned int p
     KcrApm *const apm = &batch->apms[plane];
     kcr_model_reset(model, 1u);
     kcr_apm_reset(&(*apm)[0][0][0], (unsigned long long)KCR_TOKENS * KCR_BUCKETS * KCR_APM_POINTS);
-    int *const values = batch->coefficients + ((unsigned long long)plane * plan->plane_lanes);
+    // An encode by rows walks its head lattice, which holds every band of the head at the same place
+    const CompressionWindow *const window = batch->window;
+    int *const values = (window != 0) ? (window->head + ((unsigned long long)plane * window->head_lanes))
+                                      : (batch->coefficients + ((unsigned long long)plane * plan->plane_lanes));
+    const unsigned long long *const extent = (window != 0) ? window->head_extent : plan->plane;
     const KcrContextSource source = {
         (batch->previous != 0) ? (batch->previous + ((unsigned long long)plane * plan->plane_lanes)) : 0};
     KcrRange range;
@@ -376,7 +411,7 @@ static void compression_head_coded(const CompressionBatch *batch, unsigned int p
         if (plan->bands[at].level > plan->cut)
         {
             kcr_context_band_walk(
-                plan->plane, &plan->bands[at], values, &source,
+                extent, &plan->bands[at], values, &source,
                 (batch->role == KCR_ROLE_ENCODE) ? &compression_head_encoded : &compression_head_decoded, &head);
         }
     }
@@ -621,6 +656,117 @@ static void compression_heads_ran(CompressionRing *ring, const CompressionBatch 
     compression_ring_drained(ring, first);
 }
 
+// The rings of the bands of floor `level` in a window. A band's ring holds the rows of its strips at one round and the
+// two rows above them. The parents' ring holds the parents of those rows. The answer is the ints of the rings. Where
+// `rings` is not 0, each band's record takes its place in `rings`, with no row in it
+static unsigned long long compression_window_level(const CompressionPlan *plan, unsigned int level,
+                                                   CompressionWindowBand *bands, int *rings)
+{
+    const KcrStrip *const strips = plan->strips + plan->level_first[level];
+    unsigned long long ints = 0ULL;
+    for (unsigned int index = 0u; index < plan->band_count; index += 1u)
+    {
+        const KcrBand *const band = &plan->bands[index];
+        if (band->level != level)
+        {
+            continue;
+        }
+        unsigned long long first = ~0ULL;
+        unsigned long long last = 0ULL;
+        for (unsigned int strip = 0u; strip < plan->level_count[level]; strip += 1u)
+        {
+            const unsigned long long round = strips[strip].start / KCR_STRIP_COLUMNS;
+            first = ((strips[strip].band == index) && (round < first)) ? round : first;
+            last = ((strips[strip].band == index) && (round > last)) ? round : last;
+        }
+        const unsigned long long span = (last - first) + 3ULL;
+        const unsigned long long ring = (span < band->size[2]) ? span : band->size[2];
+        // a band with no parent holds no parent's size
+        const unsigned long long parent_span = (ring >> 1u) + 2ULL;
+        const unsigned long long parent_ring =
+            (band->parent_ok == 0) ? 0ULL : ((parent_span < band->parent_size[2]) ? parent_span : band->parent_size[2]);
+        const unsigned long long parent_width = (band->parent_ok == 0) ? 0ULL : band->parent_size[3];
+        if (rings != 0)
+        {
+            CompressionWindowBand *const one = &bands[index];
+            one->rows = rings + ints;
+            one->ring = ring;
+            one->loaded = 0ULL;
+            one->first = first;
+            one->parents = rings + ints + (ring * band->size[3]);
+            one->parent_ring = parent_ring;
+            one->parent_loaded = 0ULL;
+        }
+        ints += (ring * band->size[3]) + (parent_ring * parent_width);
+    }
+    return ints;
+}
+
+// The rows of floor `level` of the batch's plane that the round `round` reads, into the window. The first strip of a
+// band codes the band's last row in the round. Each band thus reads its rows up to that row, and the parents of those
+// rows. A read that fails sets the window's `failed`
+static void compression_window_round(const CompressionBatch *batch, unsigned int level, unsigned long long round)
+{
+    CompressionWindow *const window = batch->window;
+    const CompressionPlan *const plan = batch->plan;
+    for (unsigned int index = 0u; index < plan->band_count; index += 1u)
+    {
+        const KcrBand *const band = &plan->bands[index];
+        CompressionWindowBand *const one = &window->bands[index];
+        if ((band->level != level) || (round < one->first))
+        {
+            continue;
+        }
+        const unsigned long long reach = (round - one->first) + 1ULL;
+        const unsigned long long rows = (reach < band->size[2]) ? reach : band->size[2];
+        while (one->loaded < rows)
+        {
+            const unsigned long long row = one->loaded;
+            window->failed |= !window->read(window->user, batch->plane, band->origin[2] + row, band->origin[3],
+                                            band->size[3], one->rows + ((row % one->ring) * band->size[3]));
+            one->loaded += 1ULL;
+        }
+        const unsigned long long parent_last = (rows - 1ULL) >> 1u;
+        const unsigned long long parents =
+            (band->parent_ok == 0)
+                ? 0ULL
+                : (((parent_last < band->parent_size[2]) ? parent_last : (band->parent_size[2] - 1ULL)) + 1ULL);
+        while (one->parent_loaded < parents)
+        {
+            const unsigned long long row = one->parent_loaded;
+            window->failed |=
+                !window->read(window->user, batch->plane, band->parent_origin[2] + row, band->parent_origin[3],
+                              band->parent_size[3], one->parents + ((row % one->parent_ring) * band->parent_size[3]));
+            one->parent_loaded += 1ULL;
+        }
+    }
+}
+
+// The rows that the row `found` of `band`, the plan's band `index`, reads in the window. A band of the window has 1
+// along t and along z, and so it reads no row back along t, and no lattice coded before
+static void compression_window_rows(const CompressionWindow *window, const KcrBand *band, unsigned int index,
+                                    const KcrStripRow *found, KcrStripRows *rows)
+{
+    const CompressionWindowBand *const one = &window->bands[index];
+    const unsigned long long width = band->size[3];
+    const unsigned long long y = found->y;
+    rows->t = found->t;
+    rows->y = y;
+    rows->row = one->rows + ((y % one->ring) * width);
+    rows->north = (y > 0ULL) ? (one->rows + (((y - 1ULL) % one->ring) * width)) : 0;
+    rows->north2 = (y > 1ULL) ? (one->rows + (((y - 2ULL) % one->ring) * width)) : 0;
+    rows->before = 0;
+    rows->parent = 0;
+    rows->previous = 0;
+    // a band with no parent holds no parent's size
+    if (band->parent_ok != 0)
+    {
+        const unsigned long long parent =
+            ((y >> 1u) < band->parent_size[2]) ? (y >> 1u) : (band->parent_size[2] - 1ULL);
+        rows->parent = one->parents + ((parent % one->parent_ring) * band->parent_size[3]);
+    }
+}
+
 // The strip `strip` of the batch's floor and plane in the batch's round, columns `from` to `to`, in one role. The strip
 // codes its row from its own model and the shared slow estimates, and it lists the decisions of each value. Its last
 // column reads the first column of the strip to its right in the same round. The grantor codes each first column
@@ -635,23 +781,29 @@ EMBED_INLINE void compression_row_coded_as(const CompressionBatch *batch, unsign
     const KcrBand *const band = &plan->bands[one->band];
     const unsigned long long *const extent = plan->plane;
     const unsigned long long stride[4] = {extent[1] * extent[2] * extent[3], extent[2] * extent[3], extent[3], 1ULL};
-    const unsigned long long from_plane = (unsigned long long)batch->plane * plan->plane_lanes;
-    int *const values = batch->coefficients + from_plane;
-    const int *const previous = (batch->previous != 0) ? (batch->previous + from_plane) : 0;
     const KcrModel *const shared = &batch->models[batch->plane];
-    unsigned long long *const at = floor->at + ((unsigned long long)strip * KCR_STRIP_COLUMNS);
     KcrContexts *const contexts = floor->contexts + ((unsigned long long)strip * KCR_STRIP_COLUMNS);
     KcrStripRow found;
     kcr_strip_row_found(stride, band, batch->round - (one->start / KCR_STRIP_COLUMNS), &found);
+    KcrStripRows rows;
+    if (batch->window != 0)
+    {
+        compression_window_rows(batch->window, band, one->band, &found, &rows);
+    }
+    else
+    {
+        const unsigned long long from_plane = (unsigned long long)batch->plane * plan->plane_lanes;
+        kcr_strip_rows_found(stride, band, batch->coefficients + from_plane,
+                             (batch->previous != 0) ? (batch->previous + from_plane) : 0, &found, &rows);
+    }
     for (unsigned long long column = from; column < to; column += 1ULL)
     {
-        at[column] =
-            kcr_strip_contexts(stride, band, values, previous, &found, one->column + column, &contexts[column]);
-        kcr_strip_value(&floor->ranges[strip], &floor->own[strip], shared, &contexts[column], &values[at[column]],
-                        role);
+        int *const value = rows.row + one->column + column;
+        kcr_strip_rows_contexts(band, &rows, one->column + column, &contexts[column]);
+        kcr_strip_value(&floor->ranges[strip], &floor->own[strip], shared, &contexts[column], value, role);
         unsigned int cells[KCR_VALUE_DECISIONS];
         unsigned char bits[KCR_VALUE_DECISIONS];
-        const unsigned int decisions = kcr_strip_decisions(&contexts[column], values[at[column]], cells, bits);
+        const unsigned int decisions = kcr_strip_decisions(&contexts[column], *value, cells, bits);
         unsigned int *const listed = floor->decided + ((unsigned long long)strip * COMPRESSION_ROW_DECISIONS);
         unsigned int count = floor->decided_count[strip];
         for (unsigned int decision = 0u; decision < decisions; decision += 1u)
@@ -735,7 +887,8 @@ static int compression_strip_active(const KcrStrip *one, unsigned long long roun
 // each strip. Then the ring runs one job for each strip, which codes the rest of its row.
 //
 // After the run, the ring runs the parts of the merge, and each cell that the round touched learns its counts. The
-// grantor then starts each strip that starts in the next round. The bytes do not depend on the workers
+// grantor then starts each strip that starts in the next round. The bytes do not depend on the workers. In an encode
+// by rows, the grantor reads the rows of each round into the window before the first columns
 static void compression_floor_ran(CompressionRing *ring, CompressionBatch *batch, unsigned int index,
                                   unsigned int plane)
 {
@@ -748,6 +901,10 @@ static void compression_floor_ran(CompressionRing *ring, CompressionBatch *batch
     const KcrModel *const shared = &batch->models[plane];
     batch->index = index;
     batch->plane = plane;
+    if (batch->window != 0)
+    {
+        (void)compression_window_level(plan, level, batch->window->bands, batch->window->rings);
+    }
     for (unsigned int strip = 0u; strip < count; strip += 1u)
     {
         kcr_range_start(&floor->ranges[strip], batch->role, compression_segment_bytes(batch, &segments[strip]),
@@ -761,6 +918,10 @@ static void compression_floor_ran(CompressionRing *ring, CompressionBatch *batch
     for (unsigned long long round = 0ULL; round < rounds; round += 1ULL)
     {
         batch->round = round;
+        if (batch->window != 0)
+        {
+            compression_window_round(batch, level, round);
+        }
         for (unsigned int strip = 0u; strip < count; strip += 1u)
         {
             floor->decided_count[strip] = 0u;
@@ -1024,8 +1185,8 @@ static int compression_plan_run(CompressionBatch *batch, unsigned int threads, C
     return answer;
 }
 
-// The cells of a code: each plane's model and its head's APM, and the floor's strips' models, ranges, contexts and
-// indices in one cell. 1, or 0 with the error set
+// The cells of a code: each plane's model and its head's APM, and the floor's strips' models, ranges and contexts in
+// one cell. 1, or 0 with the error set
 typedef struct
 {
     KcrModel *models;
@@ -1041,7 +1202,7 @@ static int compression_work_taken(CompressionWork *work, const CompressionPlan *
     const unsigned long long values = most * KCR_STRIP_COLUMNS;
     // the 8-byte parts first
     const unsigned long long room_bytes = (most * (EMBED_SIZEOF(KcrRange) + EMBED_SIZEOF(KcrStripModel))) +
-                                          (values * (EMBED_SIZEOF(unsigned long long) + EMBED_SIZEOF(KcrContexts))) +
+                                          (values * EMBED_SIZEOF(KcrContexts)) +
                                           (2ULL * KCR_CELLS * EMBED_SIZEOF(unsigned int)) +
                                           ((unsigned long long)COMPRESSION_MERGE_ROOM * EMBED_SIZEOF(unsigned int)) +
                                           (most * (COMPRESSION_ROW_DECISIONS + 1ULL) * EMBED_SIZEOF(unsigned int));
@@ -1062,8 +1223,6 @@ static int compression_work_taken(CompressionWork *work, const CompressionPlan *
     // Explicit casts take the parts of the room, each at a multiple of its own alignment
     floor->ranges = (KcrRange *)at;
     at += most * EMBED_SIZEOF(KcrRange);
-    floor->at = (unsigned long long *)at;
-    at += values * EMBED_SIZEOF(unsigned long long);
     floor->own = (KcrStripModel *)at;
     at += most * EMBED_SIZEOF(KcrStripModel);
     floor->contexts = (KcrContexts *)at;
@@ -1500,6 +1659,69 @@ void compression_stream_taken(const unsigned int *stream, unsigned long long len
     }
 }
 
+// The window of an encode by rows over the plan, with its cells on the temporary tier. The head lattice holds the
+// rows and the columns that every band of the head reaches, read for each plane. The rings take the ints of the floor
+// that needs the most. 1, or 0 with the error set
+static int compression_window_taken(CompressionWindow *window, const CompressionPlan *plan,
+                                    const CompressionContextEncodeRequest *request, EngineError *error)
+{
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = window, .bytes = EMBED_SIZEOF(*window), .val = 0);
+    window->read = request->rows_read;
+    window->user = request->rows_user;
+    window->head_extent[0] = 1ULL;
+    window->head_extent[1] = 1ULL;
+    for (unsigned int index = 0u; index < plan->band_count; index += 1u)
+    {
+        const KcrBand *const band = &plan->bands[index];
+        for (unsigned int axis = 2u; (band->level > plan->cut) && (axis < 4u); axis += 1u)
+        {
+            const unsigned long long reach = band->origin[axis] + band->size[axis];
+            window->head_extent[axis] = (reach > window->head_extent[axis]) ? reach : window->head_extent[axis];
+        }
+    }
+    window->head_lanes = window->head_extent[2] * window->head_extent[3];
+    for (unsigned int level = 1u; level <= plan->cut; level += 1u)
+    {
+        const unsigned long long ints = compression_window_level(plan, level, 0, 0);
+        window->rings_ints = (ints > window->rings_ints) ? ints : window->rings_ints;
+    }
+    window->head = (int *)platform_cell_taken((embed_word)plan->planes * window->head_lanes * EMBED_SIZEOF(int),
+                                              COMPRESSION_CONTEXT_PLACE, PLATFORM_TIER_TEMPORARY);
+    window->rings = (window->head != 0) ? (int *)platform_cell_taken((embed_word)(window->rings_ints + 1ULL) *
+                                                                         EMBED_SIZEOF(int),
+                                                                     COMPRESSION_CONTEXT_PLACE, PLATFORM_TIER_TEMPORARY)
+                                        : 0;
+    window->bands = (window->rings != 0)
+                        ? (CompressionWindowBand *)platform_cell_taken((embed_word)plan->band_count *
+                                                                           EMBED_SIZEOF(CompressionWindowBand),
+                                                                       COMPRESSION_CONTEXT_PLACE, PLATFORM_TIER_TEMPORARY)
+                        : 0;
+    if (!COMPRESSION_CHECK(window->bands != 0, &window->bands, error, ENGINE_ERROR_RESOURCE))
+    {
+        return 0;
+    }
+    for (unsigned int plane = 0u; plane < plan->planes; plane += 1u)
+    {
+        for (unsigned long long row = 0ULL; row < window->head_extent[2]; row += 1ULL)
+        {
+            int *const out = window->head + (plane * window->head_lanes) + (row * window->head_extent[3]);
+            window->failed |= !window->read(window->user, plane, row, 0ULL, window->head_extent[3], out);
+        }
+    }
+    return COMPRESSION_CHECK(window->failed == 0, &window->failed, error, ENGINE_ERROR_RESOURCE);
+}
+
+// the cells of the window back to the pool, the last taken first
+static void compression_window_released(CompressionWindow *window)
+{
+    platform_cell_released(window->bands, COMPRESSION_CONTEXT_PLACE);
+    platform_cell_released(window->rings, COMPRESSION_CONTEXT_PLACE);
+    platform_cell_released(window->head, COMPRESSION_CONTEXT_PLACE);
+    window->bands = 0;
+    window->rings = 0;
+    window->head = 0;
+}
+
 long compression_context_encode(const CompressionContextEncodeRequest *request)
 {
     if ((request == 0) || (request->error == 0))
@@ -1509,20 +1731,25 @@ long compression_context_encode(const CompressionContextEncodeRequest *request)
     EngineError *const error = request->error;
     const unsigned long long lanes = compression_context_lanes(request->extent);
     const int counted = request->counted != 0u;
+    // an encode by rows reads planes of 1 along t and along z, with no lattice coded before
+    const int by_rows = (request->coefficients == 0) && (request->rows_read != 0);
     unsigned long long plane[4];
-    if (!COMPRESSION_CHECK((request->coefficients != 0) && (request->chunks != 0) && (request->bits != 0) &&
-                               (request->offsets != 0) && (request->stream != 0) &&
+    if (!COMPRESSION_CHECK(((request->coefficients != 0) || by_rows) && (request->chunks != 0) &&
+                               (request->bits != 0) && (request->offsets != 0) && (request->stream != 0) &&
                                ((request->cells != 0) || counted) && (lanes != 0ULL) &&
-                               compression_plane_extent(request->extent, request->planes, plane),
+                               compression_plane_extent(request->extent, request->planes, plane) &&
+                               (!by_rows || ((plane[0] == 1ULL) && (plane[1] == 1ULL) && (request->previous == 0))),
                            request, error, ENGINE_ERROR_REQUEST))
     {
         return COMPRESSION_ERROR;
     }
     CompressionPlan plan;
     CompressionWork work = {0};
+    CompressionWindow window = {0};
     int ok = compression_plan_made(&plan, plane, request->planes, (request->flat != 0u) ? 0u : TOWER_FLOORS_MAX,
                                    PLATFORM_TIER_TEMPORARY, error);
     ok = ok && compression_work_taken(&work, &plan, error);
+    ok = ok && (!by_rows || compression_window_taken(&window, &plan, request, error));
     const unsigned int threads = compression_threads_begun();
     const unsigned long long head_room =
         ok ? ((unsigned long long)(plan.segment_count - 1u) * COMPRESSION_LENGTH_BYTES) : 0ULL;
@@ -1559,9 +1786,12 @@ long compression_context_encode(const CompressionContextEncodeRequest *request)
                                       work.apms,
                                       &work.floor,
                                       KCR_ROLE_ENCODE,
-                                      0};
-            // the device's job writes into the bytes, and thus a count codes every floor on the host
-            ok = compression_plan_run(&batch, threads, counted ? 0 : request->floors, capacity, error);
+                                      0,
+                                      by_rows ? &window : 0};
+            // The device's job writes into the bytes, and thus a count codes every floor on the host. The device
+            // reads the whole lattice, and so an encode by rows codes every floor on the host too
+            ok = compression_plan_run(&batch, threads, (counted || by_rows) ? 0 : request->floors, capacity, error);
+            ok = ok && COMPRESSION_CHECK(window.failed == 0, &window.failed, error, ENGINE_ERROR_RESOURCE);
             coded = ok;
             for (unsigned int at = 0u; at < plan.segment_count; at += 1u)
             {
@@ -1576,6 +1806,7 @@ long compression_context_encode(const CompressionContextEncodeRequest *request)
     }
     ok = ok && (counted || compression_stream_put(&plan, bytes, request, error));
     platform_cell_released(bytes, COMPRESSION_CONTEXT_PLACE);
+    compression_window_released(&window);
     compression_work_released(&work);
     compression_threads_ended();
     compression_plan_released(&plan);
@@ -1644,6 +1875,7 @@ long compression_context_decode(const CompressionContextDecodeRequest *request)
                                       work.apms,
                                       &work.floor,
                                       KCR_ROLE_DECODE,
+                                      0,
                                       0};
             ok = compression_plan_run(&batch, threads, request->floors, length, error);
         }
@@ -1838,6 +2070,7 @@ long compression_context_encode_begun(const CompressionContextEncodeRequest *req
                               work.apms,
                               &work.floor,
                               KCR_ROLE_ENCODE,
+                              0,
                               0};
     ok = ok && compression_plan_run(&batch, threads, COMPRESSION_HEADS_ONLY, state->capacity, error);
     // a head past its room leaves the code to the caller at once, as the room of the slots stays fixed
@@ -1992,6 +2225,7 @@ long compression_context_decode_begun(const CompressionContextDecodeRequest *req
                                       work.apms,
                                       &work.floor,
                                       KCR_ROLE_DECODE,
+                                      0,
                                       0};
             ok = compression_plan_run(&batch, threads, COMPRESSION_HEADS_ONLY, length, error);
             answer = ok ? compression_pending_filled(state, &work, request->coefficients, request->previous, bytes,

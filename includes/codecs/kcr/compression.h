@@ -56,6 +56,11 @@ extern "C"
         unsigned long long stream_room;
     } CompressionCells;
 
+    // The read of `count` values of the row `row` of the plane `plane` of a lattice, from its column `column`, into
+    // `out`. The row is the row of the plane along y, and the plane's t and z are 0. 1, or 0 where the read failed
+    typedef int (*CompressionRowsRead)(void *user, unsigned int plane, unsigned long long row, unsigned long long column,
+                                       unsigned long long count, int *out);
+
     // The crystal's code on the host, in compression_context.c. It codes the coefficients of a lattice of `extent`,
     // lifted over every floor of the engine's tower, with the model mixed. The encode writes each value back as it
     // reads it, unchanged. The offsets and the stream go into the caller's `cells`. Each chunk is
@@ -85,6 +90,11 @@ extern "C"
         // 1 counts the bytes of the code and writes none. `chunks` and `bits` take the stream's counts, and `cells`,
         // `offsets` and `stream` stay as they are. The host then codes the large floors
         unsigned int counted;
+        // Where not 0, the lattice comes in rows through `rows_read` with `rows_user`, and `coefficients` is 0. The
+        // encode then holds a window of the rows of each floor, and not the lattice. Each plane must have 1 along t
+        // and along z, and `previous` must be 0. The host codes every floor
+        CompressionRowsRead rows_read;
+        void *rows_user;
     } CompressionContextEncodeRequest;
 
     long compression_context_encode(const CompressionContextEncodeRequest *request);
