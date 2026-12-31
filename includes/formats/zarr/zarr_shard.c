@@ -1221,8 +1221,12 @@ static unsigned long long zarr_shard_open_count(const ZarrShardChunk *chunk, uns
             // a tile that divides the chunk meets one, and any other may start and end inside a chunk
             across = (cut == 0) ? (tile / width) : (((width % tile) == 0ULL) ? 1ULL : ((tile / width) + 2ULL));
         }
+        if (across == 0ULL)
+        {
+            return 0ULL;
+        }
         // a count past the side's own chunks stops there, and so no product wraps
-        open = (across > (leaves / open)) ? leaves : (open * across);
+        open = (open > (leaves / across)) ? leaves : (open * across);
     }
     return (cut != 0) ? open : 1ULL;
 }
