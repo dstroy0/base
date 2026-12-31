@@ -165,11 +165,14 @@ unset platform_word
 
 # A caller that sets PLATFORM_WINDOWS_BARE=1 before it sources this file builds programs of Windows with no C runtime. The
 # check that cl puts on the frame of a function calls into the runtime. Every nvcc line thus takes the word that leaves it
-# out. A word with a slash at its start would become a path in the shell of MSYS. PLATFORM_WINDOWS_LINK links such a
+# out, and no frame of such a program has that check. A program of Linux has none either.
+#
+# A word with a slash at its start would become a path in the shell of MSYS. PLATFORM_WINDOWS_LINK links such a
 # program. The kernel, the shell and the sockets of the system stay, and no default library does.
 #
 # The entry, the thread storage and the string shim come from PLATFORM_WINDOWS_PROGRAM. Clang compiles them, since cl has no
-# words for them (exact_types_bare_built of exact_types.sh). No constructor of C++ runs in such a program
+# words for them (exact_types_bare_built of exact_types.sh). No constructor of C++ runs in such a program, and the link
+# refuses an object that has one
 PLATFORM_WINDOWS_PROGRAM=()
 PLATFORM_WINDOWS_LINK=()
 case "${PLATFORM_WINDOWS_BARE:-0}:$(uname -s)" in

@@ -301,6 +301,30 @@ exact_types_link_words()
 # exact_types_bare_built FOLDER: the entry and the string shim of a program of Windows with no C runtime
 # (PLATFORM_WINDOWS_BARE of platform.sh), built by clang into FOLDER. EXACT_TYPES_BARE_OBJECTS holds the objects, and it is
 # empty for every other program. 0, or 1 where clang is not there or a source did not compile
+#
+# exact_types_bare_held OBJECT...: 0 where such a program can link the objects. Nothing runs the constructors of C++
+# there, and a value that one sets would stay 0. The compiler lists them in the sections .CRT$XC and .CRT$XI of an
+# object. 1 where an object has one, with a line that names it, or where the machine has no llvm-readobj
+exact_types_bare_held()
+{
+    [[ "${#PLATFORM_WINDOWS_PROGRAM[@]}" -gt 0 ]] || return 0
+    local reader object answer=0
+    reader="$(toolchain_where llvm llvm-readobj)" || { echo "  build failed: a program with no C runtime needs llvm-readobj"; return 1; }
+    for object in "$@"; do
+        case "$object" in
+        # a C source has no constructor, and its object can hold the code of cl for the link alone
+        *.c.obj | *.c.o) continue ;;
+        *.obj | *.o) ;;
+        *) continue ;;
+        esac
+        if "$reader" --sections "$object" | grep -qE 'Name: \.CRT\$X[CI]'; then
+            echo "  build failed: $object has a constructor of C++, which no program without the C runtime runs"
+            answer=1
+        fi
+    done
+    return "$answer"
+}
+
 exact_types_bare_built()
 {
     EXACT_TYPES_BARE_OBJECTS=()
@@ -353,6 +377,7 @@ exact_types_split_link()
     local flags=(nvcc "${PLATFORM_LINUX_NVCC_WORDS[@]+"${PLATFORM_LINUX_NVCC_WORDS[@]}"}" "${EXACT_TYPES_PROGRAM_FLAGS[@]+"${EXACT_TYPES_PROGRAM_FLAGS[@]}"}" "${EXACT_TYPES_DEVICE_EXTRA[@]+"${EXACT_TYPES_DEVICE_EXTRA[@]}"}" "${EXACT_TYPES_FLAGS[@]}") # NOSONAR: the function it goes to reads it through its name
     exact_types_split_built flags "${sources[@]+"${sources[@]}"}" || return 1
     items=("${SHARED_OBJECTS[@]+"${SHARED_OBJECTS[@]}"}" "${items[@]+"${items[@]}"}")
+    exact_types_bare_held "${items[@]}" || return 1
     exact_types_bare_built "$program.bare" || return 1
     items+=("${EXACT_TYPES_BARE_OBJECTS[@]+"${EXACT_TYPES_BARE_OBJECTS[@]}"}" "${PLATFORM_WINDOWS_LINK[@]+"${PLATFORM_WINDOWS_LINK[@]}"}")
     local host=("${HOST_FLAGS[@]+"${HOST_FLAGS[@]}"}")
