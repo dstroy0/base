@@ -743,15 +743,18 @@ static unsigned int function_one(PdfDocument *document, PdfValue function, const
         float domain[2u * PDF_COMPONENTS] = {0.0f, 1.0f};
         float range[2u * PDF_COMPONENTS] = {0.0f};
         PdfValue entry[FUNCTION_KEYS];
-        if (((functions.nest == EMBED_NULL) || !function_text_holds(&functions, function)) &&
-            !function_text_taken(document, &functions, function, cells))
+        unsigned int domains = 0u;
+        unsigned int ranges = 0u;
+        joined = ((functions.nest != EMBED_NULL) && function_text_holds(&functions, function)) ||
+                 function_text_taken(document, &functions, function, cells);
+        if (joined)
         {
-            break;
+            function_entries(document, &functions, function, entry);
+            domains = pdf_numbers(document, entry[FUNCTION_DOMAIN], domain, 2u * PDF_COMPONENTS) / 2u;
+            ranges = pdf_numbers(document, entry[FUNCTION_RANGE], range, 2u * PDF_COMPONENTS) / 2u;
         }
-        function_entries(document, &functions, function, entry);
-        const unsigned int domains = pdf_numbers(document, entry[FUNCTION_DOMAIN], domain, 2u * PDF_COMPONENTS) / 2u;
-        const unsigned int ranges = pdf_numbers(document, entry[FUNCTION_RANGE], range, 2u * PDF_COMPONENTS) / 2u;
-        if ((domains < taken) || (ranges > capacity))
+        // a function with no cell, with too few domains or with too many ranges gives no number
+        if (!joined || (domains < taken) || (ranges > capacity))
         {
             break;
         }
