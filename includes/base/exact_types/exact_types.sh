@@ -305,22 +305,11 @@ exact_types_split_link()
     local sources=()
     local items=()
     local item
-    local word
     for item in "$@"; do
         case "$item" in
         *.cu) sources+=("$item") ;;
-        # A program of the split build opens the driver, and a static program of Linux opens no library. The words of the
-        # link of a driver go in place of those of the static link. The words of the host compiler go on through
-        # -Xcompiler
-        -static) ;;
-        -nostdlib)
-            for word in "${PLATFORM_LINUX_DRIVER_LINK[@]}"; do
-                case "$word" in
-                -no*) items+=(-Xcompiler "$word") ;;
-                *) items+=("$word") ;;
-                esac
-            done
-            ;;
+        # the static link of Linux with no C library is the host compiler's, and nvcc passes it on through -Xcompiler
+        -nostdlib | -static) items+=(-Xcompiler "$item") ;;
         *) items+=("$item") ;;
         esac
     done

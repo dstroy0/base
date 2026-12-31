@@ -76,9 +76,9 @@ esac
 # exceptions: nothing throws, and the unwind of an exception is a call into the runtime of C++. A function has no
 # stack protector, which a gcc of a distribution adds by default. Its failure is a call into the C library
 #
-# PLATFORM_LINUX_LINK links a static program, and it opens no library. PLATFORM_LINUX_DRIVER_LINK takes its place in a
-# program that opens the driver of the GPU. That program links the C library for the loader and the threads alone, and
-# it keeps its own entry. It gives the driver the string shim of MMgr.
+# PLATFORM_LINUX_LINK links a static program, and it opens no library. No build takes PLATFORM_LINUX_DRIVER_LINK by
+# itself. A program that opens the driver of the GPU names it. That program links the C library for the loader and the
+# threads alone, and it keeps its own entry. It gives the driver the string shim of MMgr.
 #
 # The names of the loader are weak (linux_loader.c). Some linkers drop a library that no strong name needs, and one word
 # below stops that. The program nvcc cuts the word after -Xcompiler at each comma, and thus no word here has a comma
