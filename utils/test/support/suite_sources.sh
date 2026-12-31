@@ -7,3 +7,10 @@ SOURCES+=("$TOP/includes/base/exact_types/integers/exact_record/exact_record.c"
 # The writers and readers of the k-files. They keep their files through the store of the query run, qry_krep_store.c,
 # and so krep_disk.c stays out: its store has the same names
 SOURCES+=("$TOP/includes/file_defs/krep/krep_io.c" "$TOP/includes/file_defs/krep/krep_sections.c")
+# The readers of the formats and their writers, with the codecs that they read through
+for folder in npy nifti nrrd dicom splice zarr tiff fits parquet hdf5; do
+    SOURCES+=("$TOP/includes/formats/$folder"/*.c)
+done
+for folder in zip ljpeg blosc snappy lz4 hcompress plio rice; do
+    SOURCES+=("$TOP/includes/codecs/$folder"/*.c)
+done

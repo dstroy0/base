@@ -4,9 +4,9 @@
 #ifndef KREP_INTERNAL_H
 #define KREP_INTERNAL_H
 
-#include "platform/platform.h"
 #include "krep.h"
 #include "krep_store.h"
+#include "platform/platform.h"
 
 #include "../../codecs/crc/crc.h"
 #include "../kcr/tower_level.h"
@@ -31,6 +31,9 @@ unsigned long long krep_lanes(const unsigned long long extent[4]);
 // The bytes of a read file that the read has not reached. A count from the head bounds a cell only where these hold
 // what it counts
 unsigned long long krep_remaining(const KrepFileRead *crystal);
+
+// 1 where no start passes the one after it. With the last start at the count of bytes, each member lies inside them
+int krep_starts_rise(const unsigned long long *starts, unsigned long long leaves);
 
 int krep_seal_read(KrepFileRead *crystal, const unsigned long long head[KREP_CRYSTAL_HEAD_WORDS], unsigned int roots,
                    EngineSeal *seal, EngineError *error);

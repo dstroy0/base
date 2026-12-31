@@ -1,11 +1,11 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // dicom_read.c: the cache, the description and the read of a series
-#include "base/exact_types/integers/exact_integer.h"
 #include "../../codecs/ljpeg/ljpeg.h"
+#include "base/exact_types/integers/exact_integer.h"
 #include "codecs/zip/zip.h"
-#include "platform/platform.h"
 #include "dicom.h"
+#include "platform/platform.h"
 
 #include "ascii_persona_bitorum/ascii_persona_bitorum.h"
 #include "cellularum_laboro/cellularum_laboro.h"
@@ -90,7 +90,13 @@ typedef struct
     const unsigned char *bytes;
     unsigned long long length;
     unsigned long long at;
+    // the sequences of undefined length that the walk is inside of now
+    unsigned int depth;
 } DicomWalk;
+
+// The most sequences of undefined length, one inside the other, that the walk goes into. Each one takes a part of the
+// stack, and the file alone says how many there are. No series holds as many
+#define DICOM_SEQUENCES_MOST 64u
 
 typedef struct
 {
@@ -251,8 +257,11 @@ int dicom_zip_has_member(const EngineIngestTools *tools, const char *path, const
             continue;
         }
         // the member's bytes end with this pass of the loop: a cell of the temporary tier
-        unsigned char *const member_bytes = (unsigned char *)platform_cell_taken(
-            (embed_word)entry.uncompressed + 1u, platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+        unsigned char *const member_bytes =
+            (entry.uncompressed != ~0ULL)
+                ? (unsigned char *)platform_cell_taken((embed_word)entry.uncompressed + 1u,
+                                                       platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY)
+                : EMBED_NULL;
         const int read = (member_bytes != EMBED_NULL) && (zip_member_read(tools, path, archive, &entry, member_bytes,
                                                                           entry.uncompressed, &probe) != ZIP_ERROR);
         const int preamble_valid = read && (entry.uncompressed >= (DICOM_PREAMBLE + 4ULL)) &&
@@ -976,6 +985,11 @@ static int dicom_skip_item(DicomWalk *walk, int explicit_vr, EngineError *error)
 
 static int dicom_skip_sequence(DicomWalk *walk, int explicit_vr, EngineError *error)
 {
+    if (!DICOM_CHECK(walk->depth < DICOM_SEQUENCES_MOST, walk->bytes + walk->at, error, ENGINE_ERROR_REQUEST))
+    {
+        return 0;
+    }
+    walk->depth += 1u;
     for (;;)
     {
         DicomElement element;
@@ -990,6 +1004,7 @@ static int dicom_skip_sequence(DicomWalk *walk, int explicit_vr, EngineError *er
         }
         if (element.element == DICOM_SEQUENCE_END)
         {
+            walk->depth -= 1u;
             return 1;
         }
         if (!DICOM_CHECK(element.element == DICOM_ITEM, walk->bytes + element.value_at, error, ENGINE_ERROR_REQUEST))
@@ -1106,7 +1121,7 @@ int dicom_side_decimal_list(const EngineSideBytes *side, unsigned long long leaf
     const unsigned long long start = side->byte_start[leaf];
     const unsigned long long end = side->byte_start[leaf + 1ULL];
     const unsigned long long span_len = (side->pixel_at[leaf] <= (end - start)) ? side->pixel_at[leaf] : (end - start);
-    DicomWalk walk = {side->bytes + start, span_len, 0ULL};
+    DicomWalk walk = {side->bytes + start, span_len, 0ULL, 0u};
     int explicit_vr = -1;
     unsigned int encapsulated = 0u;
     if (!dicom_meta(&walk, &explicit_vr, &encapsulated, error))
@@ -1154,7 +1169,7 @@ int dicom_side_decimal_list(const EngineSideBytes *side, unsigned long long leaf
 static int dicom_parse(DicomSlice *slice, EngineError *error)
 {
     const unsigned char *const bytes = slice->member;
-    DicomWalk walk = {bytes, slice->member_bytes, 0ULL};
+    DicomWalk walk = {bytes, slice->member_bytes, 0ULL, 0u};
     int explicit_vr = -1;
     if (!dicom_meta(&walk, &explicit_vr, &slice->encapsulated, error))
     {
@@ -1297,7 +1312,7 @@ static int dicom_fragments(DicomSlice *slice, EngineError *error)
 {
     // items of a defined length stay within it
     DicomWalk walk = {slice->member, (slice->pixel_end != 0ULL) ? slice->pixel_end : slice->member_bytes,
-                      slice->pixel_at};
+                      slice->pixel_at, 0u};
     unsigned long long fragments = 0ULL;
     slice->stream_bytes = 0ULL;
     while ((slice->pixel_end == 0ULL) || (walk.at != slice->pixel_end))
@@ -1448,8 +1463,11 @@ static int dicom_gather(const EngineIngestTools *tools, const char *path, const 
         {
             continue;
         }
-        slice->member = (unsigned char *)platform_cell_taken((embed_word)entry.uncompressed + 1u,
-                                                             platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
+        slice->member =
+            (entry.uncompressed != ~0ULL)
+                ? (unsigned char *)platform_cell_taken((embed_word)entry.uncompressed + 1u,
+                                                       platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT)
+                : EMBED_NULL;
         slice->name = (char *)platform_cell_taken((embed_word)entry.name_length + 1u, platform_place_g_program_owner,
                                                   PLATFORM_TIER_PERSISTENT);
         entries[resident->count] = entry;

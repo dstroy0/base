@@ -4,6 +4,7 @@
 #include "../kcr/kcr_codec.h"
 #include "base/whole_file/whole_file.h"
 #include "cellularum_laboro/cellularum_laboro.h"
+#include "formats/side_cells.h"
 #include "krep_internal.h"
 #include "memoria_operor/memoria_operor.h"
 #include "platform/platform.h"
@@ -668,8 +669,7 @@ static int krep_construction_fit(const KrepFileRead *read, const unsigned long l
            (head[KREP_CONSTRUCTION_SIDE_BYTES] == (left - words - names));
 }
 
-// 1 where no start passes the one after it. With the last start at the count of bytes, each member lies inside them
-static int krep_starts_rise(const unsigned long long *starts, unsigned long long leaves)
+int krep_starts_rise(const unsigned long long *starts, unsigned long long leaves)
 {
     int rises = 1;
     for (unsigned long long leaf = 0ULL; rises && (leaf < leaves); leaf += 1ULL)
@@ -677,6 +677,17 @@ static int krep_starts_rise(const unsigned long long *starts, unsigned long long
         rises = starts[leaf] <= starts[leaf + 1ULL];
     }
     return rises;
+}
+
+// 1 where each member says a size that a file can have. A writer of the member adds to that size and sums such sizes
+static int krep_members_sized(const unsigned long long *bytes, unsigned long long leaves)
+{
+    int sized = 1;
+    for (unsigned long long leaf = 0ULL; sized && (leaf < leaves); leaf += 1ULL)
+    {
+        sized = bytes[leaf] <= SIDE_MEMBER_BYTES_MOST;
+    }
+    return sized;
 }
 
 static int krep_members_read(KrepFileRead *read, const unsigned long long head[KREP_CONSTRUCTION_HEAD_WORDS],
@@ -719,6 +730,8 @@ static int krep_members_read(KrepFileRead *read, const unsigned long long head[K
                       side, error, ENGINE_ERROR_LOGIC) &&
            KREP_IO(krep_words_read(read, side->member_crc, leaves) != 0, side->member_crc, error) &&
            KREP_IO(krep_words_read(read, side->member_bytes, leaves) != 0, side->member_bytes, error) &&
+           KREP_CHECK(krep_members_sized(side->member_bytes, side->leaves), side->member_bytes, error,
+                      ENGINE_ERROR_LOGIC) &&
            KREP_IO(krep_bytes_read(read, side->names, (embed_word)names) != 0, side->names, error) &&
            KREP_IO(krep_bytes_read(read, side->bytes, (embed_word)bytes) != 0, side->bytes, error);
 }

@@ -15,9 +15,10 @@
 // The ingest builds the construction set first and cuts the grid from the rest of the budget. The bridge parses the
 // file's tags from the kept bytes, finds each chunk's part, and never holds the whole file
 #include "codecs/zip/zip.h"
-#include "platform/platform.h"
 #include "endian/endian.h"
+#include "formats/side_cells.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 #include "tiff_internal.h"
 
 // A chunk the bridge wrote: its place in the file, its bytes and their CRC-32. The end folds the CRC-32 of each in
@@ -1047,7 +1048,15 @@ long tiff_shard_begun(TiffShardWriter *writer, const EngineSideBytes *side, Tiff
     TiffFile laid;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &laid, .bytes = EMBED_SIZEOF(laid), .val = 0);
     unsigned long long at = record_bytes;
-    tiff_holes_read(&laid, bytes, length, whole, &at, &state->holes, &state->hole_count, &state->held);
+    // the workers' cell sums the sizes of the chunks of a batch, each at max the file's
+    if (whole > SIDE_MEMBER_BYTES_MOST)
+    {
+        tiff_fail(&laid, "the side bytes name a file larger than any file");
+    }
+    else
+    {
+        tiff_holes_read(&laid, bytes, length, whole, &at, &state->holes, &state->hole_count, &state->held);
+    }
     const unsigned long long kept_bytes = whole - state->held;
     if ((laid.reason == EMBED_NULL) && (kept_bytes > (length - at)))
     {

@@ -9,9 +9,9 @@
 // byte stays in the file's bytes whole, kind 1. That is a tile another coder wrote, or a gzip tile. The bridge codes
 // each kind 0 tile from the elements into the heap at its descriptor, and copies the rest
 #include "../../codecs/hcompress/hcompress.h"
-#include "codecs/inflate/inflate.h"
 #include "../../codecs/plio/plio.h"
 #include "../../codecs/rice/rice.h"
+#include "codecs/inflate/inflate.h"
 #include "fits_internal.h"
 
 #define FITS_TILE_CODED 0u
@@ -71,6 +71,13 @@ static int fits_column_named(const FitsCards *cards, unsigned int name)
         }
     }
     return -1;
+}
+
+// 1 where each row holds a descriptor of the column. A repeat of 0 is a column with no bytes in the row (Sect. 7.3.5),
+// and a read of its descriptor would go past the row
+static unsigned int fits_column_described(const FitsColumn *column)
+{
+    return ((column->descriptor != 0u) && (column->repeat == 1ULL)) ? 1u : 0u;
 }
 
 // The tiling of the unit, or 0 where the unit is not a tile-compressed image the reader takes. The reader takes one
@@ -135,9 +142,9 @@ static unsigned int fits_tiling(const FitsUnit *unit, FitsTiling *tiling)
     tiling->compressed = fits_column_named(cards, FITS_COLUMN_COMPRESSED);
     tiling->gzip = fits_column_named(cards, FITS_COLUMN_GZIP);
     tiling->uncompressed = fits_column_named(cards, FITS_COLUMN_UNCOMPRESSED);
-    if ((tiling->compressed < 0) || (cards->columns[tiling->compressed].descriptor == 0u) ||
-        ((tiling->gzip >= 0) && (cards->columns[tiling->gzip].descriptor == 0u)) ||
-        ((tiling->uncompressed >= 0) && (cards->columns[tiling->uncompressed].descriptor == 0u)))
+    if ((tiling->compressed < 0) || !fits_column_described(&cards->columns[tiling->compressed]) ||
+        ((tiling->gzip >= 0) && !fits_column_described(&cards->columns[tiling->gzip])) ||
+        ((tiling->uncompressed >= 0) && !fits_column_described(&cards->columns[tiling->uncompressed])))
     {
         return 0u;
     }

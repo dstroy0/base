@@ -328,6 +328,22 @@ static void splice_samples_placed(const unsigned char *record, const unsigned ch
     }
 }
 
+// 1 where the sizes of the record give `elements` elements, none of their products past that count. The place of each
+// element in the file's order is then inside the run
+static int splice_sizes_held(const unsigned char *record, unsigned long long rank, unsigned long long elements)
+{
+    unsigned long long product = 1ULL;
+    int held = 1;
+    for (unsigned long long axis = 0ULL; held && (axis < rank); axis += 1ULL)
+    {
+        // Explicit cast narrows an axis below the engine's rank
+        const unsigned long long size = splice_word(record, SPLICE_WORD_SIZES + (unsigned int)axis);
+        held = (size != 0ULL) && (product <= (elements / size));
+        product *= held ? size : 1ULL;
+    }
+    return held && (product == elements);
+}
+
 long long splice_member_write(const EngineSideBytes *side, unsigned long long leaf, const unsigned char *pixels,
                               unsigned long long pixel_bytes, unsigned char *out, unsigned long long capacity,
                               EngineError *error)
@@ -356,8 +372,11 @@ long long splice_member_write(const EngineSideBytes *side, unsigned long long le
     // the record must name an element of 1, 2, 4 or 8 bytes, a rank the record holds, and bytes that the side holds
     const int shaped = ((element == 1ULL) || (element == 2ULL) || (element == 4ULL) || (element == 8ULL)) &&
                        (rank != 0ULL) && (rank <= ENGINE_ARRAY_RANK) && (run_at <= kept) && (kept <= whole) &&
-                       (held == (SPLICE_RECORD_BYTES + kept + before + after)) && (whole <= capacity) &&
-                       ((pixel_bytes % element) == 0ULL) && (deflated || ((kept + pixel_bytes) == whole));
+                       (kept <= (held - SPLICE_RECORD_BYTES)) && (before <= (held - SPLICE_RECORD_BYTES - kept)) &&
+                       (after == (held - SPLICE_RECORD_BYTES - kept - before)) && (whole <= capacity) &&
+                       ((pixel_bytes % element) == 0ULL) && (deflated || (pixel_bytes == (whole - kept))) &&
+                       (((flags & SPLICE_FLAG_FORTRAN) == 0ULL) || (pixel_bytes == 0ULL) ||
+                        splice_sizes_held(record, rank, pixel_bytes / element));
     if (!SPLICE_CHECK(shaped, record, error, ENGINE_ERROR_LOGIC))
     {
         return -1LL;

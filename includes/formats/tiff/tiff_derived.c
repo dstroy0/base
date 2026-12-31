@@ -15,9 +15,9 @@
 // The head of the derived pages is their count, then each one's rule and its no-data value plus 1, or 0 for none,
 // all in LEB128. The side bytes hold it ahead of the chunks' parts, and the leaf's stored word names it
 // (TIFF_STORED_DERIVED). A file with no derived pages thus holds no byte for them
-#include "platform/platform.h"
 #include "endian/endian.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 #include "tiff_internal.h"
 
 // GDAL keeps a band's no-data value as text in this tag
@@ -208,7 +208,7 @@ static unsigned char *tiff_derived_taken(TiffFile *file, unsigned long long widt
         return EMBED_NULL;
     }
     unsigned char *const level =
-        ((unsigned long long)(embed_word)*bytes == *bytes)
+        ((*bytes != ~0ULL) && ((unsigned long long)(embed_word)*bytes == *bytes))
             ? (unsigned char *)platform_cell_cleared((embed_word)*bytes + 1u, 1u, platform_place_g_program_owner, tier)
             : EMBED_NULL;
     if (level == EMBED_NULL)

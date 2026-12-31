@@ -839,9 +839,9 @@ int hdf5_bridge_side(const Hdf5File *file, const Hdf5Object *object, const Hdf5B
 }
 
 // The chunk at `origin` built again into `chunk` from the array and its bytes outside the dataset, `outside`, in the
-// file's byte order
-static void hdf5_chunk_built(const unsigned char *record, const unsigned long long *origin, const unsigned char *pixels,
-                             const unsigned char *outside, unsigned char *chunk)
+// file's byte order. 1, or 0 where the chunk starts outside the dataset or takes more or fewer than the `outside_bytes`
+static int hdf5_chunk_built(const unsigned char *record, const unsigned long long *origin, const unsigned char *pixels,
+                            const unsigned char *outside, unsigned long long outside_bytes, unsigned char *chunk)
 {
     const unsigned int rank = (unsigned int)hdf5_word(record, HDF5_WORD_RANK);
     const unsigned int last = rank - 1u;
@@ -854,6 +854,10 @@ static void hdf5_chunk_built(const unsigned char *record, const unsigned long lo
     {
         sizes[axis] = hdf5_word(record, HDF5_WORD_SIZES + axis);
         extent[axis] = hdf5_word(record, HDF5_WORD_SIZES + rank + axis);
+        if (origin[axis] >= extent[axis])
+        {
+            return 0;
+        }
     }
     stride[last] = 1ULL;
     for (unsigned int axis = last; axis > 0u; axis -= 1u)
@@ -886,11 +890,16 @@ static void hdf5_chunk_built(const unsigned char *record, const unsigned long lo
             (void)EMBED_CALL(magna_extremitas.wr, EndianCfg, .dst = row + at, .val = value,
                              .width = (mmgr_endian_width)element);
         }
+        if ((row_bytes - inside_bytes) > (outside_bytes - outside_at))
+        {
+            return 0;
+        }
         EMBED_CALL(memor.cpy, MemoriaCfg, .dst = row + inside_bytes, .src = outside + outside_at,
                    .bytes = (embed_word)(row_bytes - inside_bytes));
         outside_at += row_bytes - inside_bytes;
         hdf5_rows_next(&rows);
     }
+    return outside_at == outside_bytes;
 }
 
 // The chunk passed through the pipeline into `out`, in the order of the filters. The compression stage writes its
@@ -977,21 +986,28 @@ long long hdf5_member_write(const EngineSideBytes *side, unsigned long long leaf
     const unsigned long long parts_bytes = (rank != 0u) ? hdf5_word(record, HDF5_WORD_PARTS) : 0ULL;
     const unsigned long long record_bytes = 8ULL * HDF5_RECORD_WORDS(rank, filters);
     // the record must name a rank and filters it holds, and bytes that the side holds
-    int ok = HDF5_BRIDGE_CHECK((rank != 0u) && (rank <= ENGINE_ARRAY_RANK) && (filters <= HDF5_FILTERS) &&
-                                   (element >= 1ULL) && (element <= 8ULL) && (count <= whole) && (kept <= whole) &&
-                                   (whole <= capacity) && (out != EMBED_NULL) && (pixels != EMBED_NULL) &&
-                                   (held == (record_bytes + (8ULL * HDF5_HOLE_WORDS * count) + kept + parts_bytes)),
-                               record, error, ENGINE_ERROR_LOGIC);
+    int ok =
+        HDF5_BRIDGE_CHECK((rank != 0u) && (rank <= ENGINE_ARRAY_RANK) && (filters <= HDF5_FILTERS) &&
+                              (element >= 1ULL) && (element <= 8ULL) && (count <= whole) && (kept <= whole) &&
+                              (whole <= capacity) && (out != EMBED_NULL) && (pixels != EMBED_NULL) &&
+                              (record_bytes <= held) && (count <= ((held - record_bytes) / (8ULL * HDF5_HOLE_WORDS))) &&
+                              (kept <= (held - record_bytes - (8ULL * HDF5_HOLE_WORDS * count))) &&
+                              (parts_bytes == (held - record_bytes - (8ULL * HDF5_HOLE_WORDS * count) - kept)),
+                          record, error, ENGINE_ERROR_LOGIC);
     unsigned long long chunk_bytes = element;
     unsigned long long samples = element;
     for (unsigned int axis = 0u; ok && (axis < rank); axis += 1u)
     {
-        chunk_bytes *= hdf5_word(record, HDF5_WORD_SIZES + axis);
-        samples *= hdf5_word(record, HDF5_WORD_SIZES + rank + axis);
+        // each product stays under the chunk that a read takes, or under the pixels given, and so none wraps
+        const unsigned long long side_of_chunk = hdf5_word(record, HDF5_WORD_SIZES + axis);
+        const unsigned long long extent = hdf5_word(record, HDF5_WORD_SIZES + rank + axis);
+        ok = HDF5_BRIDGE_CHECK((side_of_chunk != 0ULL) && (chunk_bytes <= (HDF5_LARGEST_CHUNK / side_of_chunk)) &&
+                                   (extent != 0ULL) && (samples <= (pixel_bytes / extent)),
+                               record, error, ENGINE_ERROR_LOGIC);
+        chunk_bytes *= ok ? side_of_chunk : 1ULL;
+        samples *= ok ? extent : 1ULL;
     }
-    ok = ok && HDF5_BRIDGE_CHECK((samples == pixel_bytes) && (chunk_bytes != 0ULL) &&
-                                     ((unsigned long long)(embed_word)chunk_bytes == chunk_bytes),
-                                 record, error, ENGINE_ERROR_LOGIC);
+    ok = ok && HDF5_BRIDGE_CHECK(samples == pixel_bytes, record, error, ENGINE_ERROR_LOGIC);
     if (!ok)
     {
         return -1LL;
@@ -1035,6 +1051,12 @@ long long hdf5_member_write(const EngineSideBytes *side, unsigned long long leaf
         const unsigned long long bytes = hdf5_word(table, (unsigned int)((HDF5_HOLE_WORDS * hole) + 1ULL));
         unsigned long long at = hdf5_word(table, (unsigned int)((HDF5_HOLE_WORDS * hole) + 2ULL));
         unsigned long long origin[ENGINE_ARRAY_RANK] = {0ULL};
+        // the part starts inside the parts, and so each place in it does too
+        ok = HDF5_BRIDGE_CHECK(at <= parts_bytes, table, error, ENGINE_ERROR_LOGIC);
+        if (!ok)
+        {
+            break;
+        }
         for (unsigned int axis = 0u; ok && (axis < rank); axis += 1u)
         {
             ok = hdf5_number_get(parts, parts_bytes, &at, &origin[axis]);
@@ -1056,9 +1078,10 @@ long long hdf5_member_write(const EngineSideBytes *side, unsigned long long leaf
         ok = HDF5_BRIDGE_CHECK(ok && (outside <= (parts_bytes - at)) && (outside <= chunk_bytes) &&
                                    (filtered || (bytes == chunk_bytes)) && (bytes <= room),
                                parts, error, ENGINE_ERROR_LOGIC);
+        ok = ok && HDF5_BRIDGE_CHECK(hdf5_chunk_built(record, origin, pixels, parts + at, outside, chunk), parts, error,
+                                     ENGINE_ERROR_LOGIC);
         if (ok)
         {
-            hdf5_chunk_built(record, origin, pixels, parts + at, chunk);
             if (filtered == 0ULL)
             {
                 EMBED_CALL(memor.cpy, MemoriaCfg, .dst = out + offset, .src = chunk, .bytes = (embed_word)bytes);

@@ -4,8 +4,8 @@
 #ifndef ZIP_INTERNAL_H
 #define ZIP_INTERNAL_H
 
-#include "endian/endian.h"
 #include "codecs/zip/zip.h"
+#include "endian/endian.h"
 
 #define ZIP_CHECK(condition_, evacaddr_, error_, type_)                                                                \
     engine_error_check((condition_), (type_), ENGINE_MODULE_ZIP, (unsigned int)__LINE__, (const void *)(evacaddr_),    \
@@ -17,6 +17,8 @@
 #define ZIP_TAIL_CAPACITY 65557ULL
 #define ZIP_WORD 0xFFFFFFFFULL
 #define ZIP_HALF 0xFFFFULL
+// The most bytes that a member can claim: a signed count of 64 bits holds them, and one byte more does not wrap
+#define ZIP_MEMBER_BYTES_MOST 0x7FFFFFFFFFFFFFFFULL
 #define ZIP_PATH_CAPACITY ENGINE_PATH_CAPACITY
 
 static const ZipEntry zip_empty_entry = {EMBED_NULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL};

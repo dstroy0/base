@@ -15,6 +15,7 @@
 #include "codecs/inflate/inflate.h"
 #include "codecs/lz4/lz4.h"
 #include "codecs/zstd/zstd.h"
+#include "endian/endian.h"
 #include "formats/hdf5/hdf5.h"
 #include "formats/side_cells.h"
 #include "memoria_operor/memoria_operor.h"
@@ -256,6 +257,21 @@ static void check_damage(const char *folder, const char *name)
             }
         }
         check_line(name, "the reader comes back from each changed byte", back);
+        // the largest values of 64 bits at each place: a size, a count or an address can lie at any of them
+        static const unsigned long long s_claims[4] = {~0ULL, ~0ULL - 1ULL, 1ULL << 63u, (1ULL << 63u) - 1ULL};
+        for (unsigned long long at = 0ULL; back && ((at + 8ULL) <= s_file_bytes); at += 1ULL)
+        {
+            unsigned char good[8];
+            EMBED_CALL(memor.cpy, MemoriaCfg, .dst = good, .src = s_file + at, .bytes = 8u);
+            for (unsigned int claim = 0u; back && (claim < 4u); claim += 1u)
+            {
+                (void)EMBED_CALL(parva_extremitas.wr, EndianCfg, .dst = s_file + at, .val = s_claims[claim],
+                                 .width = MMGR_ENDIAN_64);
+                back = check_came_back(out, raw_bytes);
+            }
+            EMBED_CALL(memor.cpy, MemoriaCfg, .dst = s_file + at, .src = good, .bytes = 8u);
+        }
+        check_line(name, "the reader comes back from the largest number at each place", back);
         const unsigned long long whole = s_file_bytes;
         for (unsigned long long length = 0ULL; back && (length < whole); length += 1ULL)
         {

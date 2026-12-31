@@ -1343,11 +1343,15 @@ static int parquet_page_read(ParquetShardRead *read, unsigned int width, Parquet
 }
 
 // The values' bytes of a page from its lengths, or its present values times `width`. 1, or 0 where the lengths do not
-// read
-static int parquet_page_values(ParquetShardPage *page, unsigned int width)
+// read or the values pass the `room` bytes left
+static int parquet_page_values(ParquetShardPage *page, unsigned int width, unsigned long long room)
 {
     if (width != 0u)
     {
+        if (page->present > (room / width))
+        {
+            return 0;
+        }
         page->values_bytes = page->present * width;
         return 1;
     }
@@ -1355,7 +1359,9 @@ static int parquet_page_values(ParquetShardPage *page, unsigned int width)
     unsigned long long total = 0ULL;
     for (unsigned long long value = 0ULL; lengths.ok && (value < page->present); value += 1ULL)
     {
-        total += parquet_shard_number(&lengths);
+        const unsigned long long length = parquet_shard_number(&lengths);
+        lengths.ok = lengths.ok && (length <= (room - total));
+        total += lengths.ok ? length : 0ULL;
     }
     page->values_bytes = total;
     return lengths.ok && (lengths.at == lengths.end);
@@ -1592,9 +1598,9 @@ static int parquet_page_written(const ParquetShardChunk *chunk, const ParquetSha
 }
 
 // The pages of a chunk's record read into the chunk's table, and their values placed. The read stops past the chunk's
-// end kind and its dictionary's form. 1, or 0 where the record does not read
-static int parquet_chunk_pages(ParquetShardRead *read, ParquetShardChunk *chunk, unsigned long long *plain_most,
-                               unsigned long long *entries)
+// end kind and its dictionary's form. 1, or 0 where the record does not read or its values pass the `room` bytes left
+static int parquet_chunk_pages(ParquetShardRead *read, ParquetShardChunk *chunk, unsigned long long room,
+                               unsigned long long *plain_most, unsigned long long *entries)
 {
     unsigned long long values_at = 0ULL;
     unsigned long long index_at = 0ULL;
@@ -1602,7 +1608,7 @@ static int parquet_chunk_pages(ParquetShardRead *read, ParquetShardChunk *chunk,
     {
         ParquetShardPage *const one = &chunk->pages[page];
         if (!parquet_page_read(read, chunk->width, one) || (one->kind == PARQUET_SHARD_CHUNK_END) ||
-            !parquet_page_values(one, chunk->width))
+            ((one->kind != PARQUET_SHARD_DICTIONARY) && !parquet_page_values(one, chunk->width, room - values_at)))
         {
             return 0;
         }
@@ -1686,12 +1692,11 @@ static int parquet_chunk_written(ParquetShardWriter *writer, ParquetShardRead *r
                                                             platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
     unsigned long long plain_most = 0ULL;
     unsigned long long entries = 0ULL;
-    int ok =
-        PARQUET_CHECK((piece != EMBED_NULL) && (piece->bytes == bytes) && (codec <= PARQUET_LZ4_RAW), read, error,
-                      ENGINE_ERROR_REQUEST) &&
-        PARQUET_CHECK(chunk.pages != EMBED_NULL, &chunk.pages, error, ENGINE_ERROR_RESOURCE) &&
-        PARQUET_CHECK(parquet_chunk_pages(read, &chunk, &plain_most, &entries) && (chunk.values_bytes <= values_left),
-                      read, error, ENGINE_ERROR_REQUEST);
+    int ok = PARQUET_CHECK((piece != EMBED_NULL) && (piece->bytes == bytes) && (codec <= PARQUET_LZ4_RAW), read, error,
+                           ENGINE_ERROR_REQUEST) &&
+             PARQUET_CHECK(chunk.pages != EMBED_NULL, &chunk.pages, error, ENGINE_ERROR_RESOURCE) &&
+             PARQUET_CHECK(parquet_chunk_pages(read, &chunk, values_left, &plain_most, &entries), read, error,
+                           ENGINE_ERROR_REQUEST);
     chunk.indices = ok ? (unsigned int *)platform_cell_cleared(chunk.index_count + 1ULL, EMBED_SIZEOF(unsigned int),
                                                                platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY)
                        : EMBED_NULL;
@@ -1747,17 +1752,21 @@ long parquet_shard_begun(ParquetShardWriter *writer, const EngineSideBytes *side
                                                         platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT)
            : EMBED_NULL;
     ok = ok && PARQUET_CHECK(pieces != EMBED_NULL, &pieces, error, ENGINE_ERROR_RESOURCE);
+    // each piece lies inside the file, and past the piece before it
+    const unsigned long long whole = side->member_bytes[0];
+    ok = ok && PARQUET_CHECK(whole <= SIDE_MEMBER_BYTES_MOST, side, error, ENGINE_ERROR_REQUEST);
     unsigned long long held = 0ULL;
+    unsigned long long past = 0ULL;
     for (unsigned long long piece = 0ULL; ok && (piece < chunks); piece += 1ULL)
     {
         pieces[piece].at = parquet_shard_number(&read);
         pieces[piece].bytes = parquet_shard_number(&read);
-        ok = PARQUET_CHECK(read.ok && ((piece == 0ULL) ||
-                                       (pieces[piece].at >= (pieces[piece - 1ULL].at + pieces[piece - 1ULL].bytes))),
+        ok = PARQUET_CHECK(read.ok && (pieces[piece].at >= past) && (pieces[piece].at <= whole) &&
+                               (pieces[piece].bytes <= (whole - pieces[piece].at)),
                            &pieces[piece], error, ENGINE_ERROR_REQUEST);
+        past = pieces[piece].at + pieces[piece].bytes;
         held += pieces[piece].bytes;
     }
-    const unsigned long long whole = side->member_bytes[0];
     ok = ok &&
          PARQUET_CHECK((held <= whole) && ((whole - held) == (read.end - read.at)), &held, error, ENGINE_ERROR_REQUEST);
     if (!ok)

@@ -1,8 +1,8 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // zip_archive.c: the open of an archive and the walk of its entries
-#include "platform/platform.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 #include "zip_internal.h"
 
 static const unsigned char zip_central[4u] = {'P', 'K', 0x01u, 0x02u};
@@ -246,7 +246,8 @@ int zip_entry_next(const ZipArchive *archive, unsigned long long *at, ZipEntry *
         walk += 4ULL + size;
     }
     if (!ZIP_CHECK(((!wide_uncompressed && !wide_compressed && !wide_offset && !wide_disk) || (widened != 0u)) &&
-                       (disk == 0ULL),
+                       (disk == 0ULL) && (parsed.uncompressed <= ZIP_MEMBER_BYTES_MOST) &&
+                       (parsed.compressed <= ZIP_MEMBER_BYTES_MOST),
                    fixed, error, ENGINE_ERROR_REQUEST))
     {
         return 0;

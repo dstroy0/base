@@ -219,7 +219,10 @@ int krep_history_read(const char *path, EngineHistory *history, unsigned int pay
             (head[0] == ENGINE_HISTORY_WINDOW) && (history->extent[0] >= 2ULL) &&
                 (head[1] == (((history->extent[0] - 1ULL) + ENGINE_HISTORY_WINDOW - 1ULL) / ENGINE_HISTORY_WINDOW)) &&
                 (head[1] <= ENGINE_HISTORY_WINDOWS_MAX) && (history->extent[1] <= (1ULL << 20u)) &&
-                (history->extent[2] <= (1ULL << 20u)) && (history->extent[3] <= (1ULL << 20u)),
+                (history->extent[2] <= (1ULL << 20u)) && (history->extent[3] <= (1ULL << 20u)) &&
+                // The file holds the words of the history, and their count thus does not wrap
+                ((history->extent[1] * history->extent[2] * history->extent[3]) <=
+                 ((krep_remaining(back) / 8ULL) / head[1])),
             head, error, ENGINE_ERROR_LOGIC);
     history->windows = ok ? head[1] : 0ULL;
     history->payload_crc = head[2];
@@ -321,17 +324,18 @@ int krep_bodies_read(const char *path, EngineBodyTable *table, EngineError *erro
                             (embed_word)(table->bodies * ENGINE_BODY_WORDS) + 1u, EMBED_SIZEOF(unsigned long long),
                             platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY)
                       : EMBED_NULL;
-    ok =
-        ok && KREP_CHECK(table->frame_start != EMBED_NULL, &table->frame_start, error, ENGINE_ERROR_RESOURCE) &&
-        KREP_CHECK(table->words != EMBED_NULL, &table->words, error, ENGINE_ERROR_RESOURCE) &&
-        KREP_IO(krep_words_read(back, table->frame_start, (embed_word)table->frames + 1u) != 0, table->frame_start,
-                error) &&
-        KREP_IO(krep_words_read(back, table->words, (embed_word)(table->bodies * ENGINE_BODY_WORDS)) != 0, table->words,
-                error) &&
-        KREP_CHECK(back->at == back->size, back, error, ENGINE_ERROR_LOGIC) &&
-        KREP_CHECK(table->frame_start[table->frames] == table->bodies, table->frame_start, error, ENGINE_ERROR_LOGIC) &&
-        KREP_CHECK(crc_words(CRC_TABLE, table->words, (embed_word)(table->bodies * ENGINE_BODY_WORDS)) == table->crc,
-                   &table->crc, error, ENGINE_ERROR_LOGIC);
+    ok = ok && KREP_CHECK(table->frame_start != EMBED_NULL, &table->frame_start, error, ENGINE_ERROR_RESOURCE) &&
+         KREP_CHECK(table->words != EMBED_NULL, &table->words, error, ENGINE_ERROR_RESOURCE) &&
+         KREP_IO(krep_words_read(back, table->frame_start, (embed_word)table->frames + 1u) != 0, table->frame_start,
+                 error) &&
+         KREP_IO(krep_words_read(back, table->words, (embed_word)(table->bodies * ENGINE_BODY_WORDS)) != 0,
+                 table->words, error) &&
+         KREP_CHECK(back->at == back->size, back, error, ENGINE_ERROR_LOGIC) &&
+         KREP_CHECK((table->frame_start[table->frames] == table->bodies) &&
+                        krep_starts_rise(table->frame_start, table->frames),
+                    table->frame_start, error, ENGINE_ERROR_LOGIC) &&
+         KREP_CHECK(crc_words(CRC_TABLE, table->words, (embed_word)(table->bodies * ENGINE_BODY_WORDS)) == table->crc,
+                    &table->crc, error, ENGINE_ERROR_LOGIC);
     krep_file_given(back);
     if (ok == 0)
     {

@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // npy_read.c: the layout, zip archives and the read
 #include "../../base/error_frame/error_note.h"
-#include "platform/platform.h"
+#include "../splice/splice.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "embed_types.h"
 #include "memoria_operor/memoria_operor.h"
 #include "npy_internal.h"
-#include "../splice/splice.h"
+#include "platform/platform.h"
 
 static const NpySource npy_empty_source = {EMBED_NULL, EMBED_NULL, 0ULL, 0ULL, EMBED_NULL, 0ULL, 0ULL, 0ULL};
 
@@ -108,7 +108,7 @@ static unsigned int npy_zip_open(const EngineIngestTools *tools, const char *pat
     {
         return 0u;
     }
-    unsigned char *const unpacked = npy_fits_memory(entry->uncompressed + 1ULL)
+    unsigned char *const unpacked = ((entry->uncompressed != ~0ULL) && npy_fits_memory(entry->uncompressed + 1ULL))
                                         ? platform_cell_taken((embed_word)entry->uncompressed + 1u,
                                                               platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY)
                                         : EMBED_NULL;

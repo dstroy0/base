@@ -10,6 +10,10 @@
 #include "platform/platform.h"
 #include "platform/platform_places.h"
 
+// The most bytes that a side can say its file has, 256 TiB. The sum of the sizes of 65536 parts of such a file fits 64
+// bits
+#define SIDE_MEMBER_BYTES_MOST (1ULL << 48u)
+
 // The cells of `side` for one leaf of `bytes` bytes and a name of `name_length`. They are on the persistent tier,
 // since the side outlasts the call that takes it. 1, or 0 where the pool could not hold one of them
 static inline int side_cells_taken(EngineSideBytes *side, unsigned long long bytes, unsigned long long name_length)
