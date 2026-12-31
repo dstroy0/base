@@ -414,6 +414,73 @@ static void check_seals(const char *folder)
           left && check_pair(folder, names[0], 0, 0));
 }
 
+// The path of `name` in `folder` with `end` after it, into `path`
+static void check_named(char path[CHECK_PATH], const char *folder, const char *name, const char *end)
+{
+    VerbaLinea line = mmgr_line_over(path, CHECK_PATH);
+    mmgr_line_put(&line, folder);
+    mmgr_line_put(&line, name);
+    mmgr_line_put(&line, end);
+    (void)mmgr_line_finish(&line);
+}
+
+// A write with no seal over a file that has one. The old seal goes away once the new file is whole, and before the new
+// file goes into its place. A stop between the two thus leaves the old file with no seal
+static void check_unsealed(const char *folder)
+{
+    static const unsigned char bytes[9] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u};
+    EngineError error = check_error();
+    char path[CHECK_PATH];
+    char seal[CHECK_PATH];
+    check_named(path, folder, "/again.kcr", "");
+    check_named(seal, folder, "/again.kcr", KSG_SUFFIX);
+    krep_disk_sealing(1);
+    int ok = krep_store_written(path, bytes, 5ULL) && (check_size(path) == 5ULL) && (check_size(seal) != 0ULL);
+    krep_disk_sealing(0);
+    ok = ok && krep_store_written(path, bytes, 9ULL) && (check_size(path) == 9ULL);
+    check("a crystal written with no seal over a sealed one leaves no seal", ok && (check_size(seal) == 0ULL));
+
+    check_named(path, folder, "/again.ksh", "");
+    check_named(seal, folder, "/again.ksh", KSG_SUFFIX);
+    krep_disk_sealing(1);
+    ok = check_begun(path, 2u) && (check_size(seal) != 0ULL);
+    const unsigned long long before = check_size(path);
+    const unsigned long long sealed = check_size(seal);
+    krep_disk_sealing(0);
+    ok = ok && krep_shard_begun(path, 1u, &error) && check_pushed(path, 0u) && !krep_shard_ended(path, 0, &error);
+    check("a write with no seal that does not end whole leaves the old shard and its seal",
+          ok && (check_size(path) == before) && (check_size(seal) == sealed));
+    error = check_error();
+    check("a shard written with no seal over a sealed one leaves no seal",
+          check_begun(path, 3u) && (check_size(path) != 0ULL) && (check_size(seal) == 0ULL));
+
+    // a type that takes no seal has no seal of its own, whatever file has that name
+    check_named(path, folder, "/again.txt", "");
+    check_named(seal, folder, "/again.txt", KSG_SUFFIX);
+    check("a file of another type leaves the file that has the name of a seal beside it",
+          platform_file_written(seal, bytes, 4ULL) && krep_store_written(path, bytes, 9ULL) &&
+              (check_size(seal) == 4ULL));
+
+    // a folder that holds a file has the name of the seal, and no call takes it away as a file
+    char within[CHECK_PATH];
+    check_named(path, folder, "/stuck.kcr", "");
+    check_named(seal, folder, "/stuck.kcr", KSG_SUFFIX);
+    check_named(within, folder, "/stuck.kcr", KSG_SUFFIX "/file");
+    ok = platform_file_written(path, bytes, 5ULL) && platform_folders_made(seal, 0755u) &&
+         platform_file_written(within, bytes, 1ULL);
+    check("a write with no seal whose old seal stays is a failure, and the old file stays",
+          ok && !krep_store_written(path, bytes, 9ULL) && (check_size(path) == 5ULL) && (check_size(within) == 1ULL));
+
+    // a folder that holds a file has the name of the crystal, and no file moves into its place
+    check_named(path, folder, "/held.kcr", "");
+    check_named(seal, folder, "/held.kcr", KSG_SUFFIX);
+    check_named(within, folder, "/held.kcr", "/file");
+    ok = platform_folders_made(path, 0755u) && platform_file_written(within, bytes, 1ULL) &&
+         platform_file_written(seal, bytes, 4ULL);
+    check("a write with no seal whose move fails is a failure, and what was there stays with no seal",
+          ok && !krep_store_written(path, bytes, 9ULL) && (check_size(within) == 1ULL) && (check_size(seal) == 0ULL));
+}
+
 // the time of one walk of the shard at `path`, in microseconds
 static void check_timed(const char *path, const char *what)
 {
@@ -519,6 +586,7 @@ int program_main(int argc, char **argv)
     check_closed(path, argv[1]);
     check_writes(path, cut);
     check_seals(argv[1]);
+    check_unsealed(argv[1]);
     check_crystal(path);
     VerbaLinea *const out = platform_line_out();
     mmgr_line_put(out, "  krep_stack_check: ");
