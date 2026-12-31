@@ -276,10 +276,13 @@ static long long check_written(const EngineSideBytes *side, unsigned int images,
         bytes -= (at == short_image) ? 1ULL : 0ULL;
         if (zarr_shard_image(&writer, image, bytes, &error) != 0L)
         {
+            zarr_shard_released(&writer);
             return -1LL;
         }
     }
-    return zarr_shard_ended(&writer, &error);
+    const long long ended = zarr_shard_ended(&writer, &error);
+    zarr_shard_released(&writer);
+    return ended;
 }
 
 // 1 where each member the writer gave once is its file's bytes, and each member came
@@ -439,10 +442,8 @@ static void check_open(void)
     zarr_shard_released(&held.writer);
     bytes[((CHECK_COLUMNS_OPEN - 1u) * CHECK_RECORD_WORDS * 8u) + 40u] = 2u;
     member_bytes[CHECK_COLUMNS_OPEN - 1u] = ~0ULL;
-    const int last = zarr_shard_begun(&held.writer, &side, EMBED_NULL, EMBED_NULL, &error) == 0L;
-    check_line("open", "a chunk of the largest word of bytes gives an error",
-               last && (zarr_shard_tiles(&held.writer) == 2ULL) &&
-                   (zarr_shard_tile(&held.writer, row, EMBED_SIZEOF(row), &error) != 0L));
+    check_line("open", "a chunk of the largest word of bytes gives an error as the writer begins",
+               zarr_shard_begun(&held.writer, &side, EMBED_NULL, EMBED_NULL, &error) != 0L);
     zarr_shard_released(&held.writer);
 
     // every record then names the first chunk of a grid of 13, each of 5 columns: 65 chunks where the grid has 13
@@ -461,8 +462,60 @@ static void check_open(void)
     zarr_shard_released(&held.writer);
 }
 
+// 1 where the writer gives each tile of the full grid that a chunk of the side meets, in the order of the grid. Each
+// tile must go. The walk of the full grid here takes no part of the writer's own table
+static int check_grid_walked(ZarrShardWriter *writer, const EngineSideBytes *side, const unsigned long long *size,
+                             const unsigned long long *chunk, const unsigned long long *tile,
+                             const unsigned long long (*start)[3], const unsigned char *zeros, EngineError *error)
+{
+    const unsigned long long tiles = zarr_shard_tiles(writer);
+    unsigned long long next = 0ULL;
+    int ok = tiles == zarr_shard_crystals(writer);
+    unsigned long long low[3];
+    for (low[0] = 0ULL; low[0] < size[0]; low[0] += tile[0])
+    {
+        for (low[1] = 0ULL; low[1] < size[1]; low[1] += tile[1])
+        {
+            for (low[2] = 0ULL; low[2] < size[2]; low[2] += tile[2])
+            {
+                int met = 0;
+                for (unsigned long long member = 0ULL; member < side->leaves; member += 1ULL)
+                {
+                    int meets = 1;
+                    for (unsigned int axis = 0u; axis < 3u; axis += 1u)
+                    {
+                        meets = meets && (start[member][axis] < (low[axis] + tile[axis])) &&
+                                (low[axis] < (start[member][axis] + chunk[axis]));
+                    }
+                    met = met || meets;
+                }
+                if (!met || !ok)
+                {
+                    continue;
+                }
+                unsigned long long tile_low[ENGINE_ARRAY_RANK];
+                unsigned long long tile_high[ENGINE_ARRAY_RANK];
+                unsigned long long count = 1ULL;
+                zarr_shard_tile_box(writer, 0ULL, tile_low, tile_high);
+                ok = next < tiles;
+                for (unsigned int axis = 0u; axis < 3u; axis += 1u)
+                {
+                    const unsigned long long end =
+                        ((low[axis] + tile[axis]) < size[axis]) ? (low[axis] + tile[axis]) : size[axis];
+                    ok = ok && (tile_low[axis] == low[axis]) && (tile_high[axis] == end);
+                    count *= end - low[axis];
+                }
+                ok = ok && (zarr_shard_tile(writer, zeros, count, error) == 0L);
+                next += 1ULL;
+            }
+        }
+    }
+    return ok && (next == tiles);
+}
+
 // Every grid of three axes with 1 to 4 places on each, every chunk size up to 4 and every tile up to the axis. The
-// chunks are raw and of zeros, a byte an element. Each grid must go through its table to its end
+// chunks are raw and of zeros, a byte an element. Each grid must go through its table to its end, with every chunk and
+// with some of them left out
 #define CHECK_GRID_MOST 4u
 #define CHECK_GRID_CHUNKS 64u
 #define CHECK_GRID_WORDS 21u
@@ -491,6 +544,8 @@ static void check_grids(void)
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
     unsigned long long grids = 0ULL;
     unsigned long long whole = 0ULL;
+    unsigned long long sparse = 0ULL;
+    static unsigned long long start[CHECK_GRID_CHUNKS][3];
     // a case is a digit for each axis's size, chunk and tile, and the cases whose tile passes the size drop out
     for (unsigned long long at = 0ULL; at < (1ULL << 18u); at += 1ULL)
     {
@@ -552,9 +607,185 @@ static void check_grids(void)
         zarr_shard_released(&writer);
         grids += 1ULL;
         whole += ok ? 1ULL : 0ULL;
+        // the chunks that a bit of the case's own word keeps move to the front, and one stays where none does
+        unsigned long long bits = (at + 1ULL) * 0x9E3779B97F4A7C15ULL;
+        bits ^= bits >> 29u;
+        const unsigned long long full = side.leaves;
+        side.leaves = 0ULL;
+        for (unsigned long long member = 0ULL; member < full; member += 1ULL)
+        {
+            if ((((bits >> member) & 1ULL) == 0ULL) && ((side.leaves != 0ULL) || ((member + 1ULL) < full)))
+            {
+                continue;
+            }
+            EMBED_CALL(memor.move_down, MemoriaCfg, .dst = &bytes[side.leaves * CHECK_GRID_WORDS * 8u],
+                       .src = &bytes[member * CHECK_GRID_WORDS * 8u], .bytes = CHECK_GRID_WORDS * 8u);
+            start[side.leaves][0] = (member / (across[1] * across[2])) * chunk[0];
+            start[side.leaves][1] = ((member / across[2]) % across[1]) * chunk[1];
+            start[side.leaves][2] = (member % across[2]) * chunk[2];
+            side.leaves += 1ULL;
+        }
+        ok = (zarr_shard_begun(&writer, &side, EMBED_NULL, EMBED_NULL, &error) == 0L) &&
+             check_grid_walked(&writer, &side, size, chunk, tile, (const unsigned long long (*)[3])start, zeros,
+                               &error) &&
+             (zarr_shard_ended(&writer, &error) == (long long)(side.leaves * elements));
+        zarr_shard_released(&writer);
+        sparse += ok ? 1ULL : 0ULL;
     }
     check_line("grids", "each of 64,000 small grids goes through a table of its own size",
                (grids == 64000ULL) && (whole == grids));
+    check_line("grids", "each of them with chunks left out has the tiles that its chunks meet, in order, and no other",
+               sparse == grids);
+}
+
+// One record of the sparse checks: a raw chunk of zeros, a byte an element, of one array with a c axis and two others
+typedef struct
+{
+    unsigned long long image;
+    unsigned long long size[3];
+    unsigned long long chunk[3];
+    unsigned long long start[3];
+    unsigned long long tile[3];
+} CheckChunk;
+
+#define CHECK_SPARSE_MOST 6u
+static unsigned long long s_sparse_at[CHECK_SPARSE_MOST];
+static unsigned long long s_sparse_stored[CHECK_SPARSE_MOST];
+static unsigned long long s_sparse_start[CHECK_SPARSE_MOST + 1u];
+static unsigned long long s_sparse_name[CHECK_SPARSE_MOST + 1u];
+static unsigned long long s_sparse_crc[CHECK_SPARSE_MOST];
+static unsigned long long s_sparse_count[CHECK_SPARSE_MOST];
+static unsigned char s_sparse_bytes[CHECK_SPARSE_MOST * CHECK_GRID_WORDS * 8u];
+static char s_sparse_names[1];
+static const unsigned char s_sparse_zeros[64];
+
+// the side of the `count` chunks of `chunks`
+static EngineSideBytes check_sparse_side(const CheckChunk *chunks, unsigned int count)
+{
+    EngineSideBytes side;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &side, .bytes = EMBED_SIZEOF(side), .val = 0);
+    side.leaves = count;
+    side.pixel_at = s_sparse_at;
+    side.pixel_stored = s_sparse_stored;
+    side.byte_start = s_sparse_start;
+    side.bytes = s_sparse_bytes;
+    side.name_start = s_sparse_name;
+    side.names = s_sparse_names;
+    side.member_crc = s_sparse_crc;
+    side.member_bytes = s_sparse_count;
+    for (unsigned int member = 0u; member < count; member += 1u)
+    {
+        const CheckChunk *const one = &chunks[member];
+        unsigned long long words[CHECK_GRID_WORDS] = {ZARR_SHARD_RAW, 0ULL, 0ULL, 0ULL, one->image,
+                                                      1ULL,           0ULL, 3ULL, 0ULL};
+        unsigned long long elements = 1ULL;
+        for (unsigned int axis = 0u; axis < 3u; axis += 1u)
+        {
+            words[9u + (4u * axis)] = one->size[axis];
+            words[10u + (4u * axis)] = one->chunk[axis];
+            words[11u + (4u * axis)] = one->start[axis];
+            words[12u + (4u * axis)] = one->tile[axis];
+            elements *= one->chunk[axis];
+        }
+        for (unsigned int byte = 0u; byte < (CHECK_GRID_WORDS * 8u); byte += 1u)
+        {
+            s_sparse_bytes[(member * CHECK_GRID_WORDS * 8u) + byte] =
+                (unsigned char)((words[byte / 8u] >> (8u * (byte % 8u))) & 0xFFULL);
+        }
+        s_sparse_stored[member] = elements;
+        s_sparse_count[member] = elements;
+        s_sparse_crc[member] = zip_crc32(s_sparse_zeros, elements);
+        s_sparse_start[member + 1u] = (member + 1ULL) * CHECK_GRID_WORDS * 8ULL;
+    }
+    return side;
+}
+
+// 1 where the writer's next tile has its first places at `y` and `x` and `count` elements, and goes
+static int check_sparse_tile(ZarrShardWriter *writer, unsigned long long y, unsigned long long x,
+                             unsigned long long count, EngineError *error)
+{
+    unsigned long long low[ENGINE_ARRAY_RANK];
+    unsigned long long high[ENGINE_ARRAY_RANK];
+    int ok = zarr_shard_tiles(writer) != 0ULL;
+    zarr_shard_tile_box(writer, 0ULL, low, high);
+    ok = ok && (low[1] == y) && (low[2] == x) && (((high[1] - low[1]) * (high[2] - low[2])) == count);
+    return ok && (zarr_shard_tile(writer, s_sparse_zeros, count, error) == 0L);
+}
+
+// Stores whose arrays claim more places than a word counts. Their chunks alone give the crystals
+static void check_sparse(void)
+{
+#define CHECK_FAR (~0ULL)
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    ZarrShardWriter writer;
+    // the last chunk on each axis starts 3 places before the end, and its chunk of 4 passes the largest word
+    static const CheckChunk far[3] = {
+        {0ULL, {1ULL, CHECK_FAR, CHECK_FAR}, {1ULL, 4ULL, 4ULL}, {0ULL, CHECK_FAR - 3ULL, 0ULL}, {0ULL, 2ULL, 4ULL}},
+        {0ULL, {1ULL, CHECK_FAR, CHECK_FAR}, {1ULL, 4ULL, 4ULL}, {0ULL, 0ULL, CHECK_FAR - 3ULL}, {0ULL, 2ULL, 4ULL}},
+        {0ULL, {1ULL, CHECK_FAR, CHECK_FAR}, {1ULL, 4ULL, 4ULL}, {0ULL, 0ULL, 0ULL}, {0ULL, 2ULL, 4ULL}}};
+    EngineSideBytes side = check_sparse_side(far, 3u);
+    int ok = (zarr_shard_begun(&writer, &side, EMBED_NULL, EMBED_NULL, &error) == 0L) &&
+             (zarr_shard_crystals(&writer) == 6ULL) && (zarr_shard_tiles(&writer) == 6ULL);
+    ok = ok && check_sparse_tile(&writer, 0ULL, 0ULL, 8ULL, &error) &&
+         check_sparse_tile(&writer, 0ULL, CHECK_FAR - 3ULL, 6ULL, &error) &&
+         check_sparse_tile(&writer, 2ULL, 0ULL, 8ULL, &error) &&
+         check_sparse_tile(&writer, 2ULL, CHECK_FAR - 3ULL, 6ULL, &error) &&
+         check_sparse_tile(&writer, CHECK_FAR - 3ULL, 0ULL, 8ULL, &error) &&
+         check_sparse_tile(&writer, CHECK_FAR - 1ULL, 0ULL, 4ULL, &error);
+    check_line("sparse", "three chunks at the ends of axes with 2^64 - 1 places take six tiles", ok);
+    check_line("sparse", "past the last tile the writer has no tile, and its end is whole",
+               ok && (zarr_shard_tiles(&writer) == 0ULL) && (zarr_shard_tiles_open(&writer) == 0ULL) &&
+                   (zarr_shard_tile(&writer, s_sparse_zeros, 0ULL, &error) != 0L) &&
+                   (zarr_shard_ended(&writer, &error) == 48LL));
+    zarr_shard_released(&writer);
+
+    // two channels of the most that a c axis claims have a chunk, one of them in tiles
+    static const CheckChunk channels[2] = {
+        {CHECK_FAR - 1ULL,
+         {CHECK_FAR, 4ULL, 4ULL},
+         {1ULL, 4ULL, 4ULL},
+         {CHECK_FAR - 1ULL, 0ULL, 0ULL},
+         {0ULL, 0ULL, 0ULL}},
+        {5ULL, {CHECK_FAR, 4ULL, 4ULL}, {1ULL, 4ULL, 4ULL}, {5ULL, 0ULL, 0ULL}, {0ULL, 2ULL, 4ULL}}};
+    side = check_sparse_side(channels, 2u);
+    ok = (zarr_shard_begun(&writer, &side, EMBED_NULL, EMBED_NULL, &error) == 0L) &&
+         (zarr_shard_crystals(&writer) == 3ULL) && (writer.image == 5ULL) && (zarr_shard_tiles(&writer) == 2ULL) &&
+         check_sparse_tile(&writer, 0ULL, 0ULL, 8ULL, &error) && check_sparse_tile(&writer, 2ULL, 0ULL, 8ULL, &error) &&
+         (writer.image == (CHECK_FAR - 1ULL)) && (zarr_shard_tiles(&writer) == 0ULL) &&
+         (zarr_shard_image(&writer, s_sparse_zeros, 16ULL, &error) == 0L);
+    check_line("sparse", "two channels with a chunk go, and the claimed channels between them take no step", ok);
+    check_line("sparse", "an image past the last gives an error",
+               ok && (zarr_shard_image(&writer, s_sparse_zeros, 16ULL, &error) != 0L) &&
+                   (zarr_shard_ended(&writer, &error) == 32LL));
+    zarr_shard_released(&writer);
+
+    // two records of one image that name tiles of two sizes
+    CheckChunk mixed[2] = {far[1], far[2]};
+    mixed[0].tile[1] = 4ULL;
+    side = check_sparse_side(mixed, 2u);
+    ok = zarr_shard_begun(&writer, &side, EMBED_NULL, EMBED_NULL, &error) == 0L;
+    unsigned long long low[ENGINE_ARRAY_RANK];
+    unsigned long long high[ENGINE_ARRAY_RANK];
+    int gone = ok && (zarr_shard_tiles(&writer) != 0ULL);
+    for (unsigned int step = 0u; gone && (step < 8u); step += 1u)
+    {
+        zarr_shard_tile_box(&writer, 0ULL, low, high);
+        gone = zarr_shard_tile(&writer, s_sparse_zeros, (high[1] - low[1]) * (high[2] - low[2]), &error) == 0L;
+    }
+    check_line("sparse", "records of one image with tiles of two sizes give an error", ok && !gone);
+    zarr_shard_released(&writer);
+
+    // a store whose files hold no chunk
+    s_sparse_stored[0] = 0ULL;
+    side.leaves = 1ULL;
+    s_sparse_count[0] = s_sparse_start[1];
+    s_sparse_crc[0] = zip_crc32(s_sparse_bytes, s_sparse_start[1]);
+    ok = (zarr_shard_begun(&writer, &side, EMBED_NULL, EMBED_NULL, &error) == 0L) &&
+         (zarr_shard_crystals(&writer) == 0ULL) && (zarr_shard_tiles(&writer) == 0ULL) &&
+         (zarr_shard_ended(&writer, &error) == (long long)s_sparse_start[1]);
+    check_line("sparse", "a store with no chunk has no crystal, and its files go", ok);
+    zarr_shard_released(&writer);
 }
 
 int program_main(int count, char **words)
@@ -622,6 +853,7 @@ int program_main(int count, char **words)
     check_side_release(&wide);
     check_open();
     check_grids();
+    check_sparse();
 
     VerbaLinea *const out = platform_line_out();
     mmgr_line_put(out, "  zarr_shard_check: ");

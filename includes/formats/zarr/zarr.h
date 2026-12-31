@@ -120,7 +120,8 @@ extern "C"
     // (deflate.h). A gzip chunk's parse ends with the bytes of its header, and the writer reckons its trailer.
     //
     // The tile is 0 on every axis where the image goes whole. Else each axis but the c axis has a tile. The image
-    // then goes as the grid of its tiles in the array's order, the last axis the fastest
+    // then goes as the tiles of its grid that a chunk meets, in the array's order, the last axis the fastest. A tile
+    // that no chunk meets has no crystal, and an image with no chunk has none
 #define ZARR_SHARD_RAW 1ULL
 #define ZARR_SHARD_ZSTD 2ULL
 #define ZARR_SHARD_BLOSC 3ULL
@@ -201,9 +202,17 @@ extern "C"
         ZstdLibzstdStream stream;
     } ZarrShardOpen;
 
+    // A crystal of the shard: its image, and the place of its tile on each axis of the grid, counted in tiles. Each
+    // place is 0 where the image goes whole, and on the c axis
+    typedef struct
+    {
+        unsigned long long image;
+        unsigned long long place[ENGINE_ARRAY_RANK];
+    } ZarrShardCrystal;
+
     // The grid of the writer's image, from the record of its first chunk. It holds the image, its rank, c axis and
-    // channel, and the bytes of an element. It also holds the size and the tile of each axis, and the count of tiles,
-    // 0 where the image goes whole
+    // channel, and the bytes of an element. It also holds the size and the tile of each axis. `tiles` counts
+    // the tiles that a chunk meets, 0 where the image goes whole
     typedef struct
     {
         unsigned long long image;
@@ -220,7 +229,8 @@ extern "C"
     // A writer of a store from its construction set and its images in order. `chunks` counts the chunk members it
     // gave, and `bytes` the bytes of every member it gave. `tile` is the next tile of a tiled image, and `open` holds
     // the `opened` chunks that its tiles fill. The table has room for `open_most`, the most that the grids of the side
-    // keep open at one time. It is a cell of the writer's own, which zarr_shard_released gives back
+    // keep open at one time. `crystals` holds the `crystal_count` crystals of the shard in order, and `first` is the
+    // first of the writer's image. Both tables are cells of the writer's own, which zarr_shard_released gives back
     typedef struct
     {
         const EngineSideBytes *side;
@@ -234,10 +244,14 @@ extern "C"
         ZarrShardOpen *open;
         unsigned long long open_most;
         unsigned long long opened;
+        ZarrShardCrystal *crystals;
+        unsigned long long crystal_count;
+        unsigned long long first;
     } ZarrShardWriter;
 
-    // The writer begun over `side` with `sink` and its `context`, or EMBED_NULL where the writer only checks. 0, or -1
-    // with the error set
+    // The writer begun over `side` with `sink` and its `context`, or EMBED_NULL where the writer only checks. The
+    // writer's image is the first that has a chunk, and each next image is the next that has one. 0, or -1 with the
+    // error set. A chunk whose record does not read is an error
     long zarr_shard_begun(ZarrShardWriter *writer, const EngineSideBytes *side, ZarrShardSink sink, void *context,
                           EngineError *error);
 
@@ -250,8 +264,9 @@ extern "C"
     // The tiles of the writer's next image, or 0 where it goes whole
     unsigned long long zarr_shard_tiles(ZarrShardWriter *writer);
 
-    // The crystals of the `images` images of the store in `side`: each image's tiles, or 1 where it goes whole
-    unsigned long long zarr_shard_crystals(const EngineSideBytes *side, unsigned long long images);
+    // The crystals of the shard that `writer` begun over: each tile that a chunk meets, and 1 for an image that goes
+    // whole. An image with no chunk has none
+    unsigned long long zarr_shard_crystals(const ZarrShardWriter *writer);
 
     // The box of the tile `ahead` tiles after the writer's next tile, in the array's places. Its first place on each
     // axis goes into `low`, and its end into `high`. On the c axis the box holds the image's channel alone. The grid

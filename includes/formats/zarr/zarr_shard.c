@@ -1092,6 +1092,170 @@ static int zarr_shard_chunk_written(ZarrShardWriter *writer, unsigned long long 
     return ok;
 }
 
+// 1 where the image of the chunk goes as tiles: each axis but the c axis has a tile
+static int zarr_shard_chunk_tiled(const ZarrShardChunk *chunk)
+{
+    unsigned int cut = 0u;
+    unsigned int whole = 0u;
+    for (unsigned int axis = 0u; axis < chunk->rank; axis += 1u)
+    {
+        const int channel = axis == chunk->channel_axis;
+        cut |= (!channel && (chunk->tile[axis] != 0ULL)) ? 1u : 0u;
+        whole |= (!channel && (chunk->tile[axis] == 0ULL)) ? 1u : 0u;
+    }
+    return (cut != 0u) && (whole == 0u);
+}
+
+// The place of the first tile that the chunk meets on each axis into `first`, and of the last into `last`. The tiles
+// that it meets, 1 where its image goes whole. A chunk has ZARR_SHARD_CHUNK_ELEMENTS_MAX elements at most and meets a
+// tile with one of them at least, and so the product does not wrap
+static unsigned long long zarr_shard_chunk_met(const ZarrShardChunk *chunk, unsigned long long *first,
+                                               unsigned long long *last)
+{
+    const int tiled = zarr_shard_chunk_tiled(chunk);
+    unsigned long long met = 1ULL;
+    for (unsigned int axis = 0u; axis < ENGINE_ARRAY_RANK; axis += 1u)
+    {
+        first[axis] = 0ULL;
+        last[axis] = 0ULL;
+        if (!tiled || (axis >= chunk->rank) || (axis == chunk->channel_axis))
+        {
+            continue;
+        }
+        const unsigned long long room = chunk->size[axis] - chunk->start[axis];
+        const unsigned long long inside = (chunk->chunk[axis] < room) ? chunk->chunk[axis] : room;
+        first[axis] = chunk->start[axis] / chunk->tile[axis];
+        last[axis] = (chunk->start[axis] + (inside - 1ULL)) / chunk->tile[axis];
+        met *= (last[axis] - first[axis]) + 1ULL;
+    }
+    return met;
+}
+
+// the order of two crystals: their images, then their places from the first axis
+static int zarr_shard_crystal_order(const void *left, const void *right)
+{
+    const ZarrShardCrystal *const one = (const ZarrShardCrystal *)left;
+    const ZarrShardCrystal *const other = (const ZarrShardCrystal *)right;
+    int order = (one->image < other->image) ? -1 : ((one->image > other->image) ? 1 : 0);
+    for (unsigned int axis = 0u; (order == 0) && (axis < ENGINE_ARRAY_RANK); axis += 1u)
+    {
+        order = (one->place[axis] < other->place[axis]) ? -1 : ((one->place[axis] > other->place[axis]) ? 1 : 0);
+    }
+    return order;
+}
+
+// the first crystal of the writer that does not come before `crystal`, or the count where each one does
+static unsigned long long zarr_shard_crystal_at(const ZarrShardWriter *writer, const ZarrShardCrystal *crystal)
+{
+    unsigned long long low = 0ULL;
+    unsigned long long high = writer->crystal_count;
+    while (low < high)
+    {
+        const unsigned long long middle = low + ((high - low) / 2ULL);
+        const int before = zarr_shard_crystal_order(&writer->crystals[middle], crystal) < 0;
+        low = before ? (middle + 1ULL) : low;
+        high = before ? high : middle;
+    }
+    return low;
+}
+
+// The writer at the image of its crystal `first`. Past the last crystal it has no image, and its image is the largest
+// word
+static void zarr_shard_image_at(ZarrShardWriter *writer, unsigned long long first)
+{
+    writer->first = first;
+    writer->tile = 0ULL;
+    writer->image = (first < writer->crystal_count) ? writer->crystals[first].image : ~0ULL;
+    writer->grid.found = 0u;
+    writer->grid.tiles = 0ULL;
+}
+
+// the writer past the crystals of its image, at the next image that has a chunk
+static void zarr_shard_image_next(ZarrShardWriter *writer)
+{
+    unsigned long long next = writer->first;
+    while ((next < writer->crystal_count) && (writer->crystals[next].image == writer->image))
+    {
+        next += 1ULL;
+    }
+    zarr_shard_image_at(writer, next);
+}
+
+// The table of the crystals of the writer's side: the tiles that each chunk meets, sorted once, each kept once. The
+// writer's owner takes cells of its own under it until the writer ends, and so it goes on the persistent tier. 1, or 0
+// with the error set
+static int zarr_shard_crystals_tabled(ZarrShardWriter *writer, EngineError *error)
+{
+    const EngineSideBytes *const side = writer->side;
+    const unsigned long long room = (~0ULL / EMBED_SIZEOF(ZarrShardCrystal)) - 1ULL;
+    unsigned long long first[ENGINE_ARRAY_RANK];
+    unsigned long long last[ENGINE_ARRAY_RANK];
+    unsigned long long count = 0ULL;
+    int ok = 1;
+    ZarrShardChunk chunk;
+    for (unsigned long long member = 0ULL; ok && (member < side->leaves); member += 1ULL)
+    {
+        if (side->pixel_stored[member] == 0ULL)
+        {
+            continue;
+        }
+        // the largest word is the image of a writer past its last crystal, and no store has as many images
+        ok = ZARR_CHECK(zarr_shard_chunk_read(side, member, &chunk) && (chunk.image != ~0ULL),
+                        &side->byte_start[member], error, ENGINE_ERROR_LOGIC);
+        const unsigned long long met = ok ? zarr_shard_chunk_met(&chunk, first, last) : 0ULL;
+        ok = ok && ZARR_CHECK(met <= (room - count), &side->byte_start[member], error, ENGINE_ERROR_RESOURCE);
+        count += ok ? met : 0ULL;
+    }
+    if (!ok || (count == 0ULL))
+    {
+        return ok;
+    }
+    writer->crystals = (ZarrShardCrystal *)platform_cell_cleared(
+        (embed_word)count, EMBED_SIZEOF(ZarrShardCrystal), platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
+    // the merge of the sort ends with this call: a cell of the temporary tier
+    ZarrShardCrystal *const merged = (ZarrShardCrystal *)platform_cell_cleared(
+        (embed_word)count, EMBED_SIZEOF(ZarrShardCrystal), platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+    ok = ZARR_CHECK((writer->crystals != EMBED_NULL) && (merged != EMBED_NULL), &writer->crystals, error,
+                    ENGINE_ERROR_RESOURCE);
+    unsigned long long at = 0ULL;
+    for (unsigned long long member = 0ULL; ok && (member < side->leaves); member += 1ULL)
+    {
+        if ((side->pixel_stored[member] == 0ULL) || !zarr_shard_chunk_read(side, member, &chunk))
+        {
+            continue;
+        }
+        const unsigned long long met = zarr_shard_chunk_met(&chunk, first, last);
+        for (unsigned long long tile = 0ULL; tile < met; tile += 1ULL)
+        {
+            // the tile's place in the box of the tiles that the chunk meets counts as an odometer
+            unsigned long long index = tile;
+            writer->crystals[at].image = chunk.image;
+            for (unsigned int axis = ENGINE_ARRAY_RANK; axis > 0u; axis -= 1u)
+            {
+                const unsigned long long across = (last[axis - 1u] - first[axis - 1u]) + 1ULL;
+                writer->crystals[at].place[axis - 1u] = first[axis - 1u] + (index % across);
+                index /= across;
+            }
+            at += 1ULL;
+        }
+    }
+    ok = ok && ZARR_CHECK(EMBED_CALL(memor.sort, MemoriaCfg, .dst = writer->crystals, .scratch = merged,
+                                     .count = (embed_word)count, .bytes = EMBED_SIZEOF(ZarrShardCrystal),
+                                     .order = zarr_shard_crystal_order),
+                          writer->crystals, error, ENGINE_ERROR_LOGIC);
+    platform_cell_released(merged, platform_place_g_program_owner);
+    for (unsigned long long next = 0ULL; ok && (next < count); next += 1ULL)
+    {
+        if ((writer->crystal_count == 0ULL) ||
+            (zarr_shard_crystal_order(&writer->crystals[writer->crystal_count - 1ULL], &writer->crystals[next]) != 0))
+        {
+            writer->crystals[writer->crystal_count] = writer->crystals[next];
+            writer->crystal_count += 1ULL;
+        }
+    }
+    return ok;
+}
+
 long zarr_shard_image(ZarrShardWriter *writer, const unsigned char *elements, unsigned long long count,
                       EngineError *error)
 {
@@ -1100,7 +1264,8 @@ long zarr_shard_image(ZarrShardWriter *writer, const unsigned char *elements, un
         return (long)ZARR_ERROR;
     }
     const EngineSideBytes *const side = writer->side;
-    int ok = ZARR_CHECK(elements != EMBED_NULL, &elements, error, ENGINE_ERROR_REQUEST);
+    int ok = ZARR_CHECK((elements != EMBED_NULL) && (writer->first < writer->crystal_count), &elements, error,
+                        ENGINE_ERROR_REQUEST);
     ZarrShardChunk chunk;
     for (unsigned long long member = 0ULL; ok && (member < side->leaves); member += 1ULL)
     {
@@ -1113,7 +1278,7 @@ long zarr_shard_image(ZarrShardWriter *writer, const unsigned char *elements, un
         ok = ok && ((chunk.image != writer->image) ||
                     zarr_shard_chunk_written(writer, member, &chunk, elements, count, error));
     }
-    writer->image += 1ULL;
+    zarr_shard_image_next(writer);
     return ok ? 0L : (long)ZARR_ERROR;
 }
 
@@ -1180,8 +1345,11 @@ unsigned long long zarr_shard_working(const EngineSideBytes *side)
             {
                 continue;
             }
-            inside = inside && ((chunk.start[axis] + chunk.chunk[axis]) <= chunk.size[axis]);
-            open *= (cut >= 0) ? ((chunk.size[axis] + chunk.chunk[axis] - 1ULL) / chunk.chunk[axis]) : 1ULL;
+            inside = inside && (chunk.chunk[axis] <= (chunk.size[axis] - chunk.start[axis]));
+            const unsigned long long across =
+                (cut >= 0) ? (((chunk.size[axis] - 1ULL) / chunk.chunk[axis]) + 1ULL) : 1ULL;
+            // the image has no more chunks than the side, and each count past them stops there
+            open = (open > (side->leaves / across)) ? side->leaves : (open * across);
             cut = ((cut < 0) && (chunk.tile[axis] != 0ULL) && (chunk.tile[axis] < chunk.chunk[axis])) ? (int)axis : cut;
         }
         if ((cut < 0) || !inside)
@@ -1189,7 +1357,8 @@ unsigned long long zarr_shard_working(const EngineSideBytes *side)
             continue;
         }
         const unsigned long long one = zarr_shard_stream_bytes(side, member, &chunk);
-        most = ((open * one) > most) ? (open * one) : most;
+        const unsigned long long held = (one > (~0ULL / open)) ? ~0ULL : (open * one);
+        most = (held > most) ? held : most;
     }
     return most;
 }
@@ -1301,20 +1470,24 @@ long zarr_shard_begun(ZarrShardWriter *writer, const EngineSideBytes *side, Zarr
     {
         return (long)ZARR_ERROR;
     }
-    return zarr_shard_open_tabled(writer, error) ? 0L : (long)ZARR_ERROR;
+    const int ok = zarr_shard_crystals_tabled(writer, error) && zarr_shard_open_tabled(writer, error);
+    zarr_shard_image_at(writer, 0ULL);
+    return ok ? 0L : (long)ZARR_ERROR;
 }
 
-// The grid of the image `image` from the record of its first chunk into `grid`. 1 where the side holds a chunk of the
-// image. A tiled image has a tile on each axis but its c axis
-static int zarr_shard_grid_read(const EngineSideBytes *side, unsigned long long image, ZarrShardGrid *grid)
+// The grid of the writer's image from the record of its first chunk. A tiled image has a tile on each axis but its c
+// axis, and counts its crystals as its tiles
+static void zarr_shard_grid_read(ZarrShardWriter *writer)
 {
+    const EngineSideBytes *const side = writer->side;
+    ZarrShardGrid *const grid = &writer->grid;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = grid, .bytes = EMBED_SIZEOF(*grid), .val = 0);
-    grid->image = image;
+    grid->image = writer->image;
     ZarrShardChunk chunk;
-    for (unsigned long long member = 0ULL; member < side->leaves; member += 1ULL)
+    for (unsigned long long member = 0ULL; (grid->found == 0u) && (member < side->leaves); member += 1ULL)
     {
         if ((side->pixel_stored[member] == 0ULL) || !zarr_shard_chunk_read(side, member, &chunk) ||
-            (chunk.image != image))
+            (chunk.image != writer->image))
         {
             continue;
         }
@@ -1323,76 +1496,59 @@ static int zarr_shard_grid_read(const EngineSideBytes *side, unsigned long long 
         grid->channel_axis = chunk.channel_axis;
         grid->channel = (chunk.channel_axis < chunk.rank) ? chunk.start[chunk.channel_axis] : 0ULL;
         grid->element_bytes = chunk.element_bytes;
-        unsigned long long tiles = 1ULL;
-        unsigned int cut = 0u;
-        unsigned int whole = 0u;
         for (unsigned int axis = 0u; axis < chunk.rank; axis += 1u)
         {
             grid->size[axis] = chunk.size[axis];
             grid->tile[axis] = chunk.tile[axis];
-            if (axis == chunk.channel_axis)
-            {
-                continue;
-            }
-            cut |= (chunk.tile[axis] != 0ULL) ? 1u : 0u;
-            whole |= (chunk.tile[axis] == 0ULL) ? 1u : 0u;
-            tiles *=
-                (chunk.tile[axis] != 0ULL) ? ((chunk.size[axis] + chunk.tile[axis] - 1ULL) / chunk.tile[axis]) : 1ULL;
         }
-        // a grid with an axis of no tile is no grid, and so its image goes whole
-        grid->tiles = (cut != 0u) && (whole == 0u) ? tiles : 0ULL;
-        return 1;
+        // the image after this one has no crystal before the end of this image's
+        const ZarrShardCrystal after = {.image = writer->image + 1ULL};
+        grid->tiles = zarr_shard_chunk_tiled(&chunk) ? (zarr_shard_crystal_at(writer, &after) - writer->first) : 0ULL;
     }
-    return 0;
 }
 
-// the grid of the writer's next image, read again where the writer is past the grid it holds
+// the grid of the writer's image, read again where the writer is past the grid it holds
 static const ZarrShardGrid *zarr_shard_grid_of(ZarrShardWriter *writer)
 {
-    if ((writer->grid.found == 0u) || (writer->grid.image != writer->image))
+    if ((writer->first < writer->crystal_count) &&
+        ((writer->grid.found == 0u) || (writer->grid.image != writer->image)))
     {
-        (void)zarr_shard_grid_read(writer->side, writer->image, &writer->grid);
+        zarr_shard_grid_read(writer);
     }
     return &writer->grid;
 }
 
 unsigned long long zarr_shard_tiles(ZarrShardWriter *writer)
 {
-    return ((writer == EMBED_NULL) || (writer->side == EMBED_NULL)) ? 0ULL : zarr_shard_grid_of(writer)->tiles;
+    // past the last crystal there is no image, and the grid of the image before it stays
+    return ((writer == EMBED_NULL) || (writer->side == EMBED_NULL) || (writer->first >= writer->crystal_count))
+               ? 0ULL
+               : zarr_shard_grid_of(writer)->tiles;
 }
 
-unsigned long long zarr_shard_crystals(const EngineSideBytes *side, unsigned long long images)
+unsigned long long zarr_shard_crystals(const ZarrShardWriter *writer)
 {
-    unsigned long long crystals = 0ULL;
-    ZarrShardGrid grid;
-    for (unsigned long long image = 0ULL; (side != EMBED_NULL) && (image < images); image += 1ULL)
-    {
-        (void)zarr_shard_grid_read(side, image, &grid);
-        crystals += (grid.tiles != 0ULL) ? grid.tiles : 1ULL;
-    }
-    return crystals;
+    return (writer == EMBED_NULL) ? 0ULL : writer->crystal_count;
 }
 
 void zarr_shard_tile_box(const ZarrShardWriter *writer, unsigned long long ahead, unsigned long long *low,
                          unsigned long long *high)
 {
     const ZarrShardGrid *const grid = &writer->grid;
-    unsigned long long index = writer->tile + ahead;
-    // the tile's place on each axis counts as an odometer, the last axis the fastest
-    for (unsigned int axis = grid->rank; axis > 0u; axis -= 1u)
+    const unsigned long long index = writer->first + writer->tile + ahead;
+    for (unsigned int axis = 0u; axis < grid->rank; axis += 1u)
     {
-        const unsigned int at = axis - 1u;
-        if (at == grid->channel_axis)
+        if (axis == grid->channel_axis)
         {
-            low[at] = grid->channel;
-            high[at] = grid->channel + 1ULL;
+            low[axis] = grid->channel;
+            high[axis] = grid->channel + 1ULL;
             continue;
         }
-        const unsigned long long tile = (grid->tile[at] != 0ULL) ? grid->tile[at] : grid->size[at];
-        const unsigned long long count = (grid->size[at] + tile - 1ULL) / tile;
-        low[at] = (index % count) * tile;
-        high[at] = ((low[at] + tile) < grid->size[at]) ? (low[at] + tile) : grid->size[at];
-        index /= count;
+        // a place past the last crystal has a box of no element
+        const int held = index < writer->crystal_count;
+        const unsigned long long tile = (grid->tile[axis] != 0ULL) ? grid->tile[axis] : grid->size[axis];
+        low[axis] = held ? (writer->crystals[index].place[axis] * tile) : 0ULL;
+        high[axis] = held ? ((tile < (grid->size[axis] - low[axis])) ? (low[axis] + tile) : grid->size[axis]) : 0ULL;
     }
 }
 
@@ -1559,7 +1715,7 @@ static int zarr_shard_streams(const ZarrShardChunk *chunk, const unsigned long l
     int inside = (chunk->kind == ZARR_SHARD_ZSTD) && (chunk->checksum == 0ULL) && (chunk->big_endian == 0ULL);
     for (unsigned int axis = 0u; inside && (axis < chunk->rank); axis += 1u)
     {
-        inside = (axis == chunk->channel_axis) || (((chunk->start[axis] + chunk->chunk[axis]) <= chunk->size[axis]) &&
+        inside = (axis == chunk->channel_axis) || ((chunk->chunk[axis] <= (chunk->size[axis] - chunk->start[axis])) &&
                                                    (tile_low[axis] == low[axis]) && (tile_high[axis] == high[axis]));
     }
     return inside && zarr_shard_run_next(chunk, low, high, meets, 0ULL);
@@ -1575,7 +1731,7 @@ static unsigned long long zarr_shard_meets(const ZarrShardChunk *chunk, const un
     *inside = 1ULL;
     for (unsigned int axis = 0u; axis < chunk->rank; axis += 1u)
     {
-        const unsigned long long end = ((chunk->start[axis] + chunk->chunk[axis]) < chunk->size[axis])
+        const unsigned long long end = (chunk->chunk[axis] < (chunk->size[axis] - chunk->start[axis]))
                                            ? (chunk->start[axis] + chunk->chunk[axis])
                                            : chunk->size[axis];
         low[axis] = (tile_low[axis] > chunk->start[axis]) ? tile_low[axis] : chunk->start[axis];
@@ -1586,21 +1742,21 @@ static unsigned long long zarr_shard_meets(const ZarrShardChunk *chunk, const un
     return meets;
 }
 
-// 1 where the chunk is of the grid's array: its rank, its c axis, the bytes of its element and its sizes. Each record
-// names these for itself, and a tile's box and elements are the grid's
+// 1 where the chunk is of the grid's array: its rank, its c axis, the bytes of its element, its sizes and tiles. Each
+// record names these for itself, and a tile's box and elements are the grid's
 static int zarr_shard_of_grid(const ZarrShardChunk *chunk, const ZarrShardGrid *grid)
 {
     int same = (chunk->rank == grid->rank) && (chunk->channel_axis == grid->channel_axis) &&
                (chunk->element_bytes == grid->element_bytes);
     for (unsigned int axis = 0u; same && (axis < grid->rank); axis += 1u)
     {
-        same = chunk->size[axis] == grid->size[axis];
+        same = (chunk->size[axis] == grid->size[axis]) && (chunk->tile[axis] == grid->tile[axis]);
     }
     return same;
 }
 
-// The chunk of member `member` into `chunk`, and the first tile that meets it into `first`. The boxes of the tiles part
-// the array, and so the first is the tile that holds the chunk's first element. 1 where three things are true. The
+// The chunk of member `member` into `chunk`, and the first tile that meets it into `first`, counted in the image's
+// crystals. The first is the tile that holds the chunk's first element. 1 where three things are true. The
 // chunk is of the writer's image. It streams from that tile as zarr_shard_tile decides it. That tile lies at or past
 // the writer's next tile
 static int zarr_shard_streamed_at(const ZarrShardWriter *writer, unsigned long long member, ZarrShardChunk *chunk,
@@ -1613,16 +1769,10 @@ static int zarr_shard_streamed_at(const ZarrShardWriter *writer, unsigned long l
     {
         return 0;
     }
-    unsigned long long index = 0ULL;
-    for (unsigned int axis = 0u; axis < grid->rank; axis += 1u)
-    {
-        if (axis == grid->channel_axis)
-        {
-            continue;
-        }
-        const unsigned long long tile = (grid->tile[axis] != 0ULL) ? grid->tile[axis] : grid->size[axis];
-        index = (index * ((grid->size[axis] + tile - 1ULL) / tile)) + (chunk->start[axis] / tile);
-    }
+    ZarrShardCrystal starts = {.image = writer->image};
+    unsigned long long last[ENGINE_ARRAY_RANK];
+    (void)zarr_shard_chunk_met(chunk, starts.place, last);
+    const unsigned long long index = zarr_shard_crystal_at(writer, &starts) - writer->first;
     *first = index;
     if (index < writer->tile)
     {
@@ -1760,8 +1910,7 @@ long zarr_shard_tile(ZarrShardWriter *writer, const unsigned char *elements, uns
     if (ok && (writer->tile == grid->tiles))
     {
         ok = ZARR_CHECK(writer->opened == 0ULL, &writer->opened, error, ENGINE_ERROR_LOGIC);
-        writer->image += 1ULL;
-        writer->tile = 0ULL;
+        zarr_shard_image_next(writer);
     }
     return ok ? 0L : (long)ZARR_ERROR;
 }
@@ -1775,9 +1924,12 @@ void zarr_shard_released(ZarrShardWriter *writer)
     if (writer != EMBED_NULL)
     {
         platform_cell_released(writer->open, platform_place_g_program_owner);
+        platform_cell_released(writer->crystals, platform_place_g_program_owner);
         writer->open = EMBED_NULL;
         writer->open_most = 0ULL;
         writer->opened = 0ULL;
+        writer->crystals = EMBED_NULL;
+        writer->crystal_count = 0ULL;
     }
 }
 
