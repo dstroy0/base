@@ -3,8 +3,8 @@
 """harness.py coverage: the check scripts of includes run with GCC's counters on Linux, and the report of the lines and
 branches they reach.
 
-    harness.py coverage run [name...]     each check under utils/test/includes, or the checks that the call names. The
-                                          report comes after them.
+    harness.py coverage run [name...]     each check under utils/test/includes and the check of the k-file formats, or
+                                          the checks that the call names. The report comes after them.
     harness.py coverage suites            the Unity suites of this repository alone, and the report. A run of every check
                                           has them too.
     harness.py coverage report [--gaps]   the report alone, from the counts that the last run left. With --gaps, each
@@ -39,6 +39,8 @@ import harness_unity  # noqa: E402
 
 ROOT = findroot.root()
 CHECKS = os.path.join("utils", "test", "includes")
+# The checks of the k-file formats and of the run. They lie beside the checks that need a device, and need none
+CHECKS_BESIDE = [os.path.join("utils", "test", "src", "cu", "types", "file_defs", "file_defs_check.sh")]
 ENDING = "_check.sh"
 LOGS = os.path.join("build", "coverage_logs")
 TRACES = [os.path.join("build", "sonarqube", name) for name in ("coverage_gcc.json", "coverage_clang.json")]
@@ -109,8 +111,8 @@ RUN_WITHIN = {"tiff_bridge": "tiff_shard"}
 
 
 def checks_found():
-    """Each check script under CHECKS by its name, without its ending."""
-    found = {}
+    """Each check script under CHECKS, and each of CHECKS_BESIDE, by its name without its ending."""
+    found = {os.path.basename(path)[: -len(ENDING)]: os.path.join(ROOT, path) for path in CHECKS_BESIDE}
     for top, folders, files in os.walk(os.path.join(ROOT, CHECKS)):
         folders.sort()
         for name in sorted(files):
@@ -144,6 +146,11 @@ def cmd_run(a):
         print("coverage: no check named %s" % ", ".join(unknown))
         return 1
     streams = harness_unity.gcc_coverage_cleared(ROOT)
+    # a run of named checks runs no suite. Counts of suites that an older source left would then mix into its report
+    harness_unity.clang_coverage_cleared(ROOT)
+    for trace in TRACES:
+        if os.path.isfile(os.path.join(ROOT, trace)):
+            os.remove(os.path.join(ROOT, trace))
     os.environ["ORIOR_COVERAGE"] = "1"
     os.environ["ORIOR_GCOV_STREAMS"] = streams
     os.makedirs(os.path.join(ROOT, LOGS), exist_ok=True)

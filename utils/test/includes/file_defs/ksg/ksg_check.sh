@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-# Builds ksg_check and holds a file's seal (includes/file_defs/ksg) to what ksg.h says it is: its folded root
-# against RFC 6962's root of its leaves, pieces of every size, one changed line, no bytes, and a long line. The
-# compiler is CC where it is set, else cc.
+# Builds ksg_check, which compares the seal of a file (includes/file_defs/ksg) with what ksg.h says it is. The cases are
+# the root of RFC 6962 over its leaves, pieces of every size, one changed line, no bytes, and a long line. Then the
+# script checks each sealed table of the tree against its seal. The compiler is CC, or cc where the caller sets none.
 #
 #     utils/test/includes/file_defs/ksg/ksg_check.sh
 set -u
@@ -84,5 +84,16 @@ if [ "$approved" = 0 ]; then
 else
     echo "  FAIL the approvals held and were refused as they should be"
 fi
-echo "ksg trial: 2 checks, $((failed + approved)) failed"
-[ "$failed" = 0 ] && [ "$approved" = 0 ]
+
+# the script checks each table of the tree that has a seal beside it against that seal
+unheld=0
+tables=0
+for seal in "$TOP"/includes/file_defs/table/*.ksg; do
+    tables=$((tables + 1))
+    "$OUT/ksg" check "${seal%.ksg}" > "$TRIAL/said.txt" ||
+        { echo "  FAIL ${seal##*/} does not match its table"; unheld=1; }
+done
+[ "$tables" -gt 0 ] || unheld=1
+[ "$unheld" = 0 ] && echo "  ok   each of the $tables sealed tables of the tree matches its seal"
+echo "ksg trial: 3 checks, $((failed + approved + unheld)) failed"
+[ "$failed" = 0 ] && [ "$approved" = 0 ] && [ "$unheld" = 0 ]

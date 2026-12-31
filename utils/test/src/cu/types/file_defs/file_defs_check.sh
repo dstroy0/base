@@ -6,6 +6,7 @@
 #   - `kqr_check` holds the reader and the writer of the .kqr, on a record that it writes and on the one of sm_86.
 #   - `who_check` holds a who to what the who table gives.
 #   - `qry_rows_check`, `qry_files_check`, `qry_named_check` and `qry_settled_check` hold what a run gives its members.
+#   - `kfile_lines_check` holds the lines of a k-file, in the run and after it.
 #   - `krf_check` and `ksc_check` hold the readers and the writers of the .krf and the .ksc.
 #   - `qry_dropped_check` holds a run that drops a record, on a writer of its own.
 #
@@ -28,7 +29,7 @@ shared_objects_built WORDS "${FILE_DEFS_FORMATS[@]}" "$TOP/includes/file_defs/kf
     "${FILE_DEFS_LINEA[@]}" "${EXACT_TYPES_PLATFORM[@]}" "${EXACT_TYPES_CARCER[@]}" || exit 1
 LINKED=("${SHARED_OBJECTS[@]}")
 CHECKS=(kqr/kqr_check who/who_check qry/qry_rows_check qry/qry_files_check qry/qry_named_check qry/qry_settled_check
-    krf/krf_check ksc/ksc_check)
+    kfile_lines/kfile_lines_check krf/krf_check ksc/ksc_check)
 SOURCES=("${CHECKS[@]/#/$HERE/}")
 shared_objects_built WORDS "${SOURCES[@]/%/.c}" || exit 1
 at=0
@@ -54,10 +55,12 @@ qry_writer_built "$OUT"
         "$OUT/qry_files_check" "$OUT" &&
         "$OUT/qry_named_check" &&
         "$OUT/qry_settled_check" &&
+        "$OUT/kfile_lines_check" "$OUT" &&
         "$OUT/krf_check" "$OUT" &&
         "$OUT/ksc_check" "$OUT" "$TABLES/sm_86.ksc"
 ) || exit 1
 # the files of that run that one record does not hold, each in its place after the end of the run
 "$OUT/qry_files_check" "$OUT" placed || exit 1
+"$OUT/kfile_lines_check" "$OUT" alone || exit 1
 bash "$HERE/qry/qry_dropped_check.sh" "$QRY_WRITER" "$OUT/dropped" "$TOP" || exit 1
 echo "  file defs check exit 0"

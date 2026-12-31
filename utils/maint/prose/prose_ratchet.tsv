@@ -107,7 +107,6 @@ utils/test/includes/codecs/ed25519/ed25519_check.c	3
 utils/test/includes/codecs/ed25519/ed25519_check.sh	1
 utils/test/includes/codecs/pbkdf2/pbkdf2_check.sh	1
 utils/test/includes/file_defs/ksg/ksg_check.c	2
-utils/test/includes/file_defs/ksg/ksg_check.sh	2
 utils/test/includes/file_defs/ksg/test_ksg_seal/test_ksg_seal.c	2
 utils/test/includes/program/machine/test_overseer/test_overseer.c	2
 utils/test/includes/text/test_diff/test_diff.c	7

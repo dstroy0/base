@@ -616,16 +616,21 @@ def coverage_built(root, names, library_built):
     return 1 if failing else 0
 
 
+def clang_coverage_cleared(root):
+    """The .gcda of clang's counters removed. The counts of the next run then stand alone."""
+    for folder in coverage_folders(root, host_target()[0]):
+        for top, _, files in os.walk(folder):
+            for name in files:
+                if name.endswith(".gcda"):
+                    os.remove(os.path.join(top, name))
+
+
 def coverage_ran(root, names):
     """Every suite named run from its coverage build, the .gcda of any earlier run removed first, which leaves the counts this run's alone.
     Prints a line for each suite and the totals, and answers the process's exit code."""
     lowered_priority()
     target, suffix, _ = host_target()
-    for folder in coverage_folders(root, target):
-        for top, _, files in os.walk(folder):
-            for name in files:
-                if name.endswith(".gcda"):
-                    os.remove(os.path.join(top, name))
+    clang_coverage_cleared(root)
     run = run_folder(root, COVERAGE)
     env = suite_env()
     # impero of the coverage build, which the sessions suite starts as a session's far end, as run_suites names the
