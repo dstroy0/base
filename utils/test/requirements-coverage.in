@@ -1,9 +1,16 @@
 # The packages of `harness.py coverage run`. gcovr writes the report, and the others write the files that the checks
 # read. requirements-coverage.txt locks these and each package under them, with the hash of each file.
+fonttools
 gcovr==8.9
 h5py
 hdf5plugin
 imagecodecs
+nibabel
 numpy
+pikepdf
+pillow
 pyarrow
+pynrrd
+pypdfium2
+reportlab
 tifffile

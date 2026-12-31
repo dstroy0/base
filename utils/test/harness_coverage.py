@@ -87,6 +87,7 @@ def python_words(package):
 
 # The words of each check that takes some, and what the machine needs for them. Every other check takes no word
 WORDS = {
+    "array_read": ("nibabel and pynrrd", lambda: python_words("nibabel") and python_words("nrrd")),
     "blosc_replay": ("libblosc", lambda: library_words("blosc")),
     "deflate_libdeflate": ("libdeflate", libdeflate_words),
     "deflate_zlib": ("zlib 1.3.1 in its Python", lambda: [] if zlib.ZLIB_RUNTIME_VERSION == "1.3.1" else None),
@@ -95,6 +96,7 @@ WORDS = {
                                os.path.join(ROOT, "includes", "codecs", "lz4", "lz4.c")]),
     "lz4_fast": ("liblz4", lambda: library_words("lz4")),
     "parquet_shard": ("pyarrow", lambda: python_words("pyarrow")),
+    "pdf_page": ("pypdfium2", lambda: python_words("pypdfium2")),
     "snappy": ("pyarrow", lambda: python_words("pyarrow")),
     "tiff_values": ("tifffile", lambda: python_words("tifffile")),
     "zstd_libzstd": ("libzstd", lambda: library_words("zstd")),
