@@ -17,6 +17,7 @@ extern void test_files_go_as_a_file_manager_puts_them(void);
 extern void test_files_come_from_another_program_with_a_cut_or_without_a_word_of_it(void);
 extern void test_units_of_two_bytes_go_both_ways(void);
 extern void test_a_cleared_clipboard_holds_nothing(void);
+extern void test_a_server_that_ends_does_not_end_the_program(void);
 extern void test_no_call_works_with_no_display(void);
 
 
@@ -103,6 +104,8 @@ static void run_test(UnityTestFunction func, const char* name, UNITY_LINE_TYPE l
       UNITY_PRINT_EOL();
       UnityPrint("  test_a_cleared_clipboard_holds_nothing");
       UNITY_PRINT_EOL();
+      UnityPrint("  test_a_server_that_ends_does_not_end_the_program");
+      UNITY_PRINT_EOL();
       UnityPrint("  test_no_call_works_with_no_display");
       UNITY_PRINT_EOL();
       return 0;
@@ -111,15 +114,16 @@ static void run_test(UnityTestFunction func, const char* name, UNITY_LINE_TYPE l
   }
 #endif
   UnityBegin("utils/test/includes/platform/posix/linux/test_linux_clipboard/test_linux_clipboard.c");
-  run_test(test_the_clipboard_reads_what_another_program_copied, "test_the_clipboard_reads_what_another_program_copied", 131);
-  run_test(test_another_program_pastes_what_the_clipboard_holds, "test_another_program_pastes_what_the_clipboard_holds", 139);
-  run_test(test_the_clipboard_goes_to_the_program_that_copied_last, "test_the_clipboard_goes_to_the_program_that_copied_last", 157);
-  run_test(test_a_long_text_goes_both_ways_in_pieces, "test_a_long_text_goes_both_ways_in_pieces", 189);
-  run_test(test_files_go_as_a_file_manager_puts_them, "test_files_go_as_a_file_manager_puts_them", 229);
-  run_test(test_files_come_from_another_program_with_a_cut_or_without_a_word_of_it, "test_files_come_from_another_program_with_a_cut_or_without_a_word_of_it", 249);
-  run_test(test_units_of_two_bytes_go_both_ways, "test_units_of_two_bytes_go_both_ways", 275);
-  run_test(test_a_cleared_clipboard_holds_nothing, "test_a_cleared_clipboard_holds_nothing", 303);
-  run_test(test_no_call_works_with_no_display, "test_no_call_works_with_no_display", 314);
+  run_test(test_the_clipboard_reads_what_another_program_copied, "test_the_clipboard_reads_what_another_program_copied", 148);
+  run_test(test_another_program_pastes_what_the_clipboard_holds, "test_another_program_pastes_what_the_clipboard_holds", 155);
+  run_test(test_the_clipboard_goes_to_the_program_that_copied_last, "test_the_clipboard_goes_to_the_program_that_copied_last", 173);
+  run_test(test_a_long_text_goes_both_ways_in_pieces, "test_a_long_text_goes_both_ways_in_pieces", 205);
+  run_test(test_files_go_as_a_file_manager_puts_them, "test_files_go_as_a_file_manager_puts_them", 245);
+  run_test(test_files_come_from_another_program_with_a_cut_or_without_a_word_of_it, "test_files_come_from_another_program_with_a_cut_or_without_a_word_of_it", 265);
+  run_test(test_units_of_two_bytes_go_both_ways, "test_units_of_two_bytes_go_both_ways", 289);
+  run_test(test_a_cleared_clipboard_holds_nothing, "test_a_cleared_clipboard_holds_nothing", 317);
+  run_test(test_a_server_that_ends_does_not_end_the_program, "test_a_server_that_ends_does_not_end_the_program", 328);
+  run_test(test_no_call_works_with_no_display, "test_no_call_works_with_no_display", 346);
 
   return UNITY_END();
 }

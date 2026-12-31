@@ -128,10 +128,26 @@ static void text_long(void)
     s_text[CLIPBOARD_LONG] = '\0';
 }
 
+// The bytes that `command` prints go to xclip, which copies them as `target`. The program xclip returns before it owns
+// the clipboard. The call thus waits until a paste gives the same bytes. 1, or 0 where that did not come in time
+static int copied_by_other(const char *command, const char *target)
+{
+    char words[1024];
+    VerbaLinea line = mmgr_line_over(words, EMBED_SIZEOF(words));
+    mmgr_line_put(&line, command);
+    mmgr_line_put(&line, " > given; timeout 60 xclip -selection clipboard -in -t ");
+    mmgr_line_put(&line, target);
+    mmgr_line_put(&line, " given > /dev/null 2>&1 || exit 1; for wait in $(seq 1 100); do timeout 60 xclip -selection "
+                         "clipboard -out -t ");
+    mmgr_line_put(&line, target);
+    mmgr_line_put(&line, " > seen 2> /dev/null; cmp -s given seen && exit 0; sleep 0.05; done; exit 1");
+    TEST_ASSERT_NOT_EQUAL(0ULL, mmgr_line_finish(&line));
+    return shell(words) == 0LL;
+}
+
 void test_the_clipboard_reads_what_another_program_copied(void)
 {
-    TEST_ASSERT_EQUAL_INT64(0, shell("printf 'na\\303\\257ve \\360\\237\\230\\200\\nend' | "
-                                     "timeout 20 xclip -selection clipboard -in > /dev/null 2>&1"));
+    TEST_ASSERT_TRUE(copied_by_other("printf 'na\\303\\257ve \\360\\237\\230\\200\\nend'", "UTF8_STRING"));
     TEST_ASSERT_TRUE(text_back());
     TEST_ASSERT_EQUAL_STRING("na\xc3\xafve \xf0\x9f\x98\x80\nend", s_back);
 }
@@ -157,7 +173,7 @@ void test_another_program_pastes_what_the_clipboard_holds(void)
 void test_the_clipboard_goes_to_the_program_that_copied_last(void)
 {
     TEST_ASSERT_TRUE(text_put("ours"));
-    TEST_ASSERT_EQUAL_INT64(0, shell("printf theirs | timeout 20 xclip -selection clipboard -in > /dev/null 2>&1"));
+    TEST_ASSERT_TRUE(copied_by_other("printf theirs", "UTF8_STRING"));
     TEST_ASSERT_TRUE(text_back());
     TEST_ASSERT_EQUAL_STRING("theirs", s_back);
     TEST_ASSERT_TRUE(text_put("ours again"));
@@ -195,7 +211,7 @@ void test_a_long_text_goes_both_ways_in_pieces(void)
     TEST_ASSERT_EQUAL_INT(
         0, (int)(memor.cmp(&(MemoriaCfg){.src = s_text, .other = s_back, .bytes = CLIPBOARD_LONG}) != 0));
     // the same bytes from the other program, which then owns the clipboard
-    TEST_ASSERT_EQUAL_INT64(0, shell("timeout 60 xclip -selection clipboard -in pasted > /dev/null 2>&1"));
+    TEST_ASSERT_TRUE(copied_by_other("cat pasted", "UTF8_STRING"));
     memor.set(&(MemoriaCfg){.dst = s_back, .val = 0, .bytes = CLIPBOARD_LONG});
     ClipboardSeen seen = {0ULL, 0u, 0u};
     TEST_ASSERT_TRUE(clipboard_text_each(&(ClipboardEachCtx){.each = piece_seen, .context = &seen}));
@@ -249,26 +265,24 @@ void test_files_go_as_a_file_manager_puts_them(void)
 void test_files_come_from_another_program_with_a_cut_or_without_a_word_of_it(void)
 {
     int cut = 7;
-    TEST_ASSERT_EQUAL_INT64(0, shell("printf 'copy\\nfile:///tmp/a%%20b\\nfile:///tmp/c' | timeout 20 xclip -selection "
-                                     "clipboard -in -t x-special/gnome-copied-files > /dev/null 2>&1"));
+    TEST_ASSERT_TRUE(
+        copied_by_other("printf 'copy\\nfile:///tmp/a%%20b\\nfile:///tmp/c'", "x-special/gnome-copied-files"));
     TEST_ASSERT_EQUAL_UINT(2u, files_back(&cut));
     TEST_ASSERT_EQUAL_INT(0, cut);
     TEST_ASSERT_EQUAL_STRING("/tmp/a b\n/tmp/c\n", s_back);
     // a list of URIs alone does not say whether the files move
-    TEST_ASSERT_EQUAL_INT64(
-        0, shell("printf '# comment\\r\\nfile:///tmp/a%%20b\\r\\nhttps://example.com/x\\r\\n' | timeout 20 "
-                 "xclip -selection clipboard -in -t text/uri-list > /dev/null 2>&1"));
+    TEST_ASSERT_TRUE(copied_by_other("printf '# comment\\r\\nfile:///tmp/a%%20b\\r\\nhttps://example.com/x\\r\\n'",
+                                     "text/uri-list"));
     TEST_ASSERT_EQUAL_UINT(1u, files_back(&cut));
     TEST_ASSERT_EQUAL_INT(-1, cut);
     TEST_ASSERT_EQUAL_STRING("/tmp/a b\n", s_back);
     // the first line of such a list names a file too, and the read gives it
-    TEST_ASSERT_EQUAL_INT64(0, shell("printf 'file:///tmp/first\\r\\nfile:///tmp/second\\r\\n' | timeout 20 "
-                                     "xclip -selection clipboard -in -t text/uri-list > /dev/null 2>&1"));
+    TEST_ASSERT_TRUE(copied_by_other("printf 'file:///tmp/first\\r\\nfile:///tmp/second\\r\\n'", "text/uri-list"));
     TEST_ASSERT_EQUAL_UINT(2u, files_back(&cut));
     TEST_ASSERT_EQUAL_INT(-1, cut);
     TEST_ASSERT_EQUAL_STRING("/tmp/first\n/tmp/second\n", s_back);
     // a clipboard of text has no file
-    TEST_ASSERT_EQUAL_INT64(0, shell("printf text | timeout 20 xclip -selection clipboard -in > /dev/null 2>&1"));
+    TEST_ASSERT_TRUE(copied_by_other("printf text", "UTF8_STRING"));
     TEST_ASSERT_EQUAL_UINT(0u, files_back(&cut));
 }
 
@@ -309,6 +323,24 @@ void test_a_cleared_clipboard_holds_nothing(void)
     unsigned long long count = 9ULL;
     TEST_ASSERT_NULL(clipboard_units_open(&(ClipboardUnitsCtx){.count_out = &count}));
     TEST_ASSERT_EQUAL_UINT64(0ULL, count);
+}
+
+void test_a_server_that_ends_does_not_end_the_program(void)
+{
+    text_long();
+    TEST_ASSERT_TRUE(text_put(s_text));
+    // a paste of the long text is under way while the server ends
+    TEST_ASSERT_EQUAL_INT64(0, shell("(timeout 20 xclip -selection clipboard -out > /dev/null 2>&1 &) ; sleep 0.05; "
+                                     "kill -9 $(cat server); sleep 0.2"));
+    s_served = 0;
+    for (unsigned int turn = 0u; turn < 20u; turn += 1u)
+    {
+        (void)text_put("to no server");
+        platform_paused(5ULL);
+    }
+    TEST_ASSERT_FALSE(text_put("still none"));
+    clipboard_clear();
+    TEST_ASSERT_FALSE(text_back());
 }
 
 void test_no_call_works_with_no_display(void)

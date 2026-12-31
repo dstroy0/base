@@ -259,14 +259,15 @@ EMBED_INLINE unsigned int x11_get32(const PosixClipboardCtx *args)
     return x11_get16(args) | (EMBED_CALL(x11_get16, PosixClipboardCtx, .at_read = args->at_read + 2) << 16u);
 }
 
-// `size` bytes written whole to the server: 1, or 0 where the connection no longer exists
+// `size` bytes written whole to the server: 1, or 0 where the connection no longer exists. A server that ended sends no
+// signal to this program, whose default would end it
 EMBED_INLINE int x11_send(const PosixClipboardCtx *args)
 {
     unsigned long long size = args->size;
     const unsigned char *at = (const unsigned char *)args->bytes;
     while (size > 0ULL)
     {
-        const kernel_ssize wrote = kernel_write(args->x11->socket, at, (embed_word)size);
+        const kernel_ssize wrote = kernel_send(args->x11->socket, at, (embed_word)size, KERNEL_MSG_NOSIGNAL);
         if ((wrote < 0) && (kernel_error_last() == KERNEL_EINTR))
         {
             continue;
@@ -749,6 +750,29 @@ EMBED_INLINE int x11_owner_set(const PosixClipboardCtx *args)
     return EMBED_CALL(x11_send, PosixClipboardCtx, .x11 = args->x11, .bytes = request, .size = EMBED_SIZEOF(request));
 }
 
+// the question who owns the clipboard sent to the server: 1, or 0 where the connection no longer exists
+EMBED_INLINE int x11_owner_ask(const PosixClipboardCtx *args)
+{
+    unsigned char request[8];
+    request[0] = (unsigned char)X11_GET_OWNER;
+    request[1] = 0u;
+    EMBED_CALL(x11_put16, PosixClipboardCtx, .at = request + 2, .value = 2u);
+    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = request + 4, .value = args->x11->atom[X11_CLIPBOARD]);
+    return EMBED_CALL(x11_send, PosixClipboardCtx, .x11 = args->x11, .bytes = request, .size = EMBED_SIZEOF(request));
+}
+
+// 1 where the server names a window other than `window` as the owner of the clipboard, or none. 0 where it names
+// `window` or gives no answer
+EMBED_INLINE int x11_owner_other(const PosixClipboardCtx *args)
+{
+    unsigned char reply[32];
+    unsigned long long got = 0ULL;
+    return EMBED_CALL(x11_owner_ask, PosixClipboardCtx, .x11 = args->x11) &&
+           EMBED_CALL(x11_reply, PosixClipboardCtx, .x11 = args->x11, .packet = reply, .extra = EMBED_NULL,
+                      .capacity = 0ULL, .size_pointer = &got) &&
+           (EMBED_CALL(x11_get32, PosixClipboardCtx, .at_read = reply + 8) != args->window);
+}
+
 // `size` bytes of `bytes` put as the property `property` of `window`, of `property_type` in units of `format` bits.
 // They replace what the property had. The return is 1, or 0 where the connection no longer exists
 EMBED_INLINE int x11_property_append(const PosixClipboardCtx *args)
@@ -950,8 +974,9 @@ typedef struct
 #define X11_SENDINGS 4u
 
 // The first part goes between the threads, under `lock`. It is the copy that a paste of this program reads, and 1 in
-// `changed` until the server hears of a change of it. Then come 1 in `serving` while the thread runs, 1 in `starting`
-// until it reached the server, and the pipe that wakes it.
+// `changed` until the server hears of a change of it. `settled` is 1 once the server named `window` as the owner for
+// that copy. Then come 1 in `serving` while the thread runs, 1 in `starting` until it reached the server, and the pipe
+// that wakes it.
 //
 // The rest is the own of the thread that serves, and it alone writes to the connection. It holds the connection and the
 // copy that the server knows of. Then come the questions for the owner that wait for a reply, and how many of them are
@@ -961,6 +986,8 @@ typedef struct
     embed_atomic_u32 lock;
     X11Copied *own;
     int changed;
+    int settled;
+    unsigned int window;
     int serving;
     int starting;
     int piped;
@@ -1252,19 +1279,12 @@ EMBED_INLINE void owner_requestor_ended(const PosixClipboardCtx *args)
     }
 }
 
-// The server asked who owns the clipboard, as it cleared this window. The clear can be older than the last copy of this
-// program, and the clear does not tell. A window that takes the clipboard again from itself gets no clear
+// The server asked who owns the clipboard, as it cleared this window or took a change. The clear can be older than the
+// last copy of this program, and the clear does not tell. A window that takes the clipboard again from itself gets no
+// clear
 static void owner_asked(void)
 {
-    unsigned char request[8];
-    request[0] = (unsigned char)X11_GET_OWNER;
-    request[1] = 0u;
-    EMBED_CALL(x11_put16, PosixClipboardCtx, .at = request + 2, .value = 2u);
-    EMBED_CALL(x11_put32, PosixClipboardCtx, .at = request + 4, .value = s_owner.x11.atom[X11_CLIPBOARD]);
-    s_owner.asked +=
-        EMBED_CALL(x11_send, PosixClipboardCtx, .x11 = &s_owner.x11, .bytes = request, .size = EMBED_SIZEOF(request))
-            ? 1u
-            : 0u;
+    s_owner.asked += EMBED_CALL(x11_owner_ask, PosixClipboardCtx, .x11 = &s_owner.x11) ? 1u : 0u;
 }
 
 // the owner that the server names, `owner`. A reply to a question older than the last change says nothing. Where
@@ -1279,6 +1299,10 @@ EMBED_INLINE void owner_told(const PosixClipboardCtx *args)
     }
     if (args->owner == s_owner.x11.window)
     {
+        owner_locked();
+        s_owner.settled = !s_owner.changed;
+        s_owner.window = s_owner.x11.window;
+        owner_unlocked();
         return;
     }
     X11Copied *const offered = s_owner.offered;
@@ -1317,8 +1341,17 @@ static int owner_turn(void)
     s_owner.offered = own;
     s_owner.asked_before = s_owner.asked;
     copied_let_go(before);
-    return EMBED_CALL(x11_owner_set, PosixClipboardCtx, .x11 = &s_owner.x11,
-                      .owner = (own != EMBED_NULL) ? s_owner.x11.window : 0u);
+    if (!EMBED_CALL(x11_owner_set, PosixClipboardCtx, .x11 = &s_owner.x11,
+                    .owner = (own != EMBED_NULL) ? s_owner.x11.window : 0u))
+    {
+        return 0;
+    }
+    // the reply tells that the server has the change
+    if (own != EMBED_NULL)
+    {
+        owner_asked();
+    }
+    return 1;
 }
 
 // One thing that the server sent taken: 1, or 0 where the connection no longer exists
@@ -1414,6 +1447,7 @@ static int owner_changed(X11Copied *copied)
     X11Copied *const before = s_owner.own;
     s_owner.own = copied;
     s_owner.changed = 1;
+    s_owner.settled = 0;
     const int start = !s_owner.serving;
     s_owner.serving = 1;
     s_owner.starting = start ? 1 : s_owner.starting;
@@ -1463,15 +1497,39 @@ static void x11_clipboard_clear(void)
     (void)owner_changed(EMBED_NULL);
 }
 
+// The content of the clipboard, given to the read `args`. A copy of this program that the server has not confirmed yet
+// is the last one, and it goes as it is. Once the server confirmed it, another program can take the clipboard before
+// the thread that serves hears of it. The read thus asks the server first
 static int x11_clipboard_read(const ClipboardWindowCtx *args)
 {
     owner_locked();
-    X11Copied *const own = s_owner.own;
+    X11Copied *own = s_owner.own;
+    const int settled = s_owner.settled;
+    const unsigned int window = s_owner.window;
     if (own != EMBED_NULL)
     {
         own->held += 1u;
     }
     owner_unlocked();
+    PlatformX11 x11;
+    int connected = 0;
+    if ((own == EMBED_NULL) || settled)
+    {
+        connected = EMBED_CALL(x11_connect, PosixClipboardCtx, .x11_out = &x11);
+    }
+    if ((own != EMBED_NULL) && connected)
+    {
+        const int other = EMBED_CALL(x11_owner_other, PosixClipboardCtx, .x11 = &x11, .window = window);
+        if (other)
+        {
+            copied_let_go(own);
+            own = EMBED_NULL;
+        }
+        else
+        {
+            EMBED_CALL(x11_close, PosixClipboardCtx, .x11_out = &x11);
+        }
+    }
     if (own != EMBED_NULL)
     {
         // a clipboard that this program owns holds the forms it put, and no other
@@ -1481,8 +1539,6 @@ static int x11_clipboard_read(const ClipboardWindowCtx *args)
         return read;
     }
     static const unsigned int s_atoms[CLIPBOARD_FORMS] = {X11_UTF8, X11_URIS, X11_COPIED};
-    PlatformX11 x11;
-    const int connected = EMBED_CALL(x11_connect, PosixClipboardCtx, .x11_out = &x11);
     // a content that stopped after its first bytes gets no second read as another target
     unsigned long long came = 0ULL;
     const int read = connected && (EMBED_CALL(x11_convert, PosixClipboardCtx, .x11 = &x11,
