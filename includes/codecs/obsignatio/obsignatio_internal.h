@@ -84,6 +84,7 @@ typedef struct
     unsigned long long first_bit;
     unsigned long long bits;
     unsigned long long count;
+    unsigned long long flip; // The bits of a byte's index that change on a read of `bytes`: 1 swaps each pair.
 } ObsignatioSource;
 
 OBSIGNATIO_SHARED static inline unsigned int obsignatio_rotate(unsigned int word, unsigned int count)
@@ -163,7 +164,8 @@ OBSIGNATIO_SHARED static inline unsigned int obsignatio_source_byte(const Obsign
 {
     if (source->bytes != EMBED_NULL)
     {
-        return source->bytes[at];
+        // a host with the low byte first holds every message as its bytes, and so it reads no flip
+        return source->bytes[(EMBED_BIG_ENDIAN != 0) ? (at ^ source->flip) : at];
     }
     if (at < OBSIGNATIO_LENGTH_BYTES)
     {
@@ -362,7 +364,7 @@ static inline void obsignatio_host_digest(const unsigned char *key, unsigned int
                                           unsigned long long count, unsigned char *out, unsigned long long out_bytes)
 {
     const ObsignatioKey loaded = obsignatio_key_load(key);
-    const ObsignatioSource source = {bytes, EMBED_NULL, 0ULL, 0ULL, count};
+    const ObsignatioSource source = {bytes, EMBED_NULL, 0ULL, 0ULL, count, 0ULL};
     obsignatio_digest(loaded.words, mode, &source, out, out_bytes);
 }
 
@@ -513,10 +515,17 @@ static inline long obsignatio_host_lanes(const ObsignatioLanesJobRequest *reques
     unsigned char *const plane_nodes = &row_nodes[rows * OBSIGNATIO_SIGNUM_BYTES];
     unsigned char *const volume_nodes = &plane_nodes[planes * OBSIGNATIO_SIGNUM_BYTES];
     unsigned char *const lanes_node = &volume_nodes[volumes * OBSIGNATIO_SIGNUM_BYTES];
-    // Every host the engine runs on is little-endian, as the device is. The lanes' bytes are thus their little-endian
-    // u16 form, which the job seals
+    // The job seals the lanes as u16 with the low byte first. A host with the high byte first holds each lane's two
+    // bytes the other way, and the flip swaps them on the read. A row holds whole lanes, and so each pair lies inside
+    // it. Explicit cast reads the lanes as their bytes
     const unsigned char *const lane_bytes = (const unsigned char *)request->lanes;
-    obsignatio_host_many(lane_bytes, rows, row_bytes, row_bytes, keys[0], row_nodes);
+    const ObsignatioKey row_key = obsignatio_key_load(keys[0]);
+    for (unsigned long long row = 0ULL; row < rows; row += 1ULL)
+    {
+        const ObsignatioSource source = {&lane_bytes[row * row_bytes], EMBED_NULL, 0ULL, 0ULL, row_bytes, 1ULL};
+        obsignatio_digest(row_key.words, OBSIGNATIO_MODE_KEYED, &source, &row_nodes[row * OBSIGNATIO_SIGNUM_BYTES],
+                          OBSIGNATIO_SIGNUM_BYTES);
+    }
     obsignatio_host_many(row_nodes, planes, extent[2] * OBSIGNATIO_SIGNUM_BYTES, extent[2] * OBSIGNATIO_SIGNUM_BYTES,
                          keys[1], plane_nodes);
     obsignatio_host_many(plane_nodes, volumes, extent[1] * OBSIGNATIO_SIGNUM_BYTES, extent[1] * OBSIGNATIO_SIGNUM_BYTES,
@@ -559,8 +568,12 @@ static inline long obsignatio_host_bits(const ObsignatioBitsJobRequest *request)
         const unsigned long long end =
             ((message + 1ULL) < request->messages) ? request->offsets[message + 1ULL] : request->bits;
         const unsigned long long length = end - request->offsets[message];
-        const ObsignatioSource source = {EMBED_NULL, request->limbs, request->offsets[message], length,
-                                         OBSIGNATIO_LENGTH_BYTES + ((length + 7ULL) / 8ULL)};
+        const ObsignatioSource source = {EMBED_NULL,
+                                         request->limbs,
+                                         request->offsets[message],
+                                         length,
+                                         OBSIGNATIO_LENGTH_BYTES + ((length + 7ULL) / 8ULL),
+                                         0ULL};
         obsignatio_digest(key.words, request->mode, &source, &request->signa[message * OBSIGNATIO_SIGNUM_BYTES],
                           OBSIGNATIO_SIGNUM_BYTES);
     }

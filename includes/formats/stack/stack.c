@@ -3,14 +3,14 @@
 // stack.c: the host's reads of a .stack. Its cross into the device is stack.cu. Every read goes through the platform,
 // which takes a UTF-8 path on each system
 #include "stack.h"
+#include "endian/endian.h"
 #include "platform/platform.h"
-#include "memoria_operor/memoria_operor.h"
 
 PlatformFile *stack_open(const char *path, unsigned int header[4])
 {
     PlatformFile *const file = platform_file_open(path, "rb");
-    unsigned int words[5] = {0u, 0u, 0u, 0u, 0u};
-    if ((file == EMBED_NULL) || (platform_file_read_items(words, EMBED_SIZEOF(unsigned int), 5u, file) != 5u))
+    unsigned char words[STACK_VOXELS_AT];
+    if ((file == EMBED_NULL) || (platform_file_read_items(words, 4u, 5u, file) != 5u))
     {
         if (file != EMBED_NULL)
         {
@@ -18,7 +18,12 @@ PlatformFile *stack_open(const char *path, unsigned int header[4])
         }
         return EMBED_NULL;
     }
-    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = header, .src = words, .bytes = 4u * EMBED_SIZEOF(unsigned int));
+    for (unsigned int word = 0u; word < 4u; word += 1u)
+    {
+        // a read of 4 bytes is below 2^32 and fits an unsigned int
+        header[word] =
+            (unsigned int)EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = &words[4u * word], .width = MMGR_ENDIAN_32);
+    }
     return file;
 }
 
