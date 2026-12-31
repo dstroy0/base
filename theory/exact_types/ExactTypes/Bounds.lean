@@ -21,6 +21,10 @@ here are on the numbers. `Divide` proves that the division of the C gives the qu
   `exact_bounds_difference`.
 - `product_low`, `product_high`. The least and the greatest of the four products hold the product, for each sign.
 - `more_low`, `more_high`, `fewer_low`, `fewer_high`. The two sides of `exact_bounds_at`.
+- `Powers`, `power`, `Digits`. The loop of `bounds_log2_digits` as steps from a value at least 1 and below 2.
+- `digits_rest`, `digits_power`, `digits_bounds`. The digits are the largest integer whose power of two is not above the
+  value to the power `2 ^ n`. That is the lower bound of `exact_bounds_log2`, and the next integer is the upper.
+- `digits_start`. The digits of the C start at the whole power of two in the fraction.
 -/
 
 namespace ExactTypes.Bounds
@@ -361,5 +365,112 @@ theorem fewer_high {x : β} {upper above p : Int} (positive : 0 < p) (is_above :
   refine numbers.cancel positive (numbers.trans h ?_)
   rw [← numbers.of_mul]
   exact numbers.mono is_above
+
+/-! ## The logarithm to base 2
+
+The digits of `bounds_log2_digits` for a value `x` at least 1 and below 2. The rest `m` starts at `x`. Each step squares
+it, and a square at 2 or above gives the digit 1 and leaves its half. -/
+
+/-- `Numbers` with the two rules of a product that the powers take. The real numbers are such values. -/
+structure Powers (α : Type) extends Numbers α where
+  mul_assoc : ∀ a b c : α, mul (mul a b) c = mul a (mul b c)
+  mul_one : ∀ a : α, mul a (of 1) = a
+
+/-- The integers are such values too. -/
+def integer_powers : Powers Int where
+  toNumbers := integers
+  mul_assoc := Int.mul_assoc
+  mul_one := Int.mul_one
+
+variable {γ : Type} (powers : Powers γ)
+
+/-- `x` to a whole power. -/
+def power (x : γ) : Nat → γ
+  | 0 => powers.of 1
+  | k + 1 => powers.mul (power x k) x
+
+theorem power_add (x : γ) (j k : Nat) :
+    power powers x (j + k) = powers.mul (power powers x j) (power powers x k) := by
+  induction k with
+  | zero => exact (powers.mul_one _).symm
+  | succ k ih =>
+    show powers.mul (power powers x (j + k)) x = _
+    rw [ih, powers.mul_assoc]
+    rfl
+
+/-- The steps of the loop from `x`: the count of the digits, the digits as one integer, and the rest. -/
+inductive Digits (x : γ) : Nat → Nat → γ → Prop
+  | start (one : powers.le (powers.of 1) x) (two : ¬ powers.le (powers.of 2) x) : Digits x 0 0 x
+  | zero {n a : Nat} {m : γ} (before : Digits x n a m) (below : ¬ powers.le (powers.of 2) (powers.mul m m)) :
+      Digits x (n + 1) (2 * a) (powers.mul m m)
+  | one {n a : Nat} {m half : γ} (before : Digits x n a m) (above : powers.le (powers.of 2) (powers.mul m m))
+      (is_half : powers.mul (powers.of 2) half = powers.mul m m) : Digits x (n + 1) (2 * a + 1) half
+
+/-- The rest stays at least 1 and below 2. -/
+theorem digits_rest {x m : γ} {n a : Nat} (h : Digits powers x n a m) :
+    powers.le (powers.of 1) m ∧ ¬ powers.le (powers.of 2) m := by
+  induction h with
+  | start one two => exact ⟨one, two⟩
+  | @zero n a m _ below ih =>
+    refine ⟨?_, below⟩
+    have nonneg : powers.le (powers.of 0) m := powers.trans (powers.mono (by decide)) ih.1
+    have square := powers.mul_le nonneg ih.1
+    rw [powers.mul_one] at square
+    exact powers.trans ih.1 square
+  | @one n a m half _ above is_half ih =>
+    constructor
+    · refine powers.cancel (p := 2) (by decide) ?_
+      rw [powers.mul_one, is_half]
+      exact above
+    · intro high
+      have nonneg : powers.le (powers.of 0) m := powers.trans (powers.mono (by decide)) ih.1
+      have low : powers.le m (powers.of 2) := (powers.total m (powers.of 2)).resolve_right ih.2
+      have four := powers.mul_le (powers.mono (show (0 : Int) ≤ 2 by decide)) high
+      rw [is_half] at four
+      have under := powers.mul_le nonneg low
+      rw [powers.mul_comm m (powers.of 2)] at under
+      exact ih.2 (powers.cancel (p := 2) (by decide) (powers.trans four under))
+
+theorem two_power_double (a : Nat) : ((2 : Int) ^ (2 * a)) = 2 ^ a * 2 ^ a := by
+  rw [Nat.two_mul, Int.pow_add]
+
+/-- `x` to the power `2 ^ n` is 2 to the digits, times the rest. -/
+theorem digits_power {x m : γ} {n a : Nat} (h : Digits powers x n a m) :
+    power powers x (2 ^ n) = powers.mul (powers.of (2 ^ a)) m := by
+  have square : ∀ {n a : Nat} {m : γ}, power powers x (2 ^ n) = powers.mul (powers.of (2 ^ a)) m →
+      power powers x (2 ^ (n + 1)) = powers.mul (powers.of (2 ^ (2 * a))) (powers.mul m m) := by
+    intro n a m before
+    rw [Nat.pow_succ, Nat.mul_two, power_add, before, two_power_double, powers.of_mul, powers.mul_assoc,
+      powers.mul_assoc, ← powers.mul_assoc m, powers.mul_comm m (powers.of (2 ^ a)), powers.mul_assoc]
+  induction h with
+  | start =>
+    show powers.mul (powers.of 1) x = powers.mul (powers.of 1) x
+    rfl
+  | zero _ _ ih => exact square ih
+  | one _ _ is_half ih =>
+    rw [square ih, ← is_half, ← powers.mul_assoc, ← powers.of_mul, ← Int.pow_succ]
+
+/-- `exact_bounds_log2` for a value at least 1 and below 2: `a` is the largest integer whose power of two is not above
+`x ^ (2 ^ n)`. -/
+theorem digits_bounds {x m : γ} {n a : Nat} (h : Digits powers x n a m) :
+    powers.le (powers.of (2 ^ a)) (power powers x (2 ^ n)) ∧
+      ¬ powers.le (powers.of (2 ^ (a + 1))) (power powers x (2 ^ n)) := by
+  have positive : (0 : Int) < 2 ^ a := Int.pow_pos (by decide)
+  obtain ⟨one, two⟩ := digits_rest powers h
+  rw [digits_power powers h]
+  constructor
+  · have low := powers.mul_le (powers.mono (Int.le_of_lt positive)) one
+    rw [powers.mul_one] at low
+    exact low
+  · intro high
+    rw [Int.pow_succ, powers.of_mul] at high
+    exact two (powers.cancel positive high)
+
+/-- The C starts its digits at the whole power `k` in the fraction. After `n` steps they are `k * 2 ^ n` plus the digits
+above. -/
+theorem digits_start (k : Int) (n a digit : Nat) :
+    2 * (k * 2 ^ n + (a : Int)) + digit = k * 2 ^ (n + 1) + ((2 * a + digit : Nat) : Int) := by
+  rw [Int.pow_succ, ← Int.mul_assoc, Int.mul_comm (k * 2 ^ n) 2]
+  omega
 
 end ExactTypes.Bounds

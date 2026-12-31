@@ -25,6 +25,11 @@ extern void test_exact_bounds_sum_and_difference_take_the_bits_of_the_side_with_
 extern void test_exact_bounds_product_holds_each_product_of_its_sides(void);
 extern void test_exact_bounds_product_of_a_root_holds_its_square(void);
 extern void test_exact_bounds_sums_and_products_past_the_width_are_wide_and_leave_the_result(void);
+extern void test_exact_bounds_log2_of_a_power_of_two_is_exact(void);
+extern void test_exact_bounds_log2_lies_between_two_powers_of_two(void);
+extern void test_exact_bounds_log2_of_a_product_meets_the_sum(void);
+extern void test_exact_bounds_log2_has_an_order_to_fractions(void);
+extern void test_exact_bounds_log2_refuses_and_leaves_the_result(void);
 
 
 /*=======Mock Management=====*/
@@ -130,6 +135,16 @@ static void run_test(UnityTestFunction func, const char* name, UNITY_LINE_TYPE l
       UNITY_PRINT_EOL();
       UnityPrint("  test_exact_bounds_sums_and_products_past_the_width_are_wide_and_leave_the_result");
       UNITY_PRINT_EOL();
+      UnityPrint("  test_exact_bounds_log2_of_a_power_of_two_is_exact");
+      UNITY_PRINT_EOL();
+      UnityPrint("  test_exact_bounds_log2_lies_between_two_powers_of_two");
+      UNITY_PRINT_EOL();
+      UnityPrint("  test_exact_bounds_log2_of_a_product_meets_the_sum");
+      UNITY_PRINT_EOL();
+      UnityPrint("  test_exact_bounds_log2_has_an_order_to_fractions");
+      UNITY_PRINT_EOL();
+      UnityPrint("  test_exact_bounds_log2_refuses_and_leaves_the_result");
+      UNITY_PRINT_EOL();
       return 0;
     }
     return parse_status;
@@ -154,6 +169,11 @@ static void run_test(UnityTestFunction func, const char* name, UNITY_LINE_TYPE l
   run_test(test_exact_bounds_product_holds_each_product_of_its_sides, "test_exact_bounds_product_holds_each_product_of_its_sides", 276);
   run_test(test_exact_bounds_product_of_a_root_holds_its_square, "test_exact_bounds_product_of_a_root_holds_its_square", 304);
   run_test(test_exact_bounds_sums_and_products_past_the_width_are_wide_and_leave_the_result, "test_exact_bounds_sums_and_products_past_the_width_are_wide_and_leave_the_result", 318);
+  run_test(test_exact_bounds_log2_of_a_power_of_two_is_exact, "test_exact_bounds_log2_of_a_power_of_two_is_exact", 365);
+  run_test(test_exact_bounds_log2_lies_between_two_powers_of_two, "test_exact_bounds_log2_lies_between_two_powers_of_two", 380);
+  run_test(test_exact_bounds_log2_of_a_product_meets_the_sum, "test_exact_bounds_log2_of_a_product_meets_the_sum", 415);
+  run_test(test_exact_bounds_log2_has_an_order_to_fractions, "test_exact_bounds_log2_has_an_order_to_fractions", 430);
+  run_test(test_exact_bounds_log2_refuses_and_leaves_the_result, "test_exact_bounds_log2_refuses_and_leaves_the_result", 439);
 
   return UNITY_END();
 }

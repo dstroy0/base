@@ -29,7 +29,7 @@ typedef enum
 {
     EXACT_BOUNDS_MADE = 0,
     EXACT_BOUNDS_WIDE,   // a number of the call passes the width, or the call gets no work copy
-    EXACT_BOUNDS_OUTSIDE // the call has no value there: a whole of 0, or a root of a fraction below 0
+    EXACT_BOUNDS_OUTSIDE // no value there: a whole of 0, a root below 0, or a logarithm at or below 0
 } ExactBoundsAnswer;
 
 // the order of two values. No answer is 0, and thus no caller reads an order that no call wrote as an answer
@@ -53,9 +53,19 @@ ExactBoundsAnswer exact_bounds_fraction(const OriorExactInteger *part, const Ori
 ExactBoundsAnswer exact_bounds_root(const OriorExactInteger *part, const OriorExactInteger *whole, unsigned int bits,
                                     ExactBounds *bounds);
 
+// The bounds of the logarithm of `part` / `whole` to base 2. Take the fraction to the power 2^bits. The lower is the
+// largest integer whose power of two is not above that. The upper is the next integer, and the two are equal only where
+// the fraction is a power of two. The signs are those of exact_bounds_fraction. A whole of 0 or a fraction at or below
+// 0 gives EXACT_BOUNDS_OUTSIDE.
+//
+// A logarithm to another base is a quotient of two of these. The work takes at least twice the bits plus 66 of the
+// width, and EXACT_BOUNDS_WIDE says that it has no such room
+ExactBoundsAnswer exact_bounds_log2(const OriorExactInteger *part, const OriorExactInteger *whole, unsigned int bits,
+                                    ExactBounds *bounds);
+
 // `bounds` at `bits` bits. At more bits both integers take the power of two, and they stay exact. At fewer bits the
-// lower goes to the floor and the upper to the integer at or above it. Thus the value stays between them. `made` can be
-// `bounds`
+// lower goes to the floor and the upper to the integer at or above it. Thus the value stays between them. A drop of
+// ORIOR_EXACT_BITS or more gives EXACT_BOUNDS_WIDE. `made` can be `bounds`
 ExactBoundsAnswer exact_bounds_at(const ExactBounds *bounds, unsigned int bits, ExactBounds *made);
 
 // The bounds of `left` plus `right`, and of `left` minus `right`, at the bits of the side with more. `made` can be a

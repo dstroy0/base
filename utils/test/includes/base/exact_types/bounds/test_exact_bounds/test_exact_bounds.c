@@ -338,3 +338,115 @@ void test_exact_bounds_sums_and_products_past_the_width_are_wide_and_leave_the_r
     bounds_expect(&made, 7, 7);
     TEST_ASSERT_EQUAL_UINT(0u, made.bits);
 }
+
+// `base` to the power `exponent`, an exact integer
+static OriorExactInteger bounds_power_of(long long base, unsigned int exponent)
+{
+    const OriorExactInteger factor = bounds_of(base);
+    OriorExactInteger made = bounds_of(1);
+    for (unsigned int at = 0u; at < exponent; at += 1u)
+    {
+        OriorExactInteger next;
+        TEST_ASSERT_EQUAL_INT(ORIOR_EXACT_OK, orior_exact_multiply(&made, &factor, &next));
+        made = next;
+    }
+    return made;
+}
+
+static ExactBounds bounds_log2_of(long long part, long long whole, unsigned int bits)
+{
+    const OriorExactInteger top = bounds_of(part);
+    const OriorExactInteger bottom = bounds_of(whole);
+    ExactBounds made;
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_MADE, exact_bounds_log2(&top, &bottom, bits, &made));
+    return made;
+}
+
+void test_exact_bounds_log2_of_a_power_of_two_is_exact(void)
+{
+    ExactBounds made = bounds_log2_of(8, 1, 5u);
+    bounds_expect(&made, 96, 96);
+    made = bounds_log2_of(3, 12, 5u);
+    bounds_expect(&made, -64, -64);
+    made = bounds_log2_of(-7, -7, 60u);
+    bounds_expect(&made, 0, 0);
+    made = bounds_log2_of(6, 3, 0u);
+    bounds_expect(&made, 1, 1);
+}
+
+// The fraction to the power 2^bits lies between two powers of two, and the bounds are their exponents. All numbers here
+// are exact integers, and thus the check asks no other logarithm. Each logarithm here is above -6, and a power of two
+// takes each exponent above 0
+void test_exact_bounds_log2_lies_between_two_powers_of_two(void)
+{
+    static const unsigned int POWERS[5] = {1u, 2u, 4u, 8u, 16u};
+    const OriorExactInteger one = bounds_of(1);
+    for (unsigned int bits = 0u; bits < 5u; bits += 1u)
+    {
+        const unsigned int power = POWERS[bits];
+        for (long long part = 1; part < 25; part += 1)
+        {
+            for (long long whole = 1; whole < 25; whole += 1)
+            {
+                const ExactBounds made = bounds_log2_of(part, whole, bits);
+                OriorExactInteger top = bounds_power_of(part, power);
+                OriorExactInteger low = bounds_power_of(whole, power);
+                OriorExactInteger count = bounds_of(-6 * (long long)power);
+                TEST_ASSERT_EQUAL_INT(ORIOR_EXACT_OK, orior_exact_shift_left(&top, 6u * power));
+                while (orior_exact_compare(&count, &made.lower) < 0)
+                {
+                    TEST_ASSERT_EQUAL_INT(ORIOR_EXACT_OK, orior_exact_add(&count, &one, &count));
+                    TEST_ASSERT_EQUAL_INT(ORIOR_EXACT_OK, orior_exact_shift_left(&low, 1u));
+                }
+                TEST_ASSERT_EQUAL_INT(1, orior_exact_equal(&count, &made.lower));
+                TEST_ASSERT_TRUE(orior_exact_compare(&low, &top) <= 0);
+                const int exact = orior_exact_equal(&low, &top);
+                TEST_ASSERT_EQUAL_INT(exact, orior_exact_equal(&made.lower, &made.upper));
+                TEST_ASSERT_EQUAL_INT(ORIOR_EXACT_OK, orior_exact_shift_left(&low, 1u));
+                TEST_ASSERT_TRUE(orior_exact_compare(&low, &top) > 0);
+                TEST_ASSERT_EQUAL_INT(ORIOR_EXACT_OK, orior_exact_add(&count, &one, &count));
+                TEST_ASSERT_TRUE(exact || orior_exact_equal(&count, &made.upper));
+            }
+        }
+    }
+}
+
+// the logarithm of a product is the sum of two, and the bounds of both sides meet at each count of bits
+void test_exact_bounds_log2_of_a_product_meets_the_sum(void)
+{
+    static const unsigned int BITS[3] = {1u, 90u, 500u};
+    for (unsigned int at = 0u; at < 3u; at += 1u)
+    {
+        const ExactBounds three = bounds_log2_of(3, 1, BITS[at]);
+        const ExactBounds fifth = bounds_log2_of(1, 5, BITS[at]);
+        const ExactBounds both = bounds_log2_of(3, 5, BITS[at]);
+        ExactBounds sum;
+        TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_MADE, exact_bounds_sum(&three, &fifth, &sum));
+        TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_UNSETTLED, bounds_order_of(&sum, &both));
+    }
+}
+
+// 2^19 is below 3^12, and 2^27 is above 3^17. Thus the logarithm of 3 is between 19/12 and 27/17
+void test_exact_bounds_log2_has_an_order_to_fractions(void)
+{
+    const ExactBounds three = bounds_log2_of(3, 1, 40u);
+    const ExactBounds low = bounds_fraction_of(19, 12, 40u);
+    const ExactBounds high = bounds_fraction_of(27, 17, 40u);
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_BELOW, bounds_order_of(&low, &three));
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_ABOVE, bounds_order_of(&high, &three));
+}
+
+void test_exact_bounds_log2_refuses_and_leaves_the_result(void)
+{
+    const OriorExactInteger zero = bounds_of(0);
+    const OriorExactInteger one = bounds_of(1);
+    const OriorExactInteger three = bounds_of(3);
+    const OriorExactInteger below = bounds_of(-3);
+    ExactBounds made = bounds_fraction_of(7, 1, 0u);
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_OUTSIDE, exact_bounds_log2(&zero, &three, 4u, &made));
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_OUTSIDE, exact_bounds_log2(&three, &zero, 4u, &made));
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_OUTSIDE, exact_bounds_log2(&below, &three, 4u, &made));
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_WIDE, exact_bounds_log2(&three, &one, ORIOR_EXACT_BITS / 2u, &made));
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_WIDE, exact_bounds_log2(&three, &one, 0xFFFFFFFFu, &made));
+    bounds_expect(&made, 7, 7);
+}

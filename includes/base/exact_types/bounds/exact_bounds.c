@@ -1,6 +1,6 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// exact_bounds.c: the bounds of a fraction and of a root, and the sum, the product and the order of bounded values
+// exact_bounds.c: the bounds of a fraction, a root and a logarithm, and the sum, product and order of bounded values
 #include "exact_bounds.h"
 
 // the bits of the size of an exact integer, 0 for 0
@@ -233,6 +233,110 @@ ExactBoundsAnswer exact_bounds_product(const ExactBounds *left, const ExactBound
         }
     }
     *made = product;
+    return EXACT_BOUNDS_MADE;
+}
+
+// The whole power of two in the fraction `top` / `bottom` above 0, into `power`: the largest integer whose power of two
+// is not above the fraction. The two integers then take the fraction over that power, which is at least 1 and below 2.
+// 1, or 0 where a number passes the width
+static int bounds_whole_power(OriorExactInteger *top, OriorExactInteger *bottom, int *power)
+{
+    const unsigned int top_bits = bounds_bits(top);
+    const unsigned int bottom_bits = bounds_bits(bottom);
+    // The two then have one count of bits, and the fraction is above 1/2 and below 2
+    const int fits = (top_bits < bottom_bits)
+                         ? (orior_exact_shift_left(top, bottom_bits - top_bits) == ORIOR_EXACT_OK)
+                         : (orior_exact_shift_left(bottom, top_bits - bottom_bits) == ORIOR_EXACT_OK);
+    // a count of bits is at most the width, and it fits in an int
+    *power = (int)top_bits - (int)bottom_bits;
+    if (fits && (orior_exact_compare(top, bottom) < 0))
+    {
+        *power -= 1;
+        return orior_exact_shift_left(top, 1u) == ORIOR_EXACT_OK;
+    }
+    return fits;
+}
+
+// `bits` digits of the logarithm to base 2 of `top` / `bottom`, a fraction at least 1 and below 2, put after those of
+// `digits`. Each step squares the rest. A square at 2 or above gives the digit 1, and the rest is then its half. The
+// rest has bounds at `work` bits. Where they do not tell the order of a square to 2, `order` gets
+// EXACT_BOUNDS_UNSETTLED
+static ExactBoundsAnswer bounds_log2_digits(const OriorExactInteger *top, const OriorExactInteger *bottom,
+                                            unsigned int bits, unsigned int work, OriorExactInteger *digits,
+                                            ExactBoundsOrder *order)
+{
+    ExactBounds two = {.bits = 0u};
+    orior_exact_from_i64(2, &two.lower);
+    two.upper = two.lower;
+    ExactBounds rest;
+    ExactBoundsAnswer answer = exact_bounds_fraction(top, bottom, work, &rest);
+    *order = EXACT_BOUNDS_BELOW;
+    for (unsigned int at = 0u; (at < bits) && (answer == EXACT_BOUNDS_MADE); at += 1u)
+    {
+        answer = exact_bounds_product(&rest, &rest, &rest);
+        answer = (answer == EXACT_BOUNDS_MADE) ? exact_bounds_order(&rest, &two, order) : answer;
+        if ((answer != EXACT_BOUNDS_MADE) || (*order == EXACT_BOUNDS_UNSETTLED))
+        {
+            return answer;
+        }
+        const int digit = *order != EXACT_BOUNDS_BELOW;
+        // the same integers with one bit more are the half
+        rest.bits += digit ? 1u : 0u;
+        answer = exact_bounds_at(&rest, work, &rest);
+        if ((orior_exact_shift_left(digits, 1u) != ORIOR_EXACT_OK) || (digit && !bounds_next(digits, digits)))
+        {
+            return EXACT_BOUNDS_WIDE;
+        }
+    }
+    return answer;
+}
+
+ExactBoundsAnswer exact_bounds_log2(const OriorExactInteger *part, const OriorExactInteger *whole, unsigned int bits,
+                                    ExactBounds *bounds)
+{
+    if ((part->sign * whole->sign) <= 0)
+    {
+        return EXACT_BOUNDS_OUTSIDE;
+    }
+    OriorExactInteger top = *part;
+    OriorExactInteger bottom = *whole;
+    top.sign = 1;
+    bottom.sign = 1;
+    int power = 0;
+    if ((bits > ORIOR_EXACT_BITS) || !bounds_whole_power(&top, &bottom, &power))
+    {
+        return EXACT_BOUNDS_WIDE;
+    }
+    ExactBounds made = {.bits = bits};
+    // a power of two, whose logarithm is an integer
+    if (orior_exact_equal(&top, &bottom))
+    {
+        orior_exact_from_i64(power, &made.lower);
+        if (orior_exact_shift_left(&made.lower, bits) != ORIOR_EXACT_OK)
+        {
+            return EXACT_BOUNDS_WIDE;
+        }
+        made.upper = made.lower;
+        *bounds = made;
+        return EXACT_BOUNDS_MADE;
+    }
+    // Each square doubles the error of the rest, and thus the rest starts with 32 bits more than the digits. No square
+    // of a fraction is 2, and more bits settle each digit. The width ends the loop, since the work doubles
+    ExactBoundsOrder order = EXACT_BOUNDS_UNSETTLED;
+    for (unsigned int work = bits + 32u; order == EXACT_BOUNDS_UNSETTLED; work *= 2u)
+    {
+        orior_exact_from_i64(power, &made.lower);
+        const ExactBoundsAnswer answer = bounds_log2_digits(&top, &bottom, bits, work, &made.lower, &order);
+        if (answer != EXACT_BOUNDS_MADE)
+        {
+            return answer;
+        }
+    }
+    if (!bounds_next(&made.lower, &made.upper))
+    {
+        return EXACT_BOUNDS_WIDE;
+    }
+    *bounds = made;
     return EXACT_BOUNDS_MADE;
 }
 
