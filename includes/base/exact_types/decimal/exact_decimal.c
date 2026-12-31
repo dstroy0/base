@@ -139,7 +139,7 @@ static int decimal_digits_compare(const ExactDecimal *left, const ExactDecimal *
         const char *const ones = decimal_run(left, at, &one);
         const char *const others = decimal_run(right, at, &other);
         const embed_word count = (one < other) ? one : other;
-        const int order = EMBED_CALL(memor.cmp, MemoriaCfg, .src = ones, .other = others, .bytes = count);
+        const embed_iword order = EMBED_CALL(memor.cmp, MemoriaCfg, .src = ones, .other = others, .bytes = count);
         if (order != 0)
         {
             return (order < 0) ? -1 : 1;
