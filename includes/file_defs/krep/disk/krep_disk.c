@@ -33,16 +33,9 @@ int krep_store_sealed(const char *path)
 
 int krep_store_written(const char *path, const void *bytes, unsigned long long size)
 {
-    if (krep_store_sealed(path))
-    {
-        return whole_file_written(path, bytes, size);
-    }
-    // the writer holds two paths, too many bytes for the stack of a thread of the pool. One write is in its course at
-    // a time, as krep_io.c holds one shard
-    static KrepBeside s_beside = {-1, {0}, {0}};
-    const int begun = krep_beside_begun(&s_beside, path);
-    const int put = begun && krep_beside_put(&s_beside, bytes, size);
-    return krep_beside_ended(&s_beside, put) && put;
+    return whole_file_written_as(path, bytes, size,
+                                 krep_store_sealed(path) ? WHOLE_FILE_SEAL_BY_TYPE : WHOLE_FILE_SEAL_NONE) &&
+           krep_folder_synced(path);
 }
 
 int krep_store_taken(const char *path, const unsigned char **bytes, unsigned long long *size, int *mapped)

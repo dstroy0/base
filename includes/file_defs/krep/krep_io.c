@@ -8,17 +8,16 @@
 #include "memoria_operor/memoria_operor.h"
 #include "platform/platform.h"
 
-// The shard in its write. One shard is in its write at a time. A store that seals the shard gets one writer, which
-// holds the shard and its seal beside their places until the end. Else `writing` is EMBED_NULL, and `beside` holds the
-// shard alone beside its place until the end. A resumed shard is in its place already. It takes its pushes there, and
-// `beside` holds its path alone.
+// The shard in its write. One shard is in its write at a time. `writing` is 1 while `file` holds a new shard beside its
+// place, with its seal where the store seals it. A resumed shard is in its place already, and it takes its pushes
+// there. Its path is in `file` alone, and `file` has no handle then.
 //
 // `place` is the bytes of the shard so far, where its next part starts. `open` is 1 from the begin of the shard to its
 // end, or to its first failed put. A failed put can leave some of its bytes, and `place` then counts too few
 typedef struct
 {
-    WholeFile *writing;
-    KrepBeside beside;
+    WholeFile file;
+    int writing;
     unsigned long long place;
     int open;
     int resumed;             // 1 while a resumed shard holds its lock.
@@ -26,15 +25,14 @@ typedef struct
     unsigned long long kept; // the bytes of a resumed shard that the storage device has.
 } KrepShardCtx;
 
-static KrepShardCtx s_krep_shard = {.beside = {.file = -1}};
+static KrepShardCtx s_krep_shard;
 
 // `count` bytes at `bytes` after the shard's bytes before, through the writer that holds it
 static int krep_shard_put(const void *bytes, unsigned long long count)
 {
-    const int put = (s_krep_shard.writing != EMBED_NULL)
-                        ? whole_file_put(s_krep_shard.writing, (const char *)bytes, count)
-                    : (s_krep_shard.resumed != 0) ? platform_file_appended(s_krep_shard.beside.path, bytes, count)
-                                                  : krep_beside_put(&s_krep_shard.beside, bytes, count);
+    const int put = (s_krep_shard.writing != 0) ? whole_file_put(&s_krep_shard.file, (const char *)bytes, count)
+                                                : ((s_krep_shard.resumed != 0) &&
+                                                   (platform_file_appended(s_krep_shard.file.path, bytes, count) != 0));
     s_krep_shard.place += (put != 0) ? count : 0ULL;
     s_krep_shard.open = s_krep_shard.open && (put != 0);
     return put;
@@ -197,93 +195,33 @@ void krep_file_given(KrepFileRead *read)
     read->bytes = EMBED_NULL;
 }
 
-// `text` put into `out` after the `at` bytes before it, with the end of the text. The result is the count after it, or
-// 0 where the text does not fit
-static embed_word krep_beside_named(char *out, embed_word at, const char *text)
+int krep_folder_synced(const char *path)
 {
-    const embed_word length = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = text, .cap = PLATFORM_TEXT_TO_TERMINATOR);
-    if ((at + length) >= KREP_BESIDE_PATH_BYTES)
-    {
-        return 0u;
-    }
-    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = out + at, .src = text, .bytes = length);
-    out[at + length] = '\0';
-    return at + length;
-}
-
-int krep_beside_begun(KrepBeside *beside, const char *path)
-{
-    beside->file = -1;
-    const embed_word placed = krep_beside_named(beside->path, 0u, path);
-    const embed_word part = krep_beside_named(beside->part, 0u, path);
-    // a dot, a decimal of 64 bits and the end of the text
-    char process[24];
-    VerbaLinea line = mmgr_line_over(process, EMBED_SIZEOF(process));
-    mmgr_line_ch(&line, '.');
-    mmgr_line_decimal(&line, platform_process_id(), 1u);
-    const embed_word own = (mmgr_line_finish(&line) != 0u) ? krep_beside_named(beside->part, part, process) : 0u;
-    if ((placed == 0u) || (part == 0u) || (own == 0u) ||
-        (krep_beside_named(beside->part, own, KREP_BESIDE_SUFFIX) == 0u))
-    {
-        return 0;
-    }
-    beside->file = platform_file_made(beside->part);
-    return beside->file >= 0;
-}
-
-int krep_beside_put(KrepBeside *beside, const void *bytes, unsigned long long count)
-{
-    // Explicit cast reads the bytes as the bytes that the handle takes
-    return (beside->file >= 0) && platform_file_put(beside->file, (const unsigned char *)bytes, count);
-}
-
-// The folder of the file at `path` into `folder`: the path up to its last separator, or "." where it has none. The
-// result is 1, or 0 where the folder does not fit
-static int krep_beside_folder(const char *path, char folder[KREP_BESIDE_PATH_BYTES])
-{
+    const embed_word length = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = path, .cap = PLATFORM_TEXT_TO_TERMINATOR);
     const char *const slash =
         EMBED_CALL(cellul.chr_last, CatenaFinitaCfg, .src = path, .cap = PLATFORM_TEXT_TO_TERMINATOR, .byte = '/');
     const char *const back =
         EMBED_CALL(cellul.chr_last, CatenaFinitaCfg, .src = path, .cap = PLATFORM_TEXT_TO_TERMINATOR, .byte = '\\');
     const char *const cut = ((back != EMBED_NULL) && ((slash == EMBED_NULL) || (back > slash))) ? back : slash;
-    if (cut == EMBED_NULL)
+    char folder[WHOLE_FILE_PATH_MAX_LEN];
+    if ((cut == EMBED_NULL) || (length >= EMBED_SIZEOF(folder)))
     {
-        return krep_beside_named(folder, 0u, ".") != 0u;
+        // a path with no separator names a file of the folder that the process runs in
+        return (cut == EMBED_NULL) && (platform_folder_synced(".") != 0);
     }
-    // the cut lies inside the path, and so its place is not negative. A cut at the start names the root
-    const embed_word length = (cut == path) ? 1u : (embed_word)(cut - path);
-    if (length >= KREP_BESIDE_PATH_BYTES)
-    {
-        return 0;
-    }
-    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = folder, .src = path, .bytes = length);
-    folder[length] = '\0';
-    return 1;
+    // the cut lies inside the path, and its place is thus not negative. A cut at the start names the root
+    const embed_word bytes = (cut == path) ? 1u : (embed_word)(cut - path);
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = folder, .src = path, .bytes = bytes);
+    folder[bytes] = '\0';
+    return platform_folder_synced(folder);
 }
 
-int krep_beside_ended(KrepBeside *beside, int whole)
+// A shard in its write ended, and its file, with its seal, in its place or away. The end of a begin that failed goes
+// here too. 1 where the shard is in its place on the device
+static int krep_shard_closed(int whole)
 {
-    if (beside->file < 0)
-    {
-        return 0;
-    }
-    // the close sends the bytes to the device. Then the move puts the file in its place, and the sync of the
-    // folder sends its names. A failure before the move leaves the place as it was. A failure of the sync leaves the
-    // new file there
-    const int closed = platform_file_closed(beside->file);
-    beside->file = -1;
-    if ((whole == 0) || (closed == 0))
-    {
-        (void)platform_file_removed(beside->part);
-        return 0;
-    }
-    char folder[KREP_BESIDE_PATH_BYTES];
-    if (platform_file_placed(beside->part, beside->path) == 0)
-    {
-        (void)platform_file_removed(beside->part);
-        return 0;
-    }
-    return krep_beside_folder(beside->path, folder) && platform_folder_synced(folder);
+    s_krep_shard.writing = 0;
+    return whole_file_ended(&s_krep_shard.file, whole) && krep_folder_synced(s_krep_shard.file.path);
 }
 
 unsigned long long krep_lanes(const unsigned long long extent[4])
@@ -944,14 +882,19 @@ int krep_shard_begun(const char *path, unsigned int parent, EngineError *error)
         return 0;
     }
     // a shard that a write before it left open goes away whole, and this one starts on its own writer
-    (void)whole_file_closed(s_krep_shard.writing, 0);
-    (void)krep_beside_ended(&s_krep_shard.beside, 0);
-    const int sealed = krep_store_sealed(path);
-    s_krep_shard.writing = sealed ? whole_file_opened(path) : EMBED_NULL;
+    if (s_krep_shard.writing != 0)
+    {
+        (void)krep_shard_closed(0);
+    }
+    s_krep_shard.writing = whole_file_begun_as(
+        &s_krep_shard.file, path, EMBED_NULL, krep_store_sealed(path) ? WHOLE_FILE_SEAL_BY_TYPE : WHOLE_FILE_SEAL_NONE);
+    if (s_krep_shard.writing == 0)
+    {
+        (void)krep_shard_closed(0);
+    }
     s_krep_shard.place = 0ULL;
     s_krep_shard.open = 1;
-    return KREP_IO(sealed ? (s_krep_shard.writing != EMBED_NULL) : krep_beside_begun(&s_krep_shard.beside, path), path,
-                   error) &&
+    return KREP_IO(s_krep_shard.writing != 0, path, error) &&
            KREP_IO(krep_shard_put(head, EMBED_SIZEOF(head) - 1u) != 0, path, error);
 }
 
@@ -990,7 +933,7 @@ int krep_shard_appended(const char *path, const KrepShardPart *part, EngineError
 // back after both. 1, or 0 with the error set
 static int krep_shard_given(int ok, EngineError *error)
 {
-    const char *const path = s_krep_shard.beside.path;
+    const char *const path = s_krep_shard.file.path;
     const int sent = ok && krep_shard_synced(path, error);
     if (sent == 0)
     {
@@ -1011,14 +954,9 @@ int krep_shard_ended(const char *path, int whole, EngineError *error)
     {
         ok = krep_shard_given(ok, error);
     }
-    else if (s_krep_shard.writing != EMBED_NULL)
-    {
-        ok = KREP_IO(whole_file_closed(s_krep_shard.writing, ok) != 0, path, error) && ok;
-        s_krep_shard.writing = EMBED_NULL;
-    }
     else
     {
-        ok = KREP_IO(krep_beside_ended(&s_krep_shard.beside, ok) != 0, path, error) && ok;
+        ok = KREP_IO((s_krep_shard.writing != 0) && (krep_shard_closed(ok) != 0), path, error) && ok;
     }
     s_krep_shard.open = 0;
     return ok;
@@ -1160,11 +1098,12 @@ int krep_shard_resumed(const char *path, unsigned int *parent, KrepShardPart *pa
     // file beside its place. A seal covers the whole file, and a push would change that file under it
     if ((error == EMBED_NULL) ||
         !KREP_CHECK((path != EMBED_NULL) && (count != EMBED_NULL) && (krep_store_whole() == 0) &&
-                        (s_krep_shard.open == 0) && (s_krep_shard.writing == EMBED_NULL) &&
-                        (s_krep_shard.beside.file < 0),
+                        (s_krep_shard.open == 0) && (s_krep_shard.writing == 0) && (s_krep_shard.resumed == 0),
                     &path, error, ENGINE_ERROR_REQUEST) ||
         !KREP_CHECK(krep_store_sealed(path) == 0, path, error, ENGINE_ERROR_REQUEST) ||
-        !KREP_CHECK(krep_beside_named(s_krep_shard.beside.path, 0u, path) != 0u, path, error, ENGINE_ERROR_REQUEST) ||
+        !KREP_CHECK(EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = path, .cap = WHOLE_FILE_PATH_MAX_LEN) <
+                        WHOLE_FILE_PATH_MAX_LEN,
+                    path, error, ENGINE_ERROR_REQUEST) ||
         !KREP_IO(platform_file_locked(path, &s_krep_shard.lock) != 0, path, error))
     {
         return 0;
@@ -1179,6 +1118,8 @@ int krep_shard_resumed(const char *path, unsigned int *parent, KrepShardPart *pa
         platform_file_unlocked(s_krep_shard.lock);
         return 0;
     }
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = s_krep_shard.file.path, .src = path,
+               .bytes = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = path, .cap = WHOLE_FILE_PATH_MAX_LEN) + 1u);
     s_krep_shard.place = end.at;
     s_krep_shard.kept = end.at;
     s_krep_shard.open = 1;

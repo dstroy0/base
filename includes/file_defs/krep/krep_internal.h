@@ -43,36 +43,9 @@ unsigned int krep_crystal_roots(const unsigned long long *base);
 int krep_crystal_head_from(const void *subject, KrepFileRead *crystal, const unsigned long long *base,
                            EngineStream *stream, unsigned long long head[KREP_CRYSTAL_HEAD_WORDS], EngineError *error);
 
-// the most bytes of a path that a write beside its place takes, with the end of the text
-#define KREP_BESIDE_PATH_BYTES 4096u
-
-// A k-file in its write beside its place, with no seal:
-//   - the handle of the file beside the place, -1 where no file is open.
-//   - the place of the file, and the place of its write: the place with a dot, the id of the process and
-//     KREP_BESIDE_SUFFIX after it.
-typedef struct
-{
-    long long file;
-    char path[KREP_BESIDE_PATH_BYTES];
-    char part[KREP_BESIDE_PATH_BYTES];
-} KrepBeside;
-
-// The end of the name of a k-file in its write, after a dot and the id of the process. Two processes that write one
-// place thus have a file each, and the last move gives the place its file whole. A run that stops leaves its file. No
-// read takes it as a k-file
-#define KREP_BESIDE_SUFFIX ".writing"
-
-// The write of the file `path` begun beside its place. The result is 1, or 0 where the path does not fit or the system
-// does not make the file
-int krep_beside_begun(KrepBeside *beside, const char *path);
-
-// `count` bytes at `bytes` written after those before: 1, or 0 where they did not go
-int krep_beside_put(KrepBeside *beside, const void *bytes, unsigned long long count);
-
-// The write ended. Where `whole` is 1, the file goes to the storage device, then into its place, and the names of
-// its folder go to the device too. Else the file beside the place goes away. The result is 1 where the file is in its
-// place on the device, else 0. Where only the sync of the folder failed, the new file is in its place, and a loss of
-// power can take its name away
-int krep_beside_ended(KrepBeside *beside, int whole);
+// The names of the folder of the file at `path` sent to the storage device. A file that a write puts in its place keeps
+// its name through a loss of power after this call. The result is 1, or 0 where the device did not take them. The new
+// file is in its place then too
+int krep_folder_synced(const char *path);
 
 #endif

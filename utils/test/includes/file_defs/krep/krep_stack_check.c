@@ -8,6 +8,8 @@
 #include "codecs/crc/crc.h"
 #include "file_defs/krep/disk/krep_disk.h"
 #include "file_defs/krep/krep.h"
+#include "file_defs/krep/krep_store.h"
+#include "file_defs/ksg/ksg.h"
 #include "file_defs/ksh/ksh.h"
 #include "memoria_operor/memoria_operor.h"
 #include "platform/platform.h"
@@ -355,6 +357,63 @@ static void check_writes(const char *path, const char *cut)
     check("a shard that the store seals opens for no push", sealed && check_same(path, ends[2]));
 }
 
+// 1 where the file `name` of the folder and its seal are there as `file` and `seal` say
+static int check_pair(const char *folder, const char *name, int file, int seal)
+{
+    char path[CHECK_PATH];
+    char beside[CHECK_PATH];
+    unsigned long long size = 0ULL;
+    VerbaLinea line = mmgr_line_over(path, sizeof(path));
+    mmgr_line_put(&line, folder);
+    mmgr_line_put(&line, name);
+    (void)mmgr_line_finish(&line);
+    line = mmgr_line_over(beside, sizeof(beside));
+    mmgr_line_put(&line, path);
+    mmgr_line_put(&line, KSG_SUFFIX);
+    (void)mmgr_line_finish(&line);
+    const int same = ((platform_file_size(path, &size) != 0) == (file != 0)) &&
+                     ((platform_file_size(beside, &size) != 0) == (seal != 0));
+    (void)platform_file_removed(path);
+    (void)platform_file_removed(beside);
+    return same;
+}
+
+// One writer makes each k-file, and the switch of the store and the type of the file say whether it gets a seal
+static void check_seals(const char *folder)
+{
+    static const char *const names[3] = {"/sealed.ksh", "/sealed.kcr", "/plain.txt"};
+    static const unsigned char bytes[5] = {1u, 2u, 3u, 4u, 5u};
+    EngineError error = check_error();
+    int holds[2] = {1, 1};
+    for (int sealing = 0; sealing < 2; sealing += 1)
+    {
+        krep_disk_sealing(sealing);
+        for (unsigned int at = 0u; at < 3u; at += 1u)
+        {
+            char path[CHECK_PATH];
+            VerbaLinea line = mmgr_line_over(path, sizeof(path));
+            mmgr_line_put(&line, folder);
+            mmgr_line_put(&line, names[at]);
+            (void)mmgr_line_finish(&line);
+            const int typed = (at < 2u) ? 1 : 0;
+            const int written = (at == 0u) ? check_begun(path, 3u) : krep_store_written(path, bytes, sizeof(bytes));
+            holds[sealing] = holds[sealing] && written && check_pair(folder, names[at], 1, sealing && typed);
+        }
+    }
+    check("with no seal asked for, a shard, a crystal and any other file get none", holds[0]);
+    check("with a seal asked for, a shard and a crystal get one, and a file of another type none", holds[1]);
+    // an end that is not whole leaves neither the shard nor its seal
+    char path[CHECK_PATH];
+    VerbaLinea line = mmgr_line_over(path, sizeof(path));
+    mmgr_line_put(&line, folder);
+    mmgr_line_put(&line, names[0]);
+    (void)mmgr_line_finish(&line);
+    const int left = krep_shard_begun(path, 1u, &error) && check_pushed(path, 0u) && !krep_shard_ended(path, 0, &error);
+    krep_disk_sealing(0);
+    check("a sealed shard whose end is not whole leaves no file and no seal",
+          left && check_pair(folder, names[0], 0, 0));
+}
+
 // the time of one walk of the shard at `path`, in microseconds
 static void check_timed(const char *path, const char *what)
 {
@@ -459,6 +518,7 @@ int program_main(int argc, char **argv)
     check_refusals(path);
     check_closed(path, argv[1]);
     check_writes(path, cut);
+    check_seals(argv[1]);
     check_crystal(path);
     VerbaLinea *const out = platform_line_out();
     mmgr_line_put(out, "  krep_stack_check: ");
