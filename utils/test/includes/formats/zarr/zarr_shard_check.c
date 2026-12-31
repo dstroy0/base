@@ -701,9 +701,10 @@ static void check_n5(const char *root)
 
 // A store of one zstd chunk that the release `release` wrote at `level`, with a checksum or none, compared with what
 // its shard writes back. The record must name a release that writes the frame, and the image must give the file again.
-// `*apart` counts the frames that the first release does not write
+// `*apart` counts the frames that the first release does not write. The store is of zarr v3, or an N5 dataset where
+// `n5` is 1, whose block has a header before its frame. Its image goes whole, or as two tiles where `tiles` is 2
 static int check_release(const char *root, const unsigned char *image, int level, unsigned int checksum,
-                         unsigned int release, unsigned int *apart)
+                         unsigned int release, int n5, unsigned int tiles, unsigned int *apart)
 {
     static unsigned char s_frame[CHECK_MEMBER_BYTES];
     static unsigned char s_other[CHECK_MEMBER_BYTES];
@@ -723,7 +724,7 @@ static int check_release(const char *root, const unsigned char *image, int level
     *apart += same ? 0u : 1u;
     ZarrLayout layout;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &layout, .bytes = EMBED_SIZEOF(layout), .val = 0);
-    layout.format = ZARR_FORMAT_V3;
+    layout.format = n5 ? ZARR_FORMAT_N5 : ZARR_FORMAT_V3;
     layout.extent.rank = 2u;
     layout.extent.sizes[0] = CHECK_RELEASE_ROWS;
     layout.extent.sizes[1] = CHECK_RELEASE_COLUMNS;
@@ -733,33 +734,49 @@ static int check_release(const char *root, const unsigned char *image, int level
     layout.chunk[0] = CHECK_RELEASE_ROWS;
     layout.chunk[1] = CHECK_RELEASE_COLUMNS;
     layout.separator = '/';
-    layout.prefixed = 1u;
+    layout.prefixed = n5 ? 0u : 1u;
     layout.chain.count = 1u;
     layout.chain.codec[0] = ENGINE_CODEC_ZSTD;
     layout.chain.zstd_level = level;
     layout.chain.zstd_checksum = checksum;
     layout.order[1] = 1u;
-    const ZarrShardArray array = {"r", &layout, 0ULL, -1, {0ULL}};
+    ZarrShardArray array = {"r", &layout, 0ULL, -1, {0ULL}};
+    array.tile[0] = (tiles == 2u) ? (CHECK_RELEASE_ROWS / 2u) : 0ULL;
+    array.tile[1] = (tiles == 2u) ? CHECK_RELEASE_COLUMNS : 0ULL;
+    // the header of the block holds the mode, the count of axes, then the extents of x and y, each big-endian
+    static unsigned char s_file[CHECK_MEMBER_BYTES + 12u];
+    static const unsigned char head[12] = {
+        0u, 0u, 0u, 2u, 0u, 0u, 0u, CHECK_RELEASE_COLUMNS, 0u, 0u, 0u, CHECK_RELEASE_ROWS};
+    const unsigned long long before = n5 ? EMBED_SIZEOF(head) : 0ULL;
+    const unsigned long long file_bytes = before + (unsigned long long)size;
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = s_file, .src = head, .bytes = (embed_word)before);
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = &s_file[before], .src = s_frame, .bytes = (embed_word)size);
     EngineError error;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
     EngineSideBytes side;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &side, .bytes = EMBED_SIZEOF(side), .val = 0);
     const ZarrShardRequest request = {root, &array, 1u, &side, &error};
-    int ok = check_file(root, "r/c/0/0", s_frame, (unsigned long long)size) && (zarr_shard_side(&request) == 0L) &&
+    int ok = check_file(root, n5 ? "r/0/0" : "r/c/0/0", s_file, file_bytes) && (zarr_shard_side(&request) == 0L) &&
              (side.leaves == 1ULL) && (side.pixel_stored[0] == CHECK_RELEASE_BYTES);
     ZarrShardWriter writer;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &writer, .bytes = EMBED_SIZEOF(writer), .val = 0);
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &s_sink, .bytes = EMBED_SIZEOF(s_sink), .val = 0);
     ok = ok && (zarr_shard_begun(&writer, &side, check_sunk, EMBED_NULL, &error) == 0L) &&
-         (zarr_shard_image(&writer, image, CHECK_RELEASE_BYTES, &error) == 0L) &&
-         (zarr_shard_ended(&writer, &error) == size) && check_given(root, &side);
+         (zarr_shard_crystals(&writer) == tiles);
+    const unsigned long long part = CHECK_RELEASE_BYTES / tiles;
+    for (unsigned int tile = 0u; ok && (tile < tiles); tile += 1u)
+    {
+        ok = ((tiles == 1u) ? zarr_shard_image(&writer, image, part, &error)
+                            : zarr_shard_tile(&writer, &image[tile * part], part, &error)) == 0L;
+    }
+    ok = ok && (zarr_shard_ended(&writer, &error) == (long long)file_bytes) && check_given(root, &side);
     zarr_shard_released(&writer);
     check_side_release(&side);
     return ok;
 }
 
 // The stores that each release of libzstd writes, at a level of each search
-static void check_releases(const char *root)
+static void check_releases(const char *root, const char *n5_root)
 {
     static const char *const names[ZSTD_LIBZSTD_RELEASES] = {"1.5.6", "1.5.7", "1.5.5", "1.5.4", "1.5.2", "1.4.5"};
     static const int levels[6] = {1, 3, 5, 8, 13, 17};
@@ -777,11 +794,19 @@ static void check_releases(const char *root)
     {
         unsigned int apart = 0u;
         int ok = 1;
+        int tiled = 1;
+        int blocks = 1;
         for (unsigned int each = 0u; each < 12u; each += 1u)
         {
-            ok = check_release(root, s_image, levels[each / 2u], each % 2u, release, &apart) && ok;
+            ok = check_release(root, s_image, levels[each / 2u], each % 2u, release, 0, 1u, &apart) && ok;
+            unsigned int again = 0u;
+            tiled = check_release(root, s_image, levels[each / 2u], each % 2u, release, 0, 2u, &again) && tiled;
+            blocks = check_release(n5_root, s_image, levels[each / 2u], each % 2u, release, 1, 1u, &again) && blocks;
+            blocks = check_release(n5_root, s_image, levels[each / 2u], each % 2u, release, 1, 2u, &again) && blocks;
         }
         check_line(names[release], "a store that this release of libzstd wrote comes back", ok);
+        check_line(names[release], "the same store comes back from two tiles", tiled);
+        check_line(names[release], "an N5 block of it comes back with its header, whole and from two tiles", blocks);
         check_line(names[release], "the first release alone writes no frame of its own",
                    (apart == 0u) == (release == ZSTD_LIBZSTD_RELEASE_156));
     }
@@ -1020,7 +1045,9 @@ int program_main(int count, char **words)
     check_n5(n5);
     char releases[CHECK_PATH];
     check_path(releases, words[1], "releases");
-    check_releases(releases);
+    char n5_releases[CHECK_PATH];
+    check_path(n5_releases, words[1], "n5_releases");
+    check_releases(releases, n5_releases);
     check_grids();
     check_sparse();
 

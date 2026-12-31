@@ -603,14 +603,23 @@ static int zarr_shard_released_by(const ZarrShardRequest *request, const char *c
             continue;
         }
         const unsigned long long size = side->member_bytes[member];
-        const unsigned long long raw_bytes = elements * layout->extent.element_bytes;
+        const unsigned long long whole_bytes = elements * layout->extent.element_bytes;
         unsigned long long got = 0ULL;
         ok = ZARR_IO(zarr_shard_path(request->root, sorted[member], path) && (size <= scratch_bytes) &&
                          platform_file_read(path, scratch, scratch_bytes, &got) && (got == size),
                      sorted[member], error) &&
-             ZARR_CHECK(raw_bytes <= raw_room, sorted[member], error, ENGINE_ERROR_LOGIC);
-        const EngineBytesRequest decode = {scratch, size, raw, raw_room};
-        if (!ok || (zstd_decode(&decode) != (long long)raw_bytes))
+             ZARR_CHECK(whole_bytes <= raw_room, sorted[member], error, ENGINE_ERROR_LOGIC);
+        // the frame of an N5 block follows its header, and holds the elements of the box that the header names
+        const int n5 = layout->format == ZARR_FORMAT_N5;
+        const long long head = (ok && n5) ? zarr_shard_n5_head(layout->extent.rank, scratch, size) : 0LL;
+        if (!ok || (head < 0LL))
+        {
+            continue;
+        }
+        const unsigned long long raw_bytes = n5 ? zarr_shard_n5_box_bytes(layout, scratch) : whole_bytes;
+        const unsigned long long frame_bytes = size - (unsigned long long)head;
+        const EngineBytesRequest decode = {&scratch[head], frame_bytes, raw, raw_room};
+        if (zstd_decode(&decode) != (long long)raw_bytes)
         {
             continue;
         }
@@ -621,8 +630,8 @@ static int zarr_shard_released_by(const ZarrShardRequest *request, const char *c
             // checksum is the lowest bit of its word, under the flags of N5 and the version
             const ZstdLibzstdRecipe recipe = {(int)(long long)zarr_shard_word(record, 1ULL),
                                               (unsigned int)(zarr_shard_word(record, 2ULL) & 1ULL), one, 0u};
-            const ZstdLibzstdRequest encode = {raw, raw_bytes, EMBED_NULL, 0ULL, scratch, size, recipe};
-            matched |= (zstd_libzstd_encode(&encode) == (long long)size) ? (1u << one) : 0u;
+            const ZstdLibzstdRequest encode = {raw, raw_bytes, EMBED_NULL, 0ULL, &scratch[head], frame_bytes, recipe};
+            matched |= (zstd_libzstd_encode(&encode) == (long long)frame_bytes) ? (1u << one) : 0u;
         }
         // a chunk that no release writes again, or that no release of the others writes, goes raw and names none
         kept_releases = ((kept_releases & matched) != 0u) ? (kept_releases & matched) : kept_releases;
@@ -1362,7 +1371,8 @@ unsigned long long zarr_shard_working(const EngineSideBytes *side)
     for (unsigned long long member = 0ULL; (side != EMBED_NULL) && (member < side->leaves); member += 1ULL)
     {
         if ((side->pixel_stored[member] == 0ULL) || !zarr_shard_chunk_read(side, member, &chunk) ||
-            (chunk.kind != ZARR_SHARD_ZSTD) || (chunk.checksum != 0ULL) || (chunk.big_endian != 0ULL))
+            (chunk.kind != ZARR_SHARD_ZSTD) || (chunk.checksum != 0ULL) || (chunk.big_endian != 0ULL) ||
+            (chunk.n5 != 0ULL))
         {
             continue;
         }
@@ -1444,7 +1454,8 @@ ZarrShardHeld zarr_shard_open_held(const EngineSideBytes *side)
             continue;
         }
         // A chunk streams where a tile cuts it and it lies whole inside its array, as zarr_shard_working takes it
-        int streamed = (chunk.kind == ZARR_SHARD_ZSTD) && (chunk.checksum == 0ULL) && (chunk.big_endian == 0ULL);
+        int streamed = (chunk.kind == ZARR_SHARD_ZSTD) && (chunk.checksum == 0ULL) && (chunk.big_endian == 0ULL) &&
+                       (chunk.n5 == 0ULL);
         int cut = 0;
         unsigned long long tile_elements = 1ULL;
         for (unsigned int axis = 0u; axis < chunk.rank; axis += 1u)
@@ -1743,12 +1754,14 @@ static int zarr_shard_run_next(const ZarrShardChunk *chunk, const unsigned long 
 }
 
 // 1 where the chunk goes to its coder as its tiles come. It must be a zstd chunk with no checksum, in the order of its
-// element's bytes, and lie whole inside its array. Its first tile must lie inside it and start it as one run
+// element's bytes, and lie whole inside its array. Its first tile must lie inside it and start it as one run. An N5
+// block has a header before its frame, and so it never streams
 static int zarr_shard_streams(const ZarrShardChunk *chunk, const unsigned long long *tile_low,
                               const unsigned long long *tile_high, const unsigned long long *low,
                               const unsigned long long *high, unsigned long long meets)
 {
-    int inside = (chunk->kind == ZARR_SHARD_ZSTD) && (chunk->checksum == 0ULL) && (chunk->big_endian == 0ULL);
+    int inside = (chunk->kind == ZARR_SHARD_ZSTD) && (chunk->checksum == 0ULL) && (chunk->big_endian == 0ULL) &&
+                 (chunk->n5 == 0ULL);
     for (unsigned int axis = 0u; inside && (axis < chunk->rank); axis += 1u)
     {
         inside = (axis == chunk->channel_axis) || ((chunk->chunk[axis] <= (chunk->size[axis] - chunk->start[axis])) &&
