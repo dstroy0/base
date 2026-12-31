@@ -8,6 +8,9 @@
 // A cell that the job takes and gives back before it ends goes on the temporary tier. That tier gives an address that
 // the threads of a kernel index. A cell that grows, or that the job keeps past a stage, is a movable cell, read and
 // written through its handle. The owners are the places of platform_places.h, as on the host.
+//
+// On Linux, the host calls below come from the first thread of the program alone. The driver of the GPU needs the thread
+// storage of the C library that it loads. A thread that the platform starts has none, and a call from one can fail.
 #ifndef PLATFORM_DEVICE_H
 #define PLATFORM_DEVICE_H
 

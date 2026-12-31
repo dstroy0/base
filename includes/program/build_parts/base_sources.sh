@@ -20,5 +20,5 @@ base_sources_found() {
     BASE_SOURCES+=("$includes/codecs/ed25519/ed25519.c" "$includes/codecs/sha512/sha512.c" "$includes/codecs/chacha20/chacha20.c")
     # the context coder of the crystal format and its tower on the host
     BASE_SOURCES+=("$includes/codecs/kcr"/kcr_*.c "$includes/codecs/kcr/compression_context.c" "$includes/codecs/tower/tower_host.c")
-    BASE_SOURCES+=("$includes/base/exact_types/integers"/exact_integer_{decimal,hash,line}.c)
+    BASE_SOURCES+=("$includes/base/exact_types/integers"/exact_integer_{decimal,hash,line}.c "$includes/base/exact_types/bounds/exact_bounds.c")
 }
