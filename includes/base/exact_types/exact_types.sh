@@ -298,6 +298,25 @@ exact_types_link_words()
     done > "$file"
 }
 
+# exact_types_bare_built FOLDER: the entry and the string shim of a program of Windows with no C runtime
+# (PLATFORM_WINDOWS_BARE of platform.sh), built by clang into FOLDER. EXACT_TYPES_BARE_OBJECTS holds the objects, and it is
+# empty for every other program. 0, or 1 where clang is not there or a source did not compile
+exact_types_bare_built()
+{
+    EXACT_TYPES_BARE_OBJECTS=()
+    [[ "${#PLATFORM_WINDOWS_PROGRAM[@]}" -gt 0 ]] || return 0
+    local clang
+    clang="$(toolchain_where llvm clang)" || { echo "  build failed: a program with no C runtime needs clang"; return 1; }
+    mkdir -p "$1"
+    local source
+    for source in "${PLATFORM_WINDOWS_PROGRAM[@]}"; do
+        EXACT_TYPES_BARE_OBJECTS+=("$1/$(basename "$source" .c).obj")
+        "$clang" --target=x86_64-pc-windows-msvc -std=c11 -O2 -c -fno-lto "${EXACT_TYPES_FLAGS[@]}" \
+            -o "${EXACT_TYPES_BARE_OBJECTS[-1]}" "$source" || return 1
+    done
+    return 0
+}
+
 # exact_types_split_link PROGRAM ITEM...: the program at PROGRAM linked from the items, with no runtime of CUDA. A .cu
 # among them compiles in both passes with the caller's EXACT_TYPES_PROGRAM_FLAGS. An object, a library or a word of
 # the link goes to the host link as it is. The device link of each architecture takes the cubins of the objects, and
@@ -334,6 +353,8 @@ exact_types_split_link()
     local flags=(nvcc "${PLATFORM_LINUX_NVCC_WORDS[@]+"${PLATFORM_LINUX_NVCC_WORDS[@]}"}" "${EXACT_TYPES_PROGRAM_FLAGS[@]+"${EXACT_TYPES_PROGRAM_FLAGS[@]}"}" "${EXACT_TYPES_DEVICE_EXTRA[@]+"${EXACT_TYPES_DEVICE_EXTRA[@]}"}" "${EXACT_TYPES_FLAGS[@]}") # NOSONAR: the function it goes to reads it through its name
     exact_types_split_built flags "${sources[@]+"${sources[@]}"}" || return 1
     items=("${SHARED_OBJECTS[@]+"${SHARED_OBJECTS[@]}"}" "${items[@]+"${items[@]}"}")
+    exact_types_bare_built "$program.bare" || return 1
+    items+=("${EXACT_TYPES_BARE_OBJECTS[@]+"${EXACT_TYPES_BARE_OBJECTS[@]}"}" "${PLATFORM_WINDOWS_LINK[@]+"${PLATFORM_WINDOWS_LINK[@]}"}")
     local host=("${HOST_FLAGS[@]+"${HOST_FLAGS[@]}"}")
     # the stem of the cubin: the path past the extension of the file name, where the name has one
     local stem="$program"

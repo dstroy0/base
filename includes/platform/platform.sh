@@ -163,6 +163,26 @@ for platform_word in "${PLATFORM_LINUX_WORDS[@]+"${PLATFORM_LINUX_WORDS[@]}"}"; 
 done
 unset platform_word
 
+# A caller that sets PLATFORM_WINDOWS_BARE=1 before it sources this file builds programs of Windows with no C runtime. The
+# check that cl puts on the frame of a function calls into the runtime. Every nvcc line thus takes the word that leaves it
+# out. A word with a slash at its start would become a path in the shell of MSYS. PLATFORM_WINDOWS_LINK links such a
+# program. The kernel, the shell and the sockets of the system stay, and no default library does.
+#
+# The entry, the thread storage and the string shim come from PLATFORM_WINDOWS_PROGRAM. Clang compiles them, since cl has no
+# words for them (exact_types_bare_built of exact_types.sh). No constructor of C++ runs in such a program
+PLATFORM_WINDOWS_PROGRAM=()
+PLATFORM_WINDOWS_LINK=()
+case "${PLATFORM_WINDOWS_BARE:-0}:$(uname -s)" in
+1:MINGW* | 1:MSYS* | 1:CYGWIN*)
+    PLATFORM_LINUX_NVCC_WORDS+=(-Xcompiler -GS-)
+    PLATFORM_WINDOWS_PROGRAM=("$PLATFORM_EXPORT/platform/windows/windows_runtime.c"
+        "$PLATFORM_DEPS/mmgr/src/config/mmgr_string_shim.c")
+    PLATFORM_WINDOWS_LINK=(-Xlinker -NODEFAULTLIB -lkernel32 -luser32 -ladvapi32 -lshell32 -lws2_32 -lole32 -luuid -lsecur32
+        -lcrypt32)
+    ;;
+*) ;;
+esac
+
 # the run of the qry writer: its shared memory, its file and its clock
 PLATFORM_QRY_RUN=("$PLATFORM_TOP/windows/windows_qry_run.c" "$PLATFORM_TOP/posix/posix_qry_run.c")
 
