@@ -146,7 +146,8 @@ static int zarr_shard_places(const ZarrShardArray *array, const char *name, unsi
         ok = (digits == 0u) || (count < rank);
         if (ok && (digits != 0u))
         {
-            places[count] = place;
+            // the key of an N5 block names the last axis of the layout first (zarr_key)
+            places[(layout->format == ZARR_FORMAT_N5) ? (rank - 1u - count) : count] = place;
             count += 1u;
         }
         at += (digits == 0u) ? 1u : 0u;

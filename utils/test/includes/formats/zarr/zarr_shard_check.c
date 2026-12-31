@@ -638,6 +638,62 @@ static void check_grids(void)
                sparse == grids);
 }
 
+// An N5 dataset of 2 rows and 9 columns in 3 raw blocks. The key of a block names the column first, and no two of its
+// places are equal but in the first block
+static void check_n5(const char *root)
+{
+    ZarrLayout layout;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &layout, .bytes = EMBED_SIZEOF(layout), .val = 0);
+    layout.format = ZARR_FORMAT_N5;
+    layout.extent.rank = 2u;
+    layout.extent.sizes[0] = 2ULL;
+    layout.extent.sizes[1] = 9ULL;
+    layout.extent.element_bytes = 1u;
+    layout.extent.axes[0] = 'y';
+    layout.extent.axes[1] = 'x';
+    layout.chunk[0] = 2ULL;
+    layout.chunk[1] = 3ULL;
+    layout.separator = '/';
+    layout.order[1] = 1u;
+    const ZarrShardArray array = {"s0", &layout, 0ULL, -1, {0ULL}};
+    static const char *const names[3] = {"s0/0/0", "s0/1/0", "s0/2/0"};
+    unsigned char image[18];
+    int ok = 1;
+    for (unsigned int block = 0u; block < 3u; block += 1u)
+    {
+        // the header holds the mode, the count of axes, then the extents of x and y, each big-endian
+        unsigned char file[18] = {0u, 0u, 0u, 2u, 0u, 0u, 0u, 3u, 0u, 0u, 0u, 2u};
+        for (unsigned int at = 0u; at < 6u; at += 1u)
+        {
+            const unsigned int place = ((at / 3u) * 9u) + (block * 3u) + (at % 3u);
+            image[place] = (unsigned char)((place * 13u) + 1u);
+            file[12u + at] = image[place];
+        }
+        ok = ok && check_file(root, names[block], file, EMBED_SIZEOF(file));
+    }
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    EngineSideBytes side;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &side, .bytes = EMBED_SIZEOF(side), .val = 0);
+    const ZarrShardRequest request = {root, &array, 1u, &side, &error};
+    ok = ok && (zarr_shard_side(&request) == 0L) && (side.leaves == 3ULL);
+    int recorded = ok;
+    for (unsigned long long member = 0ULL; ok && (member < side.leaves); member += 1ULL)
+    {
+        recorded = recorded && (side.pixel_stored[member] == 6ULL);
+    }
+    check_line("n5", "each block takes a record, one whose places differ too", recorded);
+    ZarrShardWriter writer;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &writer, .bytes = EMBED_SIZEOF(writer), .val = 0);
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &s_sink, .bytes = EMBED_SIZEOF(s_sink), .val = 0);
+    ok = ok && (zarr_shard_begun(&writer, &side, check_sunk, EMBED_NULL, &error) == 0L) &&
+         (zarr_shard_image(&writer, image, EMBED_SIZEOF(image), &error) == 0L) &&
+         (zarr_shard_ended(&writer, &error) == 54LL);
+    check_line("n5", "the image writes each block back as its file holds it", ok && check_given(root, &side));
+    zarr_shard_released(&writer);
+    check_side_release(&side);
+}
+
 // One record of the sparse checks: a raw chunk of zeros, a byte an element, of one array with a c axis and two others
 typedef struct
 {
@@ -852,6 +908,9 @@ int program_main(int count, char **words)
     check_line("side", "a chunk over two channels gives an error", zarr_shard_side(&over) != 0L);
     check_side_release(&wide);
     check_open();
+    char n5[CHECK_PATH];
+    check_path(n5, words[1], "n5");
+    check_n5(n5);
     check_grids();
     check_sparse();
 
