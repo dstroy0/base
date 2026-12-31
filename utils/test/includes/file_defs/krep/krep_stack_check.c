@@ -4,6 +4,7 @@
 // (theory/noise_catalog/NoiseCatalog/Stack.lean), and these rows hold the C to them.
 //
 //     krep_stack_check <folder> [<parts of the timed shard>]
+#include "codecs/crc/crc.h"
 #include "file_defs/krep/krep.h"
 #include "file_defs/ksh/ksh.h"
 #include "memoria_operor/memoria_operor.h"
@@ -79,16 +80,16 @@ static int check_read(const char *path, unsigned char *out, unsigned long long c
     return platform_file_read_at(path, 0ULL, out, count, &got) && (got == count);
 }
 
-// 1 where the walk of the shard gives `parts` parts, each with its kind and its bytes, and ends at `end`
-static int check_walk(const char *path, unsigned int parts, unsigned long long end)
+// 1 where the walk of the shard gives `parts` parts, each with its kind and its bytes, and ends at `end` in `state`
+static int check_walk(const char *path, unsigned int parts, unsigned long long end, KrepShardState state)
 {
     static KrepShardPart found[CHECK_PARTS + 1u];
     EngineError error = check_error();
     unsigned int parent = 0u;
     unsigned long long count = 0ULL;
-    unsigned long long stopped = 0ULL;
+    KrepShardEnd stopped;
     int ok = krep_shard_walked(path, &parent, found, CHECK_PARTS + 1u, &count, &stopped, &error) && (parent == 1u) &&
-             (count == parts) && (stopped == end);
+             (count == parts) && (stopped.at == end) && (stopped.size == check_size(path)) && (stopped.state == state);
     for (unsigned int part = 0u; ok && (part < parts); part += 1u)
     {
         const unsigned long long bytes = check_body(part);
@@ -115,7 +116,7 @@ static void check_pushes(const char *path)
     {
         walked = check_begun(path, parts) && check_strict(path);
         const unsigned long long size = check_size(path);
-        walked = walked && check_walk(path, parts, size) && check_read(path, s_back + 0, size);
+        walked = walked && check_walk(path, parts, size, KREP_SHARD_WHOLE) && check_read(path, s_back + 0, size);
         // the shard of one part less is the start of this one
         kept = kept && ((parts == 1u) ||
                         (EMBED_CALL(memor.cmp, MemoriaCfg, .src = s_back, .other = s_file, .bytes = before) == 0));
@@ -138,17 +139,18 @@ static void check_torn(const char *path, const char *cut)
     int refused = 1;
     for (unsigned long long size = four; size < five; size += 1ULL)
     {
-        whole = whole && platform_file_written(cut, s_file, size) && check_walk(cut, 4u, four);
+        whole = whole && platform_file_written(cut, s_file, size) &&
+                check_walk(cut, 4u, four, (size == four) ? KREP_SHARD_WHOLE : KREP_SHARD_TORN);
         refused = refused && ((size == four) || !check_strict(cut));
     }
-    check("a push that stopped at any byte leaves the 4 parts before it", whole);
+    check("a push that stopped at any byte leaves the 4 parts before it, and is no damage", whole);
     check("the strict index refuses each of these shards", refused);
     int headless = 1;
     for (unsigned long long size = 0ULL; size < CHECK_HEAD; size += 1ULL)
     {
         EngineError error = check_error();
         unsigned long long count = 0ULL;
-        unsigned long long end = 0ULL;
+        KrepShardEnd end;
         headless = headless && platform_file_written(cut, s_file, size) &&
                    !krep_shard_walked(cut, EMBED_NULL, EMBED_NULL, 0ULL, &count, &end, &error);
     }
@@ -162,12 +164,14 @@ static void check_torn(const char *path, const char *cut)
         static KrepShardPart found[8];
         EngineError error = check_error();
         unsigned long long count = 0ULL;
-        unsigned long long end = 0ULL;
+        KrepShardEnd end;
         ok = ok && krep_shard_walked(cut, EMBED_NULL, found, 8ULL, &count, &end, &error) && (count <= 5ULL);
-        // a byte of a body leaves the tags alone, and the seal of the part finds it. A byte of a tag ends the walk
-        damaged = damaged && ok && ((count == 5ULL) == (end == five));
+        // A byte of a body leaves the tags alone, and the seal of the part finds it. A byte of a tag ends the walk as
+        // damage, and so no writer cuts the parts after it
+        damaged = damaged && ok && (end.state == ((count == 5ULL) ? KREP_SHARD_WHOLE : KREP_SHARD_DAMAGED)) &&
+                  ((count == 5ULL) == (end.at == five));
     }
-    check("no changed byte makes the walk read past a part", damaged);
+    check("each changed byte of a tag is damage and no stopped push, with whole parts after it too", damaged);
 }
 
 // A push whose body holds a part that names the place where its own bytes lie, cut right after that part
@@ -178,8 +182,10 @@ static void check_forged(const char *path, const char *cut)
     (void)check_read(path, s_file, three);
     unsigned long long at = three;
     const unsigned long long inner = at + KSH_TAG_BYTES;
-    const unsigned long long outer_words[3] = {KSH_PART_CHANGE, 100ULL, at};
-    const unsigned long long inner_words[3] = {KSH_PART_CONSTRUCTION, 8ULL, inner};
+    unsigned long long outer_words[KSH_TAG_WORDS] = {KSH_PART_CHANGE, 200ULL, at, 0ULL};
+    unsigned long long inner_words[KSH_TAG_WORDS] = {KSH_PART_CONSTRUCTION, 8ULL, inner, 0ULL};
+    outer_words[3] = crc_words(CRC_TABLE, outer_words, 3ULL);
+    inner_words[3] = crc_words(CRC_TABLE, inner_words, 3ULL);
     for (unsigned int copy = 0u; copy < 3u; copy += 1u)
     {
         const unsigned long long *const words = (copy == 0u) ? outer_words : inner_words;
@@ -195,14 +201,14 @@ static void check_forged(const char *path, const char *cut)
         }
     }
     check("the walk takes no part that lies inside a push that stopped",
-          platform_file_written(cut, s_file, at) && check_walk(cut, 3u, three));
+          platform_file_written(cut, s_file, at) && check_walk(cut, 3u, three, KREP_SHARD_TORN));
 }
 
 static void check_refusals(const char *path)
 {
     EngineError error = check_error();
     unsigned long long count = 0ULL;
-    unsigned long long end = 0ULL;
+    KrepShardEnd end;
     const KrepShardPart none = {0ULL, s_body, 1ULL, 0ULL};
     const KrepShardPart past = {KSH_PART_LAST + 1ULL, s_body, 1ULL, 0ULL};
     const KrepShardPart empty = {KSH_PART_CRYSTAL, s_body, 0ULL, 0ULL};
@@ -211,7 +217,7 @@ static void check_refusals(const char *path)
           krep_shard_begun(path, 1u, &error) && !krep_shard_appended(path, &none, &error) &&
               !krep_shard_appended(path, &past, &error) && !krep_shard_appended(path, &empty, &error));
     check("a shard of no part walks to its head, and the strict index refuses it",
-          check_walk(path, 0u, CHECK_HEAD) && !check_strict(path));
+          check_walk(path, 0u, CHECK_HEAD, KREP_SHARD_WHOLE) && !check_strict(path));
     check("a room smaller than the parts is refused",
           check_begun(path, 2u) && !krep_shard_walked(path, EMBED_NULL, one, 1ULL, &count, &end, &error) &&
               (count == 2ULL));
@@ -222,12 +228,26 @@ static void check_refusals(const char *path)
               !krep_shard_walked(path, EMBED_NULL, EMBED_NULL, 0ULL, &count, &end, EMBED_NULL));
 }
 
+// A shard that ended takes no part more, and neither does one whose folder is not there
+static void check_closed(const char *path, const char *folder)
+{
+    char gone[CHECK_PATH];
+    VerbaLinea line = mmgr_line_over(gone, sizeof(gone));
+    mmgr_line_put(&line, folder);
+    mmgr_line_put(&line, "/no_folder/stack.ksh");
+    (void)mmgr_line_finish(&line);
+    EngineError error = check_error();
+    check("a shard that ended takes no part more", check_begun(path, 2u) && !check_pushed(path, 2u));
+    check("a shard whose write failed takes no part and has no end",
+          !krep_shard_begun(gone, 1u, &error) && !check_pushed(gone, 0u) && !krep_shard_ended(gone, 1, &error));
+}
+
 // the time of one walk of the shard at `path`, in microseconds
 static void check_timed(const char *path, const char *what)
 {
     EngineError error = check_error();
     unsigned long long count = 0ULL;
-    unsigned long long end = 0ULL;
+    KrepShardEnd end;
     const unsigned long long begun = platform_clock_ns();
     const int ok = krep_shard_walked(path, EMBED_NULL, EMBED_NULL, 0ULL, &count, &end, &error);
     const unsigned long long took = platform_clock_ns() - begun;
@@ -237,7 +257,7 @@ static void check_timed(const char *path, const char *what)
     mmgr_line_put(out, ": ");
     mmgr_line_decimal(out, count, 1u);
     mmgr_line_put(out, " parts, ");
-    mmgr_line_decimal(out, end, 1u);
+    mmgr_line_decimal(out, end.at, 1u);
     mmgr_line_put(out, " bytes, ");
     mmgr_line_decimal(out, took / 1000ULL, 1u);
     mmgr_line_put(out, " us\n");
@@ -271,6 +291,7 @@ int program_main(int argc, char **argv)
     check_torn(path, cut);
     check_forged(path, cut);
     check_refusals(path);
+    check_closed(path, argv[1]);
     VerbaLinea *const out = platform_line_out();
     mmgr_line_put(out, "  krep_stack_check: ");
     mmgr_line_decimal(out, s_passed + s_failed, 1u);

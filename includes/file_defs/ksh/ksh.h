@@ -21,13 +21,18 @@
 // tile of one value throughout has no crystal: the construction set's grid record holds its value (fits.h,
 // tiff.h).
 //
-// The parts are a stack. A part is a tag, its bytes, and the same tag again. A tag has three words of 8 bytes, the low
-// byte first. They are the part's kind, the count of its bytes, and the place of the part in the file. A push thus
-// appends and changes no byte before it, and a pop takes the last part off. The shard has no end tag.
+// The parts are a stack. A part is a tag, its bytes, and the same tag again. A tag has four words of 8 bytes, the low
+// byte first. They are the part's kind, the count of its bytes, the place of the part in the file, and the CRC-64 of
+// those three (crc.h). A push thus appends and changes no byte before it, and a pop takes the last part off. The shard
+// has no end tag.
 //
 // A reader walks the tags from the head. A part can hold any bytes, a whole shard among them, and a push can stop at
 // any byte. The walk takes each part whole, and it never reads a tag inside one. The place of a part tells it from a
 // part of a shard inside it. arto holds the proofs (theory/noise_catalog/NoiseCatalog/Stack.lean).
+//
+// A push that stopped is not damage. It leaves fewer bytes than a tag, or a whole first tag whose part reaches past the
+// end of the file. The CRC tells such a tag from one that the disk damaged. A writer takes the bytes of a stopped push
+// off, and it takes nothing off a damaged shard.
 //
 // The head names the parent's format after the format word. A grid whose tiles are all constant has no crystal,
 // and the head alone then tells the bridge which format to write.
@@ -48,8 +53,8 @@
 #define KSH_PART_CHANGE 4u
 #define KSH_PART_LAST KSH_PART_CHANGE
 
-// the words of a tag and its bytes: the part's kind, the count of its bytes, and its place in the file
-#define KSH_TAG_WORDS 3u
-#define KSH_TAG_BYTES 24u
+// the words of a tag and its bytes: the part's kind, the count of its bytes, its place in the file, and their CRC-64
+#define KSH_TAG_WORDS 4u
+#define KSH_TAG_BYTES 32u
 
 #endif

@@ -19,5 +19,6 @@ parts 0	krep_shard_begun	format	1 limb	KSH_FORMAT_PARTS, where a flattened file 
 parts 1	krep_shard_appended	kind	1 word, the low byte first	the part's first tag: KSH_PART_CRYSTAL, KSH_PART_CONSTRUCTION, KSH_PART_NOISE_FLOOR or KSH_PART_CHANGE
 parts 2	krep_shard_appended	bytes	1 word, the low byte first	the part's bytes, at least 1
 parts 3	krep_shard_appended	place	1 word, the low byte first	the place of this tag in the file
-parts 4	krep_shard_appended	part	bytes bytes	the part whole, a crystal or a construction set as its own file holds it; a crystal for each image in the parent's order, then the construction set; a zarr store's images are its arrays in the order of their paths, each channel in turn
-parts 5	krep_shard_appended	last	3 words, the low byte first	the first tag again; the last part ends the file
+parts 4	krep_shard_appended	crc	1 word, the low byte first	the CRC-64 of the three words before it (crc.h)
+parts 5	krep_shard_appended	part	bytes bytes	the part whole, a crystal or a construction set as its own file holds it; a crystal for each image in the parent's order, then the construction set; a zarr store's images are its arrays in the order of their paths, each channel in turn
+parts 6	krep_shard_appended	last	4 words, the low byte first	the first tag again; the last part ends the file

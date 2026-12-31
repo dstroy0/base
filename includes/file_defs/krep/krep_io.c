@@ -9,11 +9,14 @@
 
 // The shard in its write. A store that seals the shard gets one writer, which holds the shard and its seal beside their
 // places until the end. One shard is in its write at a time. EMBED_NULL where the shard goes straight to its path.
-// `place` is the bytes of the shard so far, where its next part starts
+//
+// `place` is the bytes of the shard so far, where its next part starts. `open` is 1 from the begin of the shard to its
+// end, or to its first failed put. A failed put can leave some of its bytes, and `place` then counts too few
 typedef struct
 {
     WholeFile *writing;
     unsigned long long place;
+    int open;
 } KrepShardCtx;
 
 static KrepShardCtx s_krep_shard;
@@ -25,6 +28,7 @@ static int krep_shard_put(const char *path, const void *bytes, unsigned long lon
                         ? whole_file_put(s_krep_shard.writing, (const char *)bytes, count)
                         : platform_file_appended(path, bytes, count);
     s_krep_shard.place += (put != 0) ? count : 0ULL;
+    s_krep_shard.open = s_krep_shard.open && (put != 0);
     return put;
 }
 
@@ -839,11 +843,18 @@ int krep_shard_begun(const char *path, unsigned int parent, EngineError *error)
     (void)whole_file_closed(s_krep_shard.writing, 0);
     s_krep_shard.writing = krep_store_sealed(path) ? whole_file_opened(path) : EMBED_NULL;
     s_krep_shard.place = 0ULL;
+    s_krep_shard.open = 1;
     // a shard that goes straight to its path starts from an empty file there
     return KREP_IO((krep_store_sealed(path) == 0) || (s_krep_shard.writing != EMBED_NULL), path, error) &&
            KREP_IO((s_krep_shard.writing != EMBED_NULL) || (platform_file_written(path, head, 0ULL) != 0), path,
                    error) &&
            KREP_IO(krep_shard_put(path, head, EMBED_SIZEOF(head) - 1u) != 0, path, error);
+}
+
+// the CRC-64 of the words of a tag before its last, which holds it
+static unsigned long long krep_shard_tag_crc(const unsigned long long words[KSH_TAG_WORDS])
+{
+    return crc_words(CRC_TABLE, words, KSH_TAG_WORDS - 1u);
 }
 
 // the tag of a part after the bytes before it
@@ -860,11 +871,13 @@ int krep_shard_appended(const char *path, const KrepShardPart *part, EngineError
 {
     if (!KREP_CHECK((path != EMBED_NULL) && (part != EMBED_NULL) && (part->kind != 0ULL) &&
                         (part->kind <= KSH_PART_LAST) && (part->bytes != EMBED_NULL) && (part->count != 0ULL),
-                    &part, error, ENGINE_ERROR_REQUEST))
+                    &part, error, ENGINE_ERROR_REQUEST) ||
+        !KREP_CHECK(s_krep_shard.open != 0, path, error, ENGINE_ERROR_LOGIC))
     {
         return 0;
     }
-    const unsigned long long words[KSH_TAG_WORDS] = {part->kind, part->count, s_krep_shard.place};
+    unsigned long long words[KSH_TAG_WORDS] = {part->kind, part->count, s_krep_shard.place, 0ULL};
+    words[KSH_TAG_WORDS - 1u] = krep_shard_tag_crc(words);
     return krep_shard_tagged(path, words, error) &&
            KREP_IO(krep_shard_put(path, part->bytes, part->count) != 0, path, error) &&
            krep_shard_tagged(path, words, error);
@@ -872,7 +885,9 @@ int krep_shard_appended(const char *path, const KrepShardPart *part, EngineError
 
 int krep_shard_ended(const char *path, int whole, EngineError *error)
 {
-    int ok = KREP_CHECK(path != EMBED_NULL, &path, error, ENGINE_ERROR_REQUEST) && (whole != 0);
+    int ok = KREP_CHECK(path != EMBED_NULL, &path, error, ENGINE_ERROR_REQUEST) && (whole != 0) &&
+             KREP_CHECK(s_krep_shard.open != 0, path, error, ENGINE_ERROR_LOGIC);
+    s_krep_shard.open = 0;
     // a sealed shard and its seal go into their places now, or away where the shard is not whole
     if (s_krep_shard.writing != EMBED_NULL)
     {
@@ -885,35 +900,39 @@ int krep_shard_ended(const char *path, int whole, EngineError *error)
 // The words of two tags that lie together: the last tag of one part and the first tag of the next
 #define KREP_SHARD_PAIR_WORDS (2u * KSH_TAG_WORDS)
 
-// The tag at `at` of the shard at `path`, `size` bytes long, and the tag right after it, in one read into `words`. The
+// The tag at `at` of the shard `file`, `size` bytes long, and the tag right after it, in one read into `words`. The
 // words of a tag that the file does not hold are 0, which is no part's kind. 1, or 0 where the disk does not give the
 // bytes that the file holds
-static int krep_shard_tags_read(const char *path, unsigned long long at, unsigned long long size,
+static int krep_shard_tags_read(PlatformFile *file, unsigned long long at, unsigned long long size,
                                 unsigned long long words[KREP_SHARD_PAIR_WORDS])
 {
     unsigned char tags[2u * KSH_TAG_BYTES];
     const unsigned long long whole = (size - at) / KSH_TAG_BYTES;
-    const unsigned long long held = (whole < 2ULL) ? whole : 2ULL;
-    unsigned long long got = 0ULL;
+    // Explicit cast holds a count of 2 tags at most
+    const embed_word held = (embed_word)((whole < 2ULL) ? whole : 2ULL);
     KrepFileRead read = {tags, held * KSH_TAG_BYTES, 0ULL, 0};
     EMBED_CALL(memor.set, MemoriaCfg, .dst = words, .bytes = KREP_SHARD_PAIR_WORDS * EMBED_SIZEOF(*words), .val = 0);
-    // the count is 2 tags at most, which an embed_word holds
-    return (held == 0ULL) || ((platform_file_read_at(path, at, tags, read.size, &got) != 0) && (got == read.size) &&
-                              (krep_words_read(&read, words, (embed_word)(held * KSH_TAG_WORDS)) != 0));
+    // Explicit cast gives the seek the place in its type, and a file's size fits it
+    return (held == 0u) || ((platform_file_seek(file, (long long)at, PLATFORM_FILE_FROM_START) == 0) &&
+                            (platform_file_read_items(tags, KSH_TAG_BYTES, held, file) == held) &&
+                            (krep_words_read(&read, words, held * KSH_TAG_WORDS) != 0));
 }
 
-// 1 where `tag` can start a part at `at` of a shard `size` bytes long. Such a tag has a known kind and its own place.
-// Its count of bytes leaves room for the last tag
-static int krep_shard_tag_fits(const unsigned long long tag[KSH_TAG_WORDS], unsigned long long at,
-                               unsigned long long size)
+// 1 where `tag` is the first tag of a part at `at`: a known kind, a count of bytes, its own place, and their CRC
+static int krep_shard_tag_whole(const unsigned long long tag[KSH_TAG_WORDS], unsigned long long at)
 {
-    const unsigned long long left = size - at;
     return (tag[0] != 0ULL) && (tag[0] <= KSH_PART_LAST) && (tag[1] != 0ULL) && (tag[2] == at) &&
-           (left >= (2ULL * KSH_TAG_BYTES)) && (tag[1] <= (left - (2ULL * KSH_TAG_BYTES)));
+           (tag[KSH_TAG_WORDS - 1u] == krep_shard_tag_crc(tag));
+}
+
+// 1 where a part of `count` bytes and its two tags fit in the `left` bytes from its place to the end of the file
+static int krep_shard_part_fits(unsigned long long count, unsigned long long left)
+{
+    return (left >= (2ULL * KSH_TAG_BYTES)) && (count <= (left - (2ULL * KSH_TAG_BYTES)));
 }
 
 int krep_shard_walked(const char *path, unsigned int *parent, KrepShardPart *parts, unsigned long long capacity,
-                      unsigned long long *count, unsigned long long *end, EngineError *error)
+                      unsigned long long *count, KrepShardEnd *end, EngineError *error)
 {
     if ((error == EMBED_NULL) || !KREP_CHECK((path != EMBED_NULL) && (count != EMBED_NULL) && (end != EMBED_NULL) &&
                                                  ((parts != EMBED_NULL) || (capacity == 0ULL)),
@@ -922,41 +941,43 @@ int krep_shard_walked(const char *path, unsigned int *parent, KrepShardPart *par
         return 0;
     }
     *count = 0ULL;
-    *end = 0ULL;
+    end->at = 0ULL;
+    end->size = 0ULL;
+    end->state = KREP_SHARD_DAMAGED;
     // a run holds its files whole, and writes no shard (krep_shard_begun)
     unsigned char head[KREP_HEAD_BYTES + (4u * KSH_HEAD_LIMBS)];
     unsigned long long size = 0ULL;
-    unsigned long long got = 0ULL;
     unsigned int limbs[KSH_HEAD_LIMBS] = {0u, 0u};
     KrepFileRead read = {head, EMBED_SIZEOF(head), 0ULL, 0};
-    int ok =
-        KREP_CHECK(krep_store_whole() == 0, &path, error, ENGINE_ERROR_REQUEST) &&
-        KREP_IO(platform_file_size(path, &size) != 0, path, error) &&
-        KREP_IO((platform_file_read_at(path, 0ULL, head, EMBED_SIZEOF(head), &got) != 0) && (got == EMBED_SIZEOF(head)),
-                path, error) &&
-        KREP_IO(krep_head_read(&read, KREP_TYPE_SHARD) != 0, &read, error) &&
-        KREP_IO(krep_limbs_read(&read, limbs, KSH_HEAD_LIMBS) != 0, &read, error) &&
-        KREP_CHECK((limbs[0] == KSH_FORMAT_PARTS) && (limbs[1] != 0u) && (limbs[1] <= (unsigned int)KREP_PARENT_LAST),
-                   limbs, error, ENGINE_ERROR_LOGIC);
+    int ok = KREP_CHECK(krep_store_whole() == 0, &path, error, ENGINE_ERROR_REQUEST) &&
+             KREP_IO(platform_file_size(path, &size) != 0, path, error);
+    // one handle reads the head and each tag
+    PlatformFile *const file = ok ? platform_file_open(path, "rb") : EMBED_NULL;
+    ok = ok && KREP_IO(file != EMBED_NULL, path, error) &&
+         KREP_IO(platform_file_read_items(head, 1u, EMBED_SIZEOF(head), file) == EMBED_SIZEOF(head), path, error) &&
+         KREP_IO(krep_head_read(&read, KREP_TYPE_SHARD) != 0, &read, error) &&
+         KREP_IO(krep_limbs_read(&read, limbs, KSH_HEAD_LIMBS) != 0, &read, error) &&
+         KREP_CHECK((limbs[0] == KSH_FORMAT_PARTS) && (limbs[1] != 0u) && (limbs[1] <= (unsigned int)KREP_PARENT_LAST),
+                    limbs, error, ENGINE_ERROR_LOGIC);
     if (parent != EMBED_NULL)
     {
         *parent = ok ? limbs[1] : 0u;
     }
     unsigned long long at = EMBED_SIZEOF(head);
     // the first tag of the part at `at`, and then the pair at the end of that part
-    unsigned long long tag[KSH_TAG_WORDS] = {0ULL, 0ULL, 0ULL};
+    unsigned long long tag[KSH_TAG_WORDS] = {0ULL, 0ULL, 0ULL, 0ULL};
     unsigned long long pair[KREP_SHARD_PAIR_WORDS];
-    ok = ok && KREP_IO(krep_shard_tags_read(path, at, size, pair) != 0, path, error);
+    ok = ok && KREP_IO(krep_shard_tags_read(file, at, size, pair) != 0, path, error);
     if (ok)
     {
         EMBED_CALL(memor.cpy, MemoriaCfg, .dst = tag, .src = pair, .bytes = EMBED_SIZEOF(tag));
     }
     int whole = ok;
-    while (ok && whole && krep_shard_tag_fits(tag, at, size))
+    while (ok && whole && krep_shard_tag_whole(tag, at) && krep_shard_part_fits(tag[1], size - at))
     {
         const unsigned long long last = at + KSH_TAG_BYTES + tag[1];
-        ok = KREP_IO(krep_shard_tags_read(path, last, size, pair) != 0, path, error);
-        whole = ok && (pair[0] == tag[0]) && (pair[1] == tag[1]) && (pair[2] == tag[2]);
+        ok = KREP_IO(krep_shard_tags_read(file, last, size, pair) != 0, path, error);
+        whole = ok && (EMBED_CALL(memor.cmp, MemoriaCfg, .src = pair, .other = tag, .bytes = EMBED_SIZEOF(tag)) == 0);
         if (whole)
         {
             if (*count < capacity)
@@ -971,18 +992,29 @@ int krep_shard_walked(const char *path, unsigned int *parent, KrepShardPart *par
             EMBED_CALL(memor.cpy, MemoriaCfg, .dst = tag, .src = &pair[KSH_TAG_WORDS], .bytes = EMBED_SIZEOF(tag));
         }
     }
-    *end = ok ? at : 0ULL;
+    if (file != EMBED_NULL)
+    {
+        (void)platform_file_close(file);
+    }
+    if (ok)
+    {
+        const unsigned long long left = size - at;
+        // a push that stopped ends the file before its part does. Its first tag, where the file holds it, is whole
+        const int torn =
+            (left < KSH_TAG_BYTES) || (krep_shard_tag_whole(tag, at) && !krep_shard_part_fits(tag[1], left));
+        end->at = at;
+        end->size = size;
+        end->state = (left == 0ULL) ? KREP_SHARD_WHOLE : (torn ? KREP_SHARD_TORN : KREP_SHARD_DAMAGED);
+    }
     return ok && KREP_CHECK((parts == EMBED_NULL) || (*count <= capacity), &at, error, ENGINE_ERROR_LOGIC);
 }
 
 int krep_shard_indexed(const char *path, unsigned int *parent, KrepShardPart *parts, unsigned long long capacity,
                        unsigned long long *count, EngineError *error)
 {
-    unsigned long long end = 0ULL;
-    unsigned long long size = 0ULL;
+    KrepShardEnd end;
     return krep_shard_walked(path, parent, parts, capacity, count, &end, error) &&
-           KREP_IO(platform_file_size(path, &size) != 0, path, error) &&
-           KREP_CHECK((*count != 0ULL) && (end == size), &end, error, ENGINE_ERROR_LOGIC);
+           KREP_CHECK((*count != 0ULL) && (end.state == KREP_SHARD_WHOLE), count, error, ENGINE_ERROR_LOGIC);
 }
 
 int krep_shard_part_read(const char *path, const KrepShardPart *part, unsigned char *out, EngineError *error)
