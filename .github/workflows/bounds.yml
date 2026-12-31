@@ -16,6 +16,7 @@ on:
     paths:
       - "includes/**/*.c"
       - "includes/**/*.h"
+      - "includes/**/*.cu"
       - "utils/maint/source/bounds_check.py"
       - "utils/maint/source/bounds_read.tsv"
       - "utils/maint/engine/clangd_database.py"
@@ -24,6 +25,7 @@ on:
     paths:
       - "includes/**/*.c"
       - "includes/**/*.h"
+      - "includes/**/*.cu"
       - "utils/maint/source/bounds_check.py"
       - "utils/maint/source/bounds_read.tsv"
       - "utils/maint/engine/clangd_database.py"

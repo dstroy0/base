@@ -5,6 +5,7 @@
 #include "../splice/splice.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "embed_types.h"
+#include "locus_carcerum/locus_carcerum.h"
 #include "memoria_operor/memoria_operor.h"
 #include "npy_internal.h"
 #include "platform/platform.h"
@@ -108,10 +109,9 @@ static unsigned int npy_zip_open(const EngineIngestTools *tools, const char *pat
     {
         return 0u;
     }
-    unsigned char *const unpacked = ((entry->uncompressed != ~0ULL) && npy_fits_memory(entry->uncompressed + 1ULL))
-                                        ? platform_cell_taken((embed_word)entry->uncompressed + 1u,
-                                                              platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY)
-                                        : EMBED_NULL;
+    unsigned char *const unpacked =
+        (unsigned char *)platform_cell_taken(mmgr_buf_bytes_needed(1ULL, entry->uncompressed, 1ULL),
+                                             platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
     if (!NPY_CHECK(unpacked != EMBED_NULL, entry, error, ENGINE_ERROR_RESOURCE))
     {
         return 0u;

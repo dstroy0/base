@@ -8,8 +8,8 @@
 // layers over them. The pool's temporary cells refuse the one that a case names. The start of the layers' texts is a
 // stand-in, which can refuse the cell or give one that cannot grow past a few bytes
 #include "program/machine/settings.h"
-#include "program/machine/settings_written.h"
 #include "program/machine/settings_internal.h"
+#include "program/machine/settings_written.h"
 #include "program/program_names.h"
 #include "text/text.h"
 #include "utils/test/support/suite.h"
@@ -306,7 +306,7 @@ void test_the_missing_names_of_one_value_stop_at_their_max(void)
     TEST_ASSERT_TRUE(problem_found("v uses ${a}"));
 }
 
-void test_a_value_too_long_to_read_stores_the_empty_text(void)
+void test_a_value_reads_whole_at_any_length(void)
 {
     VerbaLinea line = {s_big, EMBED_SIZEOF(s_big), 0ULL};
     mmgr_line_put(&line, "{\"big\": \"");
@@ -318,7 +318,8 @@ void test_a_value_too_long_to_read_stores_the_empty_text(void)
     TEST_ASSERT_TRUE(mmgr_line_finish(&line));
     file("reader/settings.json", s_big);
     layers_read(s_root);
-    TEST_ASSERT_EQUAL_STRING("", over("v"));
+    TEST_ASSERT_EQUAL_UINT(5u * 16u * 1024u, CLI_UNITY_LENGTH(over("v")));
+    TEST_ASSERT_EQUAL_UINT(0u, s_layers.problems);
 }
 
 void test_the_keys_over_stop_at_their_max(void)
@@ -377,12 +378,16 @@ void test_a_list_or_an_object_reads_the_names_in_its_texts(void)
     TEST_ASSERT_EQUAL_STRING("{\"a\":\"b\"}", over("obj"));
 }
 
-void test_a_text_in_a_list_too_long_to_read_reads_empty(void)
+// the letters of a long text of a setting, which a list then names four times
+#define LONG_LETTERS 40000u
+
+void test_a_text_in_a_list_reads_whole_at_any_length(void)
 {
-    static char s_text[(LAYER_VALUE / 2u) + 256u];
+    static char s_text[LONG_LETTERS + 256u];
+    static char s_whole[(4u * LONG_LETTERS) + 8u];
     VerbaLinea line = {s_text, EMBED_SIZEOF(s_text), 0ULL};
     mmgr_line_put(&line, "{\"big\": \"");
-    for (unsigned int at = 0u; at < (LAYER_VALUE / 4u); at += 1u)
+    for (unsigned int at = 0u; at < LONG_LETTERS; at += 1u)
     {
         mmgr_line_ch(&line, 'z');
     }
@@ -390,7 +395,16 @@ void test_a_text_in_a_list_too_long_to_read_reads_empty(void)
     TEST_ASSERT_TRUE(mmgr_line_finish(&line));
     file("reader/settings.json", s_text);
     layers_read(s_root);
-    TEST_ASSERT_EQUAL_STRING("[\"\"]", over("list"));
+    VerbaLinea whole = {s_whole, EMBED_SIZEOF(s_whole), 0ULL};
+    mmgr_line_put(&whole, "[\"");
+    for (unsigned int at = 0u; at < (4u * LONG_LETTERS); at += 1u)
+    {
+        mmgr_line_ch(&whole, 'z');
+    }
+    mmgr_line_put(&whole, "\"]");
+    TEST_ASSERT_TRUE(mmgr_line_finish(&whole));
+    TEST_ASSERT_EQUAL_STRING(s_whole, over("list"));
+    TEST_ASSERT_EQUAL_UINT(0u, s_layers.problems);
 }
 
 void test_a_types_themes_are_its_own_and_another_setting_of_it_is_a_problem(void)
@@ -443,9 +457,9 @@ void test_no_cell_for_the_read_leaves_the_layers_begun(void)
     TEST_ASSERT_TRUE(s_layers.has_own_file);
 }
 
-void test_texts_past_their_max_read_empty(void)
+void test_the_texts_of_many_values_read_whole(void)
 {
-    // 48 values of 48 KiB each pass the 2 MiB of the layers' texts
+    // 48 values of 48 KiB each take more than 2 MiB of the layers' texts
     static char s_text[(16u * 1024u) + 4096u];
     VerbaLinea line = {s_text, EMBED_SIZEOF(s_text), 0ULL};
     mmgr_line_put(&line, "{\"big\": \"");
@@ -464,36 +478,35 @@ void test_texts_past_their_max_read_empty(void)
     TEST_ASSERT_TRUE(mmgr_line_finish(&line));
     file("reader/settings.json", s_text);
     layers_read(s_root);
-    // the first values fill the texts. A short key still fits after them, and its long text reads empty
     TEST_ASSERT_EQUAL_UINT(3u * 16u * 1024u, CLI_UNITY_LENGTH(over("v00")));
-    TEST_ASSERT_EQUAL_STRING("", over("v47"));
+    TEST_ASSERT_EQUAL_UINT(3u * 16u * 1024u, CLI_UNITY_LENGTH(over("v47")));
+    TEST_ASSERT_EQUAL_UINT(0u, s_layers.problems);
 }
 
-void test_a_text_cell_that_cannot_grow_stores_the_empty_text(void)
+void test_a_value_whose_text_cannot_grow_sets_nothing_and_is_a_problem(void)
 {
     file("reader/settings.json", "{\"a\": \"${system}\"}");
     s_text_max = 4ULL;
     layers_read(s_root);
     TEST_ASSERT_NULL(over("a"));
-    TEST_ASSERT_EQUAL_UINT(1u, s_layers.overs);
-    TEST_ASSERT_EQUAL_STRING("", text_at(s_layers.over[0].key));
-    TEST_ASSERT_EQUAL_STRING("", text_at(s_layers.over[0].text));
+    TEST_ASSERT_EQUAL_UINT(0u, s_layers.overs);
+    TEST_ASSERT_EQUAL_UINT(1u, s_layers.problems);
+    TEST_ASSERT_TRUE(problem_found("settings.json: not enough memory"));
 }
 
-void test_no_cell_for_the_texts_reads_each_as_empty(void)
+void test_no_cell_for_the_texts_sets_nothing(void)
 {
     file("reader/settings.json", "{\"a\": \"${system}\", \"b\": \"${system}\"}");
     file("." PROGRAM_NAME "/settings.json", "{\"takes\": \"gone.json\", \"c\": \"${nothing}\"}");
     s_text_refused = 1;
     layers_read(s_root);
-    TEST_ASSERT_EQUAL_UINT(3u, s_layers.froms);
-    TEST_ASSERT_EQUAL_UINT(3u, s_layers.overs);
-    TEST_ASSERT_TRUE(s_layers.problems >= 1u);
-    for (unsigned int at = 0u; at < s_layers.overs; at += 1u)
+    TEST_ASSERT_EQUAL_UINT(0u, s_layers.froms);
+    TEST_ASSERT_EQUAL_UINT(0u, s_layers.overs);
+    // each place reads the empty text, those of the problems among them
+    TEST_ASSERT_EQUAL_STRING("", text_at(0u));
+    for (unsigned int at = 0u; at < s_layers.problems; at += 1u)
     {
-        TEST_ASSERT_EQUAL_STRING("", text_at(s_layers.over[at].key));
-        TEST_ASSERT_EQUAL_STRING("", text_at(s_layers.over[at].text));
+        TEST_ASSERT_EQUAL_STRING("", text_at(s_layers.problem[at]));
     }
-    TEST_ASSERT_EQUAL_STRING("", text_at(s_layers.problem[0]));
     TEST_ASSERT_NULL(over("a"));
 }

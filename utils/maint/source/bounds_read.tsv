@@ -2,29 +2,35 @@
 # separated, are the path, the function, the place and the text. Then come the copy's order among the same four and
 # the verdict, bounded or unread. Last come the digest of the text that a bounded read rests on, and why.
 # unread ceiling: 0
-includes/codecs/zip/zip_index.c	zip_archive_cached	resident->path	path	1	bounded	7eeabc56c81368e1	the check above refuses a path of ZIP_PATH_CAPACITY bytes or more, the room of the path
-includes/file_defs/ksg/ksa.c	ksa_scheme_names	s_names + used	s_schemes[at].name	1	bounded	25a82e284636f792	the check above ends the loop where the names, a space and the end pass the room
-includes/file_defs/qry/qry_writer.c	program_main	shared->top	words[2]	1	bounded	ca52b7612534c387	the check above refuses a word of QRY_WRITER_TOP_MAX_LEN bytes or more, the room of the top
-includes/file_defs/qry/qry_writer_files.c	qry_writer_file_in_place	s_placed	shared->top	1	bounded	5352c7295964b036	shared->top is an array of QRY_WRITER_TOP_MAX_LEN bytes with its end, and s_placed holds that and a name
-includes/file_defs/qry/qry_writer_files.c	qry_writer_stream_mapped	s_stream	qry_path	1	bounded	bebeb2b9e3f8848b	the check above refuses a path and a name that pass the room with their sign and end
-includes/file_defs/qry/writer/qry_member.c	qry_member_append	at + EMBED_SIZEOF(record)	name	1	bounded	f8749209a9256cfc	the checks above refuse a name past QRY_NAME_MAX_LEN and a record past half the ring, and the wait leaves room for the record
-includes/file_defs/qry/writer/qry_member.c	qry_member_joined	s_path	path	1	bounded	ecd5311d2d621f46	the check above refuses a path that passes the room with its end
-includes/file_defs/qry/writer/qry_member.c	qry_member_path_copied	read	path	1	bounded	9b661234c2c393c5	the check above refuses a path that passes the room with its end
-includes/file_defs/qry/writer/qry_member.c	qry_member_streamed	path	qry	1	bounded	518f0e5045e70ae4	the check above refuses a path of the run, a sign and a name that pass the room with their end
-includes/file_defs/qry/writer/qry_member.c	qry_member_streamed	path + qry_length + 1u	name	1	bounded	0042f68eb9ab6c4a	the check above refuses a path of the run, a sign and a name that pass the room with their end
-includes/file_defs/qry/writer/qry_member.c	qry_member_tool_path	read	qry	1	bounded	1c69ca4a32577678	the condition around the copy holds the path of the run, a sign and the name below the room
-includes/file_defs/qry/writer/qry_member.c	qry_member_tool_path	read + qry_length + 1u	name	1	bounded	ffd99e4baadde2c6	the condition around the copy holds the path of the run, a sign and the name below the room
-includes/file_defs/qry/writer/qry_member_files.c	qry_member_stream_path	path	qry	1	bounded	2068c8a2b026e6bf	the check above refuses a path of the run, a sign and a name that pass the room with their end
-includes/formats/dicom/dicom_read.c	dicom_open	resident->member	member	1	bounded	fb0a9e695b87c066	the cell above has the length of the member and its end
-includes/formats/dicom/dicom_read.c	dicom_open	resident->path	path	1	bounded	e632851f1e908396	the cell above has the length of the path and its end
-includes/formats/fits/fits.c	fits_side_taken	side->names	name	1	bounded	f169621a299b2d66	the cell above has the length of the name and one byte more
-includes/formats/parquet/parquet_read.c	parquet_copy	copy	text	1	bounded	32c81e70dadc2a73	the cell above has the size that the copy takes
-includes/formats/parquet/parquet_read.c	parquet_side_fill	side->names + name_at	PARQUET_SIDE_NAMES[leaf]	1	bounded	93b4c501caffdd35	the cell above has the sum of the lengths of these names and one byte more
-includes/formats/parquet/parquet_shard.c	parquet_side_taken	side->names	name	1	bounded	7871e54b41d950a9	the cell above has the length of the name and one byte more
-includes/formats/splice/splice.c	splice_side_cells	side->names	name	1	bounded	02beb12f5e3e0a8f	side_cells_taken above takes a cell of the length of the name and one byte more
-includes/formats/tiff/tiff_bridge.c	tiff_side_fill	side->names	name	1	bounded	7452be6d0f89065a	side_cells_taken above takes a cell of the length of the name and one byte more
-includes/formats/zarr/zarr_shard.c	zarr_shard_members	&side->names[name_at]	name	1	bounded	d32d1350aa5ff6e7	the cell has the bytes that a first walk of the names counted, and zarr_shard_side refuses a second walk that counts another sum
-includes/program/command_line/catalog.c	command_line_catalog_text	args->catalog->text + at	args->text	1	bounded	ff8c6d9daf96a51a	the check above refuses a text past text_max, the room that the catalog's begin gives
-includes/program/command_line/catalog.c	command_line_values_append	args->values_out->key[at]	args->key	1	bounded	74011b4433bdfa6c	the check above refuses a new key whose bytes with its end pass the room of one key
-includes/program/command_line/catalog.c	command_line_values_append	args->values_out->text + args->values_out->used	args->value	1	bounded	d2d9d4a714266f51	the check above refuses a value past VALUES_TEXT, the room of the values' text
-includes/text/parsers/who.c	who_table	path	run_top	1	bounded	9877c5e34acd10e8	the check above refuses a top of WHO_PATH_MAX_LEN bytes or more, and the path holds that and the name of the table
+includes/codecs/zip/zip_index.c	zip_archive_cached	resident->path	path	1	bounded	4b8c9e71070a8abb	the check above refuses a path of ZIP_PATH_CAPACITY bytes or more, the room of the path
+includes/file_defs/ksg/ksa.c	ksa_scheme_names	s_names + used	s_schemes[at].name	1	bounded	511dbb83612babc0	the check above ends the loop where the names, a space and the end pass the room
+includes/file_defs/qry/qry_writer.c	program_main	shared->top	words[2]	1	bounded	149ab8632804e370	the check above refuses a word of QRY_WRITER_TOP_MAX_LEN bytes or more, the room of the top
+includes/file_defs/qry/qry_writer_files.c	qry_writer_stream_mapped	s_stream	qry_path	1	bounded	e3175fbe4fe81b93	the check above refuses a path and a name that pass the room with their sign and end
+includes/file_defs/qry/writer/qry_member.c	qry_member_append	at + EMBED_SIZEOF(record)	name	1	bounded	71f8e4244adb5b15	the checks above refuse a name past QRY_NAME_MAX_LEN and a record past half the ring, and the wait leaves room for the record
+includes/file_defs/qry/writer/qry_member.c	qry_member_joined	s_path	path	1	bounded	eeb7701fcb8168b2	the check above refuses a path that passes the room with its end
+includes/file_defs/qry/writer/qry_member.c	qry_member_path_copied	read	path	1	bounded	61fac366de3f0017	the check above refuses a path that passes the room with its end
+includes/file_defs/qry/writer/qry_member.c	qry_member_streamed	path	qry	1	bounded	fec3c55201e0dcd1	the check above refuses a path of the run, a sign and a name that pass the room with their end
+includes/file_defs/qry/writer/qry_member.c	qry_member_streamed	path + qry_length + 1u	name	1	bounded	7ad7de1d96041d31	the check above refuses a path of the run, a sign and a name that pass the room with their end
+includes/file_defs/qry/writer/qry_member.c	qry_member_tool_path	read	qry	1	bounded	c88e698f3d7ced11	the condition around the copy holds the path of the run, a sign and the name below the room
+includes/file_defs/qry/writer/qry_member.c	qry_member_tool_path	read + qry_length + 1u	name	1	bounded	9940124d99c84828	the condition around the copy holds the path of the run, a sign and the name below the room
+includes/file_defs/qry/writer/qry_member_files.c	qry_member_stream_path	path	qry	1	bounded	ddbf5e49646f7f33	the check above refuses a path of the run, a sign and a name that pass the room with their end
+includes/formats/dicom/dicom_read.c	dicom_open	resident->member	member	1	bounded	61c9af554d99940a	the cell above has the length of the member and its end
+includes/formats/dicom/dicom_read.c	dicom_open	resident->path	path	1	bounded	dcf6899f69011993	the cell above has the length of the path and its end
+includes/formats/fits/fits.c	fits_side_taken	side->names	name	1	bounded	256c860a5cecfb30	the cell above has the length of the name and one byte more
+includes/formats/parquet/parquet_read.c	parquet_copy	copy	text	1	bounded	1c5108b5a0c20729	the cell above has the size that the copy takes
+includes/formats/parquet/parquet_read.c	parquet_side_fill	side->names + name_at	PARQUET_SIDE_NAMES[leaf]	1	bounded	7ef86f1c4bce7859	the cell above has the sum of the lengths of these names and one byte more
+includes/formats/parquet/parquet_shard.c	parquet_side_taken	side->names	name	1	bounded	e46f97d68d0f387f	the cell above has the length of the name and one byte more
+includes/formats/splice/splice.c	splice_side_cells	side->names	name	1	bounded	15d3113aeee125a3	side_cells_taken above takes a cell of the length of the name and one byte more
+includes/formats/tiff/tiff_bridge.c	tiff_side_fill	side->names	name	1	bounded	1c728a6977942301	side_cells_taken above takes a cell of the length of the name and one byte more
+includes/formats/zarr/zarr_shard.c	zarr_shard_members	&side->names[name_at]	name	1	bounded	445d785b9144377a	the cell has the bytes that a first walk of the names counted, and zarr_shard_side refuses a second walk that counts another sum
+includes/program/command_line/catalog.c	command_line_catalog_text	args->catalog->text + at	args->text	1	bounded	89aceebeb5bf357e	the check above refuses a text past text_max, the room that the catalog's begin gives
+includes/program/command_line/catalog.c	command_line_values_append	args->values_out->key[at]	args->key	1	bounded	74b24b1ff7da2ed2	the check above refuses a new key whose bytes with its end pass the room of one key
+includes/program/command_line/catalog.c	command_line_values_append	args->values_out->text + args->values_out->used	args->value	1	bounded	458a7fd0dda2a654	the check above refuses a value past VALUES_TEXT, the room of the values' text
+includes/text/parsers/who.c	who_table	path	run_top	1	bounded	f777da0aae760de9	the check above refuses a top of WHO_PATH_MAX_LEN bytes or more, and the path holds that and the name of the table
+includes/file_defs/klang/klang.h	klang_block_find	&closer[3]	lang	1	bounded	d06b0fdb67d8538c	the check above refuses a name of KLANG_NAME bytes or more, and closer has 8 bytes past that for 3 before it and 3 after it
+includes/file_defs/klang/klang.h	klang_block_find	&opener[2]	lang	1	bounded	0c7ea9b0d09b3121	the check above refuses a name of KLANG_NAME bytes or more, and opener has 8 bytes past that for 2 before it and 4 after it
+includes/file_defs/krs/ruleset_flat/flat.cu	ruleset_flat_names	&characters[at_character]	names[at].text	1	bounded	20c3a9b69eea09bb	ruleset_flat_schema takes the cell at the sum of the lengths of the same names, which ruleset_name_characters counts, and one byte more
+includes/file_defs/qry/writer/qry_writer_internal.h	qry_stream_path	path	qry	1	bounded	a7a75b327ea3b59a	the check above refuses a path of QRY_WRITER_TOP_MAX_LEN bytes or more, and path has room for that, a name, their sign and the end
+includes/formats/nifti/nifti.c	nifti_sibling	sibling	path	1	bounded	d5a0466d44cd818e	sibling is a cell of stem_end plus 4 bytes, and the copy takes stem_end of them
+includes/formats/nifti/nifti.c	nifti_sibling	sibling + stem_end	ends_gzipped ? ".gz" : ""	1	bounded	93f909be0ea7c268	sibling is a cell of stem_end plus 4 bytes, and the longer text takes 4 with its end
+includes/formats/parquet/parquet_read.c	parquet_side_fill	side->bytes + byte_at	parts[leaf]	1	bounded	4271f32972bdf87c	side->bytes is a cell of the sum of the same sizes and one byte more

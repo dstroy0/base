@@ -12,6 +12,7 @@
 #include "embed_types.h"
 #include "endian/endian.h"
 #include "formats/side_cells.h"
+#include "locus_carcerum/locus_carcerum.h"
 #include "memoria_operor/memoria_operor.h"
 
 #define DICOM_CHECK(condition_, evacaddr_, error_, type_)                                                              \
@@ -258,10 +259,8 @@ int dicom_zip_has_member(const EngineIngestTools *tools, const char *path, const
         }
         // the member's bytes end with this pass of the loop: a cell of the temporary tier
         unsigned char *const member_bytes =
-            (entry.uncompressed != ~0ULL)
-                ? (unsigned char *)platform_cell_taken((embed_word)entry.uncompressed + 1u,
-                                                       platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY)
-                : EMBED_NULL;
+            (unsigned char *)platform_cell_taken(mmgr_buf_bytes_needed(1ULL, entry.uncompressed, 1ULL),
+                                                 platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
         const int read = (member_bytes != EMBED_NULL) && (zip_member_read(tools, path, archive, &entry, member_bytes,
                                                                           entry.uncompressed, &probe) != ZIP_ERROR);
         const int preamble_valid = read && (entry.uncompressed >= (DICOM_PREAMBLE + 4ULL)) &&
@@ -1463,11 +1462,8 @@ static int dicom_gather(const EngineIngestTools *tools, const char *path, const 
         {
             continue;
         }
-        slice->member =
-            (entry.uncompressed != ~0ULL)
-                ? (unsigned char *)platform_cell_taken((embed_word)entry.uncompressed + 1u,
-                                                       platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT)
-                : EMBED_NULL;
+        slice->member = (unsigned char *)platform_cell_taken(mmgr_buf_bytes_needed(1ULL, entry.uncompressed, 1ULL),
+                                                             platform_place_g_program_owner, PLATFORM_TIER_PERSISTENT);
         slice->name = (char *)platform_cell_taken((embed_word)entry.name_length + 1u, platform_place_g_program_owner,
                                                   PLATFORM_TIER_PERSISTENT);
         entries[resident->count] = entry;
