@@ -284,6 +284,9 @@ void pdf_path_stroked(PdfCanvas *canvas, const PdfPath *path, const PdfPen *pen,
 // `clip` cut to the inside of `path`, and to what a stroke of it with `pen` covers
 void pdf_path_clipped(PdfCanvas *canvas, const PdfPath *path, int even, PdfClip *clip);
 void pdf_path_stroke_clipped(PdfCanvas *canvas, const PdfPath *path, const PdfPen *pen, PdfClip *clip);
+// The glyph `path` joined to the mask that the glyphs before it in the text gave. `begun` is that mask, 0 for the first
+// glyph. The clip `clip` cuts each of them. The answer is the mask, or 0 with no room for one
+unsigned int pdf_glyph_clipped(PdfCanvas *canvas, const PdfPath *path, const PdfClip *clip, unsigned int begun);
 
 // the matrix that takes a point through `first` and then through `second`, into `out`
 void pdf_matrix_joined(const float *first, const float *second, float *out);
@@ -424,6 +427,7 @@ unsigned int pdf_name_character(const char *name, unsigned int length);
 #define PDF_FONT_TYPE1 4u
 
 // One font of the page. It holds its dictionary, which names it, and its kind. `wide` is 1 where a code has two bytes.
+// `narrow` is 1 for each first byte that is a code of its own in such a font.
 // `advance` holds the width of each code or CID in thousandths, `advances` of them, and `otherwise` that of any other.
 //
 // `glyph` gives the glyph of each code of a font of one byte. `code_cid` gives the CID of a code of two bytes,
@@ -437,6 +441,7 @@ typedef struct
     PdfValue dictionary;
     unsigned int kind;
     int wide;
+    unsigned char narrow[256];
     float *advance;
     unsigned int advances;
     float otherwise;

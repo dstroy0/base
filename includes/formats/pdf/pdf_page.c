@@ -82,6 +82,30 @@ static void state_restored(PageRun *run, unsigned int least)
     run->states -= (run->states > least) ? 1u : 0u;
 }
 
+// the dashes of `pen` from the array `lengths`, and the phase `phase`
+static void pen_dashed(PdfDocument *document, PdfPen *pen, PdfValue lengths, float phase)
+{
+    pen->dashes = pdf_numbers(document, lengths, pen->dash, PDF_DASHES / 2u);
+    pen->phase = arith_max_f32(phase, 0.0f);
+    float whole = 0.0f;
+    for (unsigned int dash = 0u; dash < pen->dashes; dash += 1u)
+    {
+        pen->dash[dash] = arith_max_f32(pen->dash[dash], 0.0f);
+        whole += pen->dash[dash];
+    }
+    if ((pen->dashes % 2u) != 0u)
+    {
+        // an odd count of lengths goes round twice, thus the pen draws and rests in turn
+        memor.cpy(&(MemoriaCfg){
+            .dst = pen->dash + pen->dashes, .src = pen->dash, .bytes = pen->dashes * EMBED_SIZEOF(float)});
+        pen->dashes *= 2u;
+        whole *= 2.0f;
+    }
+    pen->dashes = (whole > 0.0f) ? pen->dashes : 0u;
+    // the phase goes no further than one round of the dashes
+    pen->phase = (whole > 0.0f) ? pen->phase - (whole * arith_floor_f32(pen->phase / whole)) : 0.0f;
+}
+
 // the state that the dictionary of an ExtGState sets
 static void state_set(PageContent *content, PdfValue dictionary)
 {
@@ -97,13 +121,18 @@ static void state_set(PageContent *content, PdfValue dictionary)
     state->pen.join = (unsigned int)pdf_whole(pdf_key(document, dictionary, "LJ"), (long long)state->pen.join) & 3u;
     const PdfValue blend = pdf_key(document, dictionary, "BM");
     const PdfValue mode = (pdf_kind(blend) == PDF_TOKEN_ARRAY) ? pdf_item(document, blend, 0u) : blend;
-    static const char *const s_blends[7] = {"Normal",  "Multiply",  "Screen",    "Darken",
-                                            "Lighten", "HardLight", "Difference"};
-    // the light of HardLight is that of the ground in Overlay, which stands for both here
-    static const unsigned int s_modes[7] = {0u, 1u, 2u, 3u, 4u, 5u, 6u};
-    for (unsigned int at = 0u; at < 7u; at += 1u)
+    // the place of a name is the number of its mode (pdf_scan.c)
+    static const char *const s_blends[8] = {"Normal",  "Multiply",  "Screen",     "Darken",
+                                            "Lighten", "HardLight", "Difference", "Overlay"};
+    for (unsigned int at = 0u; at < 8u; at += 1u)
     {
-        state->blend = pdf_named(mode, s_blends[at]) ? s_modes[at] : state->blend;
+        state->blend = pdf_named(mode, s_blends[at]) ? at : state->blend;
+    }
+    const PdfValue dashes = pdf_key(document, dictionary, "D");
+    if (pdf_kind(dashes) == PDF_TOKEN_ARRAY)
+    {
+        pen_dashed(document, &state->pen, pdf_item(document, dashes, 0u),
+                   pdf_number(pdf_item(document, dashes, 1u), 0.0f));
     }
     const PdfValue font = pdf_key(document, dictionary, "Font");
     if (pdf_kind(font) == PDF_TOKEN_ARRAY)
@@ -389,6 +418,10 @@ static void glyph_drawn(PageContent *content, const PdfFont *font, unsigned int 
     {
         pdf_shape_stroked(run, &run->glyph);
     }
+    if (state->mode >= 4u)
+    {
+        run->clips = pdf_glyph_clipped(&run->canvas, &run->glyph, &state->clip, run->clips);
+    }
 }
 
 // the text moved on by `by` in its own units
@@ -412,12 +445,17 @@ static void text_shown(PageContent *content, PdfValue string)
         return;
     }
     const unsigned long long count = pdf_string(string, bytes, room);
-    const unsigned int width = font->wide ? 2u : 1u;
-    for (unsigned long long at = 0ULL; (at + width) <= count; at += width)
+    unsigned int width = 1u;
+    for (unsigned long long at = 0ULL; at < count; at += width)
     {
+        width = (font->wide && !font->narrow[bytes[at]]) ? 2u : 1u;
+        if ((at + width) > count)
+        {
+            break;
+        }
         // a content inside the text can move the states, thus each glyph asks for the one now
         const PageState *const state = page_state(run);
-        const unsigned int code = font->wide ? (((unsigned int)bytes[at] << 8u) | bytes[at + 1ULL]) : bytes[at];
+        const unsigned int code = (width == 2u) ? (((unsigned int)bytes[at] << 8u) | bytes[at + 1ULL]) : bytes[at];
         unsigned int cid = 0u;
         const unsigned int glyph = pdf_font_glyph(font, code, &cid);
         const float place[6] = {state->size * state->across, 0.0f, 0.0f, state->size, 0.0f, state->rise};
@@ -426,7 +464,7 @@ static void text_shown(PageContent *content, PdfValue string)
         pdf_matrix_joined(matrix, state->matrix, matrix);
         glyph_drawn(content, font, glyph, code, matrix);
         const float advance = ((cid < font->advances) ? font->advance[cid] : font->otherwise) / 1000.0f;
-        const float word = (!font->wide && (code == 32u)) ? state->word : 0.0f;
+        const float word = ((width == 1u) && (code == 32u)) ? state->word : 0.0f;
         text_moved(content, ((advance * state->size) + state->letter + word) * state->across);
     }
     pdf_let(document, cells);
@@ -469,28 +507,8 @@ static void text_lined(PageContent *content, float x, float y)
 // the dashes of the operator d: the array of their lengths, and the phase
 static void dashes_set(PageContent *content)
 {
-    PdfPen *const pen = &page_state(content->run)->pen;
-    pen->dashes = (content->operands == 2u)
-                      ? pdf_numbers(content->run->document, content->operand[0], pen->dash, PDF_DASHES / 2u)
-                      : 0u;
-    pen->phase = arith_max_f32(operand_number(content, 1u), 0.0f);
-    float whole = 0.0f;
-    for (unsigned int dash = 0u; dash < pen->dashes; dash += 1u)
-    {
-        pen->dash[dash] = arith_max_f32(pen->dash[dash], 0.0f);
-        whole += pen->dash[dash];
-    }
-    if ((pen->dashes % 2u) != 0u)
-    {
-        // an odd count of lengths goes round twice, thus the pen draws and rests in turn
-        memor.cpy(&(MemoriaCfg){
-            .dst = pen->dash + pen->dashes, .src = pen->dash, .bytes = pen->dashes * EMBED_SIZEOF(float)});
-        pen->dashes *= 2u;
-        whole *= 2.0f;
-    }
-    pen->dashes = (whole > 0.0f) ? pen->dashes : 0u;
-    // the phase goes no further than one round of the dashes
-    pen->phase = (whole > 0.0f) ? pen->phase - (whole * arith_floor_f32(pen->phase / whole)) : 0.0f;
+    const PdfValue lengths = (content->operands == 2u) ? content->operand[0] : (PdfValue){0};
+    pen_dashed(content->run->document, &page_state(content->run)->pen, lengths, operand_number(content, 1u));
 }
 
 // the operator `name` run where it sets the state or the text. 1, or 0 where it is none of those
@@ -541,6 +559,9 @@ static int operator_state(PageContent *content, unsigned int name)
         memor.cpy(&(MemoriaCfg){.dst = content->line, .src = content->text, .bytes = EMBED_SIZEOF(content->line)});
         return 1;
     case OPERATOR_OF('E', 'T', 0u):
+        // the glyphs of the text since BT clip what comes after it
+        state->clip.mask_at = (run->clips != 0u) ? run->clips : state->clip.mask_at;
+        run->clips = 0u;
         return 1;
     case OPERATOR_OF('T', 'c', 0u):
         state->letter = number[0];
@@ -879,7 +900,11 @@ unsigned int pdf_page(const PdfCfg *args)
         run->canvas = (PdfCanvas){.document = &document, .raster = raster};
         run->state = pdf_taken(&document, PAGE_STATES * EMBED_SIZEOF(PageState));
         const unsigned long long pixels = (unsigned long long)raster->width * raster->height;
-        memor.set(&(MemoriaCfg){.dst = raster->pixels, .val = 0xff, .bytes = pixels * EMBED_SIZEOF(Color)});
+        // the paper is white, and its alpha of 0 says that nothing covers it yet (pdf_scan.c)
+        for (unsigned long long pixel = 0ULL; pixel < pixels; pixel += 1ULL)
+        {
+            raster->pixels[pixel] = 0x00ffffffu;
+        }
         const unsigned char *bytes = EMBED_NULL;
         unsigned long long size = 0ULL;
         if ((run->state != EMBED_NULL) &&
@@ -900,6 +925,10 @@ unsigned int pdf_page(const PdfCfg *args)
             {
                 pdf_content_run(run, page.resources, bytes, size, 0);
             }
+        }
+        for (unsigned long long pixel = 0ULL; pixel < pixels; pixel += 1ULL)
+        {
+            raster->pixels[pixel] |= 0xff000000u;
         }
     }
     answer = ((answer == PDF_READ) && document.short_of_cells) ? PDF_NO_CELL : answer;

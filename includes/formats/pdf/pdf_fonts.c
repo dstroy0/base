@@ -523,6 +523,7 @@ static void map_read(PdfDocument *document, PdfFont *font, PdfValue map)
     PdfValue cursor = {bytes, 0ULL, size};
     PdfValue token;
     unsigned int form = 0u;
+    int spaces = 0;
     unsigned int held[2] = {0u};
     unsigned int count = 0u;
     for (unsigned int kind = pdf_token(&cursor, 0, &token); kind != PDF_TOKEN_END; kind = pdf_token(&cursor, 0, &token))
@@ -530,7 +531,21 @@ static void map_read(PdfDocument *document, PdfFont *font, PdfValue map)
         if (kind == PDF_TOKEN_WORD)
         {
             form = pdf_worded(token, "begincidrange") ? 2u : (pdf_worded(token, "begincidchar") ? 1u : 0u);
+            spaces = pdf_worded(token, "begincodespacerange");
             count = 0u;
+        }
+        else if (spaces && (kind == PDF_TOKEN_HEX))
+        {
+            // the two ends of a range of codes, and a range of one byte gives codes of one byte
+            unsigned char code[4] = {0u};
+            const unsigned long long length = pdf_string(token, code, EMBED_SIZEOF(code));
+            held[count] = code[0];
+            count += 1u;
+            for (unsigned int one = held[0]; (count == 2u) && (length == 1ULL) && (one <= held[1]); one += 1u)
+            {
+                font->narrow[one] = 1u;
+            }
+            count %= 2u;
         }
         else if ((form != 0u) && (kind == PDF_TOKEN_HEX) && (count < form))
         {

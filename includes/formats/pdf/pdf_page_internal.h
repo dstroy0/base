@@ -41,7 +41,8 @@ typedef struct
 
 // The run of a page. It holds the document, the raster, the fonts, the states and their count, and the path of a
 // glyph. `depth` counts the contents inside others, and `states` the states of them all. `base` is the matrix that
-// the content now started with, and a pattern takes its place from it
+// the content now started with, and a pattern takes its place from it. `clips` is the mask that the glyphs of a text
+// clip with, counted from 1, and 0 where the text does not clip
 typedef struct
 {
     PdfDocument *document;
@@ -50,6 +51,7 @@ typedef struct
     PageState *state;
     unsigned int states;
     PdfPath glyph;
+    unsigned int clips;
     unsigned int depth;
     float base[6];
 } PageRun;

@@ -384,7 +384,8 @@ static void stroke_dashes_begun(ScanStroke *stroke)
     }
     float phase = stroke->pen->phase;
     stroke->left = stroke->pen->dash[0];
-    while (phase >= stroke->left)
+    // a dash of no length at the phase is a dot, and it stays
+    while ((phase >= stroke->left) && (phase > 0.0f))
     {
         phase -= stroke->left;
         stroke->dash = (stroke->dash + 1u) % stroke->pen->dashes;
@@ -568,14 +569,22 @@ static void row_changed(float *share, int width, float x, float change)
     share[pixel + 1] += change * right;
 }
 
-// What a row of cover goes into: the raster through `paint`, or `cover_mask` of the clip where `paint` is EMBED_NULL
+// What a row of cover goes into: the raster through `paint`, or `cover_mask` of the clip where `paint` is EMBED_NULL.
+// Where `joined` is 1, the mask keeps the more of its cover and that of the row
 typedef struct
 {
     PdfCanvas *canvas;
     const PdfClip *clip;
     const PdfPaint *paint;
     unsigned char *cover_mask;
+    int joined;
 } ScanSink;
+
+// HardLight of the part `ground` under the part `source`. Overlay is the same with the two in each other's place
+static float hard_light(float ground, float source)
+{
+    return (source <= 0.5f) ? 2.0f * ground * source : 1.0f - (2.0f * (1.0f - ground) * (1.0f - source));
+}
 
 // one part `source` of a color over the part `ground`, as the blend mode `blend` mixes them, both 0 to 1
 static float blended(unsigned int blend, float ground, float source)
@@ -591,30 +600,40 @@ static float blended(unsigned int blend, float ground, float source)
     case 4u:
         return arith_max_f32(ground, source);
     case 5u:
-        return (ground <= 0.5f) ? 2.0f * ground * source : 1.0f - (2.0f * (1.0f - ground) * (1.0f - source));
+        return hard_light(ground, source);
     case 6u:
         return arith_abs_f32(ground - source);
+    case 7u:
+        return hard_light(source, ground);
     default:
         return source;
     }
 }
 
-// the color `color` at `alpha` over `ground`, opaque
+// The color `color` at `alpha` over `ground`. The parts of `ground` are those of the page over white paper, and its
+// alpha is how far the page covers the paper there. A blend mixes with the page alone and never with the paper (ISO
+// 32000-1, 11.3.6 and 11.4.7). Where the page covers a part a of the paper, its own color is (ground - (1 - a)) / a
 static Color color_mixed(Color ground, Color color, float alpha, unsigned int blend)
 {
     const unsigned int under[3] = {RED_OF(ground), GREEN_OF(ground), BLUE_OF(ground)};
     const unsigned int over[3] = {RED_OF(color), GREEN_OF(color), BLUE_OF(color)};
     unsigned int mixed[3];
+    const float covered = (float)ALPHA_OF(ground) / 255.0f;
     for (unsigned int part = 0u; part < 3u; part += 1u)
     {
-        const float source = (blend == 0u)
-                                 ? (float)over[part]
-                                 : 255.0f * blended(blend, (float)under[part] / 255.0f, (float)over[part] / 255.0f);
+        float source = (float)over[part];
+        if ((blend != 0u) && (covered > 0.0f))
+        {
+            const float page =
+                arith_clamp_f32((((float)under[part] / 255.0f) - (1.0f - covered)) / covered, 0.0f, 1.0f);
+            source = (source * (1.0f - covered)) + (255.0f * covered * blended(blend, page, source / 255.0f));
+        }
         const float value = ((float)under[part] * (1.0f - alpha)) + (source * alpha) + 0.5f;
         // the mean of two bytes is a byte
         mixed[part] = (unsigned int)arith_clamp_f32(value, 0.0f, 255.0f);
     }
-    return FORMATS_RGB(mixed[0], mixed[1], mixed[2]);
+    const float cover = (255.0f * (covered + (alpha * (1.0f - covered)))) + 0.5f;
+    return RGBA(mixed[0], mixed[1], mixed[2], (unsigned int)arith_clamp_f32(cover, 0.0f, 255.0f));
 }
 
 // the row `y` of cover put from the clip's left, from the changes `share`, which go back to 0
@@ -635,7 +654,9 @@ static void row_put(const ScanSink *sink, float *share, int width, int y)
         if (sink->paint == EMBED_NULL)
         {
             // a part is 0 to 1
-            sink->cover_mask[row + (unsigned int)x] = (unsigned char)((arith_max_f32(part, 0.0f) * 255.0f) + 0.5f);
+            unsigned char *const kept = &sink->cover_mask[row + (unsigned int)x];
+            const unsigned char put = (unsigned char)((arith_max_f32(part, 0.0f) * 255.0f) + 0.5f);
+            *kept = (sink->joined && (*kept > put)) ? *kept : put;
             continue;
         }
         if (part < 0.002f)
@@ -855,14 +876,12 @@ static int path_box(const PdfPath *path, float *box)
     return level || upright;
 }
 
-// The cover of `shape` put into the next mask of `clip`. Each mask holds the one before it, thus the next free one
-// comes after the mask of the clip
-static void shape_masked(PdfCanvas *canvas, const ScanShape *shape, PdfClip *clip)
+// 1 where the canvas has its mask `masks`, whose bytes the draw of a cover then sets
+static int mask_taken(PdfCanvas *canvas, unsigned int masks)
 {
-    const unsigned int masks = clip->mask_at;
-    if ((clip->left >= clip->right) || (clip->top >= clip->bottom) || (masks >= PDF_MASKS))
+    if (masks >= PDF_MASKS)
     {
-        return;
+        return 0;
     }
     if (canvas->masks[masks] == EMBED_NULL)
     {
@@ -871,12 +890,38 @@ static void shape_masked(PdfCanvas *canvas, const ScanShape *shape, PdfClip *cli
         // the mask serves each clip at its depth, thus it stays to the end of the document
         pdf_stays(canvas->document);
     }
-    if (canvas->masks[masks] == EMBED_NULL)
+    return canvas->masks[masks] != EMBED_NULL;
+}
+
+// The cover of `shape` put into the next mask of `clip`. Each mask holds the one before it, thus the next free one
+// comes after the mask of the clip
+static void shape_masked(PdfCanvas *canvas, const ScanShape *shape, PdfClip *clip)
+{
+    const unsigned int masks = clip->mask_at;
+    if ((clip->left >= clip->right) || (clip->top >= clip->bottom) || !mask_taken(canvas, masks))
     {
         return;
     }
     shape_drawn(shape, &(ScanSink){.canvas = canvas, .clip = clip, .cover_mask = canvas->masks[masks]});
     clip->mask_at = masks + 1u;
+}
+
+unsigned int pdf_glyph_clipped(PdfCanvas *canvas, const PdfPath *path, const PdfClip *clip, unsigned int begun)
+{
+    const unsigned int masks = clip->mask_at;
+    if (!mask_taken(canvas, masks))
+    {
+        return 0u;
+    }
+    if (begun == 0u)
+    {
+        memor.set(&(MemoriaCfg){.dst = canvas->masks[masks],
+                                .val = 0,
+                                .bytes = (unsigned long long)canvas->raster->width * canvas->raster->height});
+    }
+    shape_drawn(&(ScanShape){.path = path},
+                &(ScanSink){.canvas = canvas, .clip = clip, .cover_mask = canvas->masks[masks], .joined = 1});
+    return masks + 1u;
 }
 
 void pdf_path_stroke_clipped(PdfCanvas *canvas, const PdfPath *path, const PdfPen *pen, PdfClip *clip)
