@@ -51,7 +51,8 @@ PLATFORM_SYSTEM=("$PLATFORM_EXPORT/platform/windows/platform_windows.c" "$PLATFO
 # The calls of Linux into its kernel, each a system call with no C library: files, processes, sockets and the terminal
 # (posix_kernel.h). A library links them too. A program also links the entry and the copies of memory below
 PLATFORM_LINUX_CALLS=("$PLATFORM_EXPORT/platform/posix/linux/linux_calls.c" "$PLATFORM_EXPORT/platform/posix/linux/linux_process_calls.c"
-    "$PLATFORM_EXPORT/platform/posix/linux/linux_socket_calls.c" "$PLATFORM_EXPORT/platform/posix/linux/linux_terminal_calls.c")
+    "$PLATFORM_EXPORT/platform/posix/linux/linux_socket_calls.c" "$PLATFORM_EXPORT/platform/posix/linux/linux_terminal_calls.c"
+    "$PLATFORM_EXPORT/platform/posix/linux/linux_loader.c")
 PLATFORM_SYSTEM+=("${PLATFORM_LINUX_CALLS[@]}")
 
 # the same calls on macOS, each the wrapper of libSystem, as Apple keeps no stable interface of system calls
@@ -74,8 +75,16 @@ esac
 # errno. An atomic on aarch64 is the processor's own instruction, with no call into libgcc. C++ compiles with no
 # exceptions: nothing throws, and the unwind of an exception is a call into the runtime of C++. A function has no
 # stack protector, which a gcc of a distribution adds by default. Its failure is a call into the C library
+#
+# PLATFORM_LINUX_LINK links a static program, and it opens no library. PLATFORM_LINUX_DRIVER_LINK takes its place in a
+# program that opens the driver of the GPU. That program links the C library for the loader and the threads alone, and
+# it keeps its own entry. It gives the driver the string shim of MMgr.
+#
+# The names of the loader are weak (linux_loader.c). Some linkers drop a library that no strong name needs, and one word
+# below stops that. The program nvcc cuts the word after -Xcompiler at each comma, and thus no word here has a comma
 PLATFORM_LINUX_WORDS=()
 PLATFORM_LINUX_LINK=()
+PLATFORM_LINUX_DRIVER_LINK=()
 case "$(uname -s)" in
 Linux)
     PLATFORM_LINUX_WORDS=(-fno-math-errno -fno-exceptions -fno-stack-protector)
@@ -84,6 +93,8 @@ Linux)
     *) ;;
     esac
     PLATFORM_LINUX_LINK=(-nostdlib -static)
+    PLATFORM_LINUX_DRIVER_LINK=(-nostartfiles -nodefaultlibs -no-pie -Xlinker --export-dynamic -Xlinker --undefined=memcpy
+        -Xlinker --no-as-needed -ldl -lpthread -lc)
     ;;
 *) ;;
 esac
@@ -112,6 +123,7 @@ if [[ -n "${ORIOR_COVERAGE:-}" ]] && [ "$(uname -s)" = Linux ]; then
     PLATFORM_LINUX_WORDS+=("${PLATFORM_COVERAGE_WORDS[@]}")
     PLATFORM_LINUX_PROGRAM+=("$PLATFORM_TOP/posix/linux/linux_gcc_gcov.c")
     PLATFORM_LINUX_LINK+=(-lgcov)
+    PLATFORM_LINUX_DRIVER_LINK+=(-lgcov)
 fi
 # The same words for the host compiler that nvcc runs, each one passed to it through -Xcompiler. An nvcc line that
 # compiles host code takes them, and its atomics and its math call into no library. The program nvcc runs the host
