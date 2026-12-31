@@ -66,13 +66,15 @@ typedef struct
     unsigned long long file; // the index of its file, or ~0 for a folder
 } MountNode;
 
-// one read that waits: the request it answers, its file, its place and its bytes
+// One request that waits: a read, an open or a resize, as its opcode says. A read has its file, its place and its
+// count. An open and a resize have their node, and a resize has its size as the place
 typedef struct
 {
     unsigned long long unique;
-    unsigned long long file;
+    unsigned long long target;
     unsigned long long at;
     unsigned int count;
+    unsigned int opcode;
 } MountWaiting;
 
 // What one mount holds while it serves: its nodes, its buffers, the reads that wait and the ids of its owner
@@ -286,6 +288,16 @@ static void mount_lookup(const MountCtx *ctx, const struct fuse_in_header *in, c
     mount_replied(ctx, in->unique, 0, EMBED_SIZEOF(*entry));
 }
 
+// the attributes of the known node `node` as a reply
+static void mount_attr_replied(const MountCtx *ctx, unsigned long long unique, unsigned long long node)
+{
+    struct fuse_attr_out *const out = (struct fuse_attr_out *)mount_payload(ctx);
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = out, .bytes = EMBED_SIZEOF(*out), .val = 0);
+    out->attr_valid = MOUNT_VALID_SECONDS;
+    mount_attr(ctx, node, &out->attr);
+    mount_replied(ctx, unique, 0, EMBED_SIZEOF(*out));
+}
+
 static void mount_getattr(const MountCtx *ctx, const struct fuse_in_header *in)
 {
     if (!mount_node_known(ctx, in->nodeid))
@@ -293,11 +305,59 @@ static void mount_getattr(const MountCtx *ctx, const struct fuse_in_header *in)
         mount_replied(ctx, in->unique, -KERNEL_ENOENT, 0u);
         return;
     }
-    struct fuse_attr_out *const out = (struct fuse_attr_out *)mount_payload(ctx);
+    mount_attr_replied(ctx, in->unique, in->nodeid);
+}
+
+// The program asked to open `file`, once a mount: 1 where the file is open, 0 where the program refused it, and
+// PLATFORM_MOUNT_LATER where it has to wait
+static int mount_opened(MountCtx *ctx, unsigned long long file)
+{
+    if (ctx->opened[file] != 0ULL)
+    {
+        return 1;
+    }
+    const int answer = ctx->mount->opened(ctx->mount->context, file);
+    ctx->opened[file] = (answer == 1) ? 1ULL : 0ULL;
+    return answer;
+}
+
+// a request put into the list of those that wait, or refused where the list is full
+static void mount_wait(MountCtx *ctx, unsigned long long unique, unsigned int opcode, unsigned long long target,
+                       unsigned long long at, unsigned int count)
+{
+    if (ctx->waiting_count >= PLATFORM_MOUNT_WAITING)
+    {
+        mount_replied(ctx, unique, -KERNEL_EIO, 0u);
+        return;
+    }
+    MountWaiting *const wait = &ctx->waiting[ctx->waiting_count];
+    ctx->waiting_count += 1u;
+    wait->unique = unique;
+    wait->target = target;
+    wait->at = at;
+    wait->count = count;
+    wait->opcode = opcode;
+}
+
+// The reply to an open of `file`. 1 where the loop answered it, 0 where it waits
+static int mount_open_answered(MountCtx *ctx, unsigned long long unique, unsigned long long file)
+{
+    const int opened = mount_opened(ctx, file);
+    if (opened == (int)PLATFORM_MOUNT_LATER)
+    {
+        return 0;
+    }
+    if (opened != 1)
+    {
+        mount_replied(ctx, unique, -KERNEL_EIO, 0u);
+        return 1;
+    }
+    struct fuse_open_out *const out = (struct fuse_open_out *)mount_payload(ctx);
     EMBED_CALL(memor.set, MemoriaCfg, .dst = out, .bytes = EMBED_SIZEOF(*out), .val = 0);
-    out->attr_valid = MOUNT_VALID_SECONDS;
-    mount_attr(ctx, in->nodeid, &out->attr);
-    mount_replied(ctx, in->unique, 0, EMBED_SIZEOF(*out));
+    out->fh = file;
+    out->open_flags = FOPEN_KEEP_CACHE;
+    mount_replied(ctx, unique, 0, EMBED_SIZEOF(*out));
+    return 1;
 }
 
 // An open of a file, for a write only where the program takes writes. The first open of each file calls the program's
@@ -317,17 +377,10 @@ static void mount_open(MountCtx *ctx, const struct fuse_in_header *in, const str
         mount_replied(ctx, in->unique, -KERNEL_EROFS, 0u);
         return;
     }
-    if ((ctx->opened[file] == 0ULL) && (ctx->mount->opened(ctx->mount->context, file) == 0))
+    if (!mount_open_answered(ctx, in->unique, file))
     {
-        mount_replied(ctx, in->unique, -KERNEL_EIO, 0u);
-        return;
+        mount_wait(ctx, in->unique, FUSE_OPEN, file, 0ULL, 0u);
     }
-    ctx->opened[file] = 1ULL;
-    struct fuse_open_out *const out = (struct fuse_open_out *)mount_payload(ctx);
-    EMBED_CALL(memor.set, MemoriaCfg, .dst = out, .bytes = EMBED_SIZEOF(*out), .val = 0);
-    out->fh = file;
-    out->open_flags = FOPEN_KEEP_CACHE;
-    mount_replied(ctx, in->unique, 0, EMBED_SIZEOF(*out));
 }
 
 // A read of `count` bytes of `file` from `at`, cut at the file's end. 1 where the loop answered it, 0 where it waits
@@ -364,27 +417,24 @@ static void mount_read(MountCtx *ctx, const struct fuse_in_header *in, const str
     {
         return;
     }
-    if (ctx->waiting_count >= PLATFORM_MOUNT_WAITING)
-    {
-        mount_replied(ctx, in->unique, -KERNEL_EIO, 0u);
-        return;
-    }
-    MountWaiting *const wait = &ctx->waiting[ctx->waiting_count];
-    ctx->waiting_count += 1u;
-    wait->unique = in->unique;
-    wait->file = file;
-    wait->at = read->offset;
-    wait->count = read->size;
+    mount_wait(ctx, in->unique, FUSE_READ, file, read->offset, read->size);
 }
 
-// each read that waits asked again, the answered ones taken out of the list
+static int mount_resize_answered(MountCtx *ctx, unsigned long long unique, unsigned long long node,
+                                 unsigned long long bytes);
+
+// each request that waits asked again, the answered ones taken out of the list
 static void mount_waiting_asked(MountCtx *ctx)
 {
     unsigned int kept = 0u;
     for (unsigned int at = 0u; at < ctx->waiting_count; at += 1u)
     {
         const MountWaiting wait = ctx->waiting[at];
-        if (!mount_read_answered(ctx, wait.unique, wait.file, wait.at, wait.count))
+        const int answered =
+            (wait.opcode == FUSE_READ)   ? mount_read_answered(ctx, wait.unique, wait.target, wait.at, wait.count)
+            : (wait.opcode == FUSE_OPEN) ? mount_open_answered(ctx, wait.unique, wait.target)
+                                         : mount_resize_answered(ctx, wait.unique, wait.target, wait.at);
+        if (!answered)
         {
             ctx->waiting[kept] = wait;
             kept += 1u;
@@ -392,9 +442,11 @@ static void mount_waiting_asked(MountCtx *ctx)
     }
     ctx->waiting_count = kept;
 }
-// An interrupt of a read that waits ends it with EINTR (Documentation/filesystems/fuse.rst, the section on interrupts).
-// The kernel sends an interrupt only once the loop read its request. The loop reads one request at a time. A request
-// that no longer waits thus has its answer. The kernel ignores a reply to such an interrupt, and the loop sends none.
+
+// An interrupt of a request that waits ends it with EINTR (Documentation/filesystems/fuse.rst, the section on
+// interrupts). The kernel sends an interrupt only once the loop read its request. The loop reads one request at a time.
+// A request that no longer waits thus has its answer. The kernel ignores a reply to such an interrupt, and the loop
+// sends none.
 //
 // A server that reads on many threads may see an interrupt before its request. It replies EAGAIN, and the kernel
 // sends the interrupt again. This loop never sees that case
@@ -444,29 +496,49 @@ static void mount_write(const MountCtx *ctx, const struct fuse_in_header *in, co
     mount_replied(ctx, in->unique, 0, EMBED_SIZEOF(*out));
 }
 
+// The file of `node` given `bytes` bytes, then its attributes as the reply. A resize by a path comes with no open
+// before it, and it opens the file first. 1 where the loop answered it, 0 where it waits
+static int mount_resize_answered(MountCtx *ctx, unsigned long long unique, unsigned long long node,
+                                 unsigned long long bytes)
+{
+    const unsigned long long file = ctx->nodes[node].file;
+    if (bytes != ctx->sizes[file])
+    {
+        const int opened = mount_opened(ctx, file);
+        if (opened == (int)PLATFORM_MOUNT_LATER)
+        {
+            return 0;
+        }
+        if ((opened != 1) || (ctx->mount->resized(ctx->mount->context, file, bytes) == 0))
+        {
+            mount_replied(ctx, unique, -KERNEL_EIO, 0u);
+            return 1;
+        }
+        ctx->sizes[file] = bytes;
+    }
+    mount_attr_replied(ctx, unique, node);
+    return 1;
+}
+
 // The attributes of a node set. A size goes to the program. The mount takes the times and keeps none of them, as a copy
 // of a file sets them after its bytes. It refuses an owner or a mode, which it cannot keep
-static void mount_setattr(const MountCtx *ctx, const struct fuse_in_header *in, const struct fuse_setattr_in *set)
+static void mount_setattr(MountCtx *ctx, const struct fuse_in_header *in, const struct fuse_setattr_in *set)
 {
     const int known = mount_node_known(ctx, in->nodeid);
     const unsigned long long file = known ? ctx->nodes[in->nodeid].file : ~0ULL;
     int error = (file != ~0ULL) ? 0 : (known ? -KERNEL_EPERM : -KERNEL_ENOENT);
     error = ((error == 0) && !mount_writable(ctx)) ? -KERNEL_EROFS : error;
     error = ((error == 0) && ((set->valid & (FATTR_MODE | FATTR_UID | FATTR_GID)) != 0u)) ? -KERNEL_EPERM : error;
-    if ((error == 0) && ((set->valid & FATTR_SIZE) != 0u) && (set->size != ctx->sizes[file]))
-    {
-        // a resize by a path comes with no open before it
-        const int opened = (ctx->opened[file] != 0ULL) || (ctx->mount->opened(ctx->mount->context, file) != 0);
-        ctx->opened[file] = opened ? 1ULL : 0ULL;
-        error = (opened && (ctx->mount->resized(ctx->mount->context, file, set->size) != 0)) ? 0 : -KERNEL_EIO;
-        ctx->sizes[file] = (error == 0) ? set->size : ctx->sizes[file];
-    }
     if (error != 0)
     {
         mount_replied(ctx, in->unique, error, 0u);
         return;
     }
-    mount_getattr(ctx, in);
+    const unsigned long long bytes = ((set->valid & FATTR_SIZE) != 0u) ? set->size : ctx->sizes[file];
+    if (!mount_resize_answered(ctx, in->unique, in->nodeid, bytes))
+    {
+        mount_wait(ctx, in->unique, FUSE_SETATTR, in->nodeid, bytes, 0u);
+    }
 }
 
 // the writes of a file sent to the storage device by the program

@@ -18,10 +18,11 @@ extern "C"
 {
 #endif
 
-// the answer of a read that the program cannot give yet. The mount asks again after the next platform_mount_woken
+// the answer of a read or an open that the program cannot give yet. The mount asks again after the next
+// platform_mount_woken
 #define PLATFORM_MOUNT_LATER (-2LL)
 
-// the bytes of the reads of one round that wait at max. A read past them fails with an error of input and output
+// the requests that wait at max. A request past them fails with an error of input and output
 #define PLATFORM_MOUNT_WAITING 1024u
 
     // One file of the tree: its path under the folder, its folders split by '/', and its bytes. The tree holds the
@@ -36,7 +37,8 @@ extern "C"
     // it is the mount's own.
     //
     // `opened` comes the first time a reader opens a file: the program begins to make its bytes. 1, or 0 where it
-    // cannot, and the open fails.
+    // cannot, and the open fails. PLATFORM_MOUNT_LATER lets the reader wait, and the mount asks again. A program that
+    // takes writes thus has a file ready before its first write.
     //
     // `read` asks for `count` bytes of file `index` from `at` into `out`, all within the file. Its answer is the count
     // given, which is `count`. It is PLATFORM_MOUNT_LATER where the program has not made them yet, and -1 where it

@@ -88,6 +88,18 @@ def same():
                for name in names)
 
 
+# the first file is not ready yet: its open waits, a resize by a path waits, and the rest of the tree answers
+begun = time.monotonic()
+slow = subprocess.Popen([sys.executable, "-I", "-c", "import os, sys; os.truncate(sys.argv[1], 99999)", os.path.join(folder, names[0])])
+time.sleep(0.1)
+listed = os.listdir(folder) == ["first.bin", "inner"] and os.stat(os.path.join(folder, names[0])).st_size == 100000
+quick = time.monotonic() - begun
+os.truncate(os.path.join(plain, names[0]), 99999)
+check("a resize waits until its file is ready, and the tree answers meanwhile", listed and quick < 0.38 and slow.wait() == 0
+      and time.monotonic() - begun >= 0.38)
+begun = time.monotonic()
+content = whole(os.path.join(folder, names[1]))
+check("an open waits until its file is ready", content == b"" and time.monotonic() - begun >= 0.38)
 check("the two folders start the same", same())
 draw = random.Random(5)
 opened = [[os.open(os.path.join(side, name), os.O_RDWR) for side in sides] for name in names]
