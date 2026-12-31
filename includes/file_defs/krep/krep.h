@@ -4,8 +4,8 @@
 #define KREP_H
 
 #include "base/ingest/ingest.h"
-#include "platform/platform.h"
 #include "krep_sections.h"
+#include "platform/platform.h"
 
 #include "../kbo/kbo.h"
 #include "../kcr/kcr.h"
@@ -106,6 +106,10 @@ extern "C"
 
     int krep_crystal_write(const KrepCrystalRequest *request);
 
+    // The crystal file at the path of the request, into its stream and its seal. The call checks the layout and the
+    // size of the file. It does not check the content: the seal holds the roots that the file names. The caller makes
+    // the roots again from the stream and the decoded lanes, and compares them before it trusts either. 1, or 0 with
+    // the error set
     int krep_crystal_read(const KrepCrystalRequest *request);
 
     // The crystal of `stream` and `seal` written through `line`. With `base` EMBED_NULL these are the bytes of a
@@ -115,10 +119,14 @@ extern "C"
                          const unsigned long long *base, EngineError *error);
 
     // The crystal in the bytes of `read` from its next read, which must end at the end of them. `base` is as
-    // krep_crystal_put takes it. 1, or 0 with the error set and the stream and seal released
+    // krep_crystal_put takes it. The call does not check the content, and the seal is the work of the caller, as after
+    // krep_crystal_read. 1, or 0 with the error set and the stream and seal released
     int krep_crystal_parse(KrepFileRead *read, EngineStream *stream, EngineSeal *seal, const unsigned long long *base,
                            EngineError *error);
 
+    // The head of the crystal file at `path` into `stream`, with no part of its stream, and its first root into `root`
+    // where that is not EMBED_NULL. The call refuses a file whose size is not the one that its head gives. No seal
+    // checks the head here, and only a read of the whole crystal with its seal does. 1, or 0 with the error set
     int krep_crystal_head(const char *path, EngineStream *stream, EngineSignum *root, EngineError *error);
 
     void krep_crystal_release(EngineStream *stream);

@@ -1,7 +1,8 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // krep_stack_check.c: a shard as a stack of parts, on files of the disk. The proofs are in arto
-// (theory/noise_catalog/NoiseCatalog/Stack.lean), and these rows hold the C to them.
+// (theory/noise_catalog/NoiseCatalog/Stack.lean), and these rows hold the C to them. One crystal file holds the size
+// check of its head.
 //
 //     krep_stack_check <folder> [<parts of the timed shard>]
 #include "codecs/crc/crc.h"
@@ -376,6 +377,59 @@ static void check_timed(const char *path, const char *what)
     platform_line_out_ended();
 }
 
+// A crystal file of 16 invented lanes: the head and the whole read take it. With one byte less or one byte more, the
+// head gives another size than the file has, and both calls refuse the file
+static void check_crystal(const char *path)
+{
+    EngineError error = check_error();
+    unsigned int limbs[7];
+    for (unsigned int at = 0u; at < 7u; at += 1u)
+    {
+        limbs[at] = 0x9E3779B9u * (at + 1u);
+    }
+    // 200 bits end 8 bits into the last limb, and the bits after them are 0
+    limbs[6] &= 0xFFu;
+    EngineStream stream = {.extent = {1ULL, 1ULL, 2ULL, 8ULL}, .chunks = 1ULL, .bits = 200ULL, .stream = limbs};
+    stream.parent = (EngineParent){.format = 1ULL, .element = KREP_PARENT_ELEMENT(2u, 0u), .channels = 1ULL};
+    EngineSeal seal;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &seal, .bytes = sizeof(seal), .val = 0);
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = seal.roots, .bytes = sizeof(seal.roots), .val = 0x5A);
+    // the two rows, the plane, the volume and the lanes have a node each
+    seal.lane_count = 5ULL;
+    seal.chunk_count = 1ULL;
+    const KrepCrystalRequest write = {path, &stream, &seal, &error};
+    EngineStream back;
+    EngineSignum root;
+    const int written = krep_crystal_write(&write) && (check_size(path) == krep_crystal_bytes(&stream, EMBED_NULL));
+    check("a crystal has the size that its head gives, and its head reads back",
+          written && krep_crystal_head(path, &back, &root, &error) && (back.bits == 200ULL) &&
+              (EMBED_CALL(memor.cmp, MemoriaCfg, .src = &root, .other = &seal.roots[0], .bytes = sizeof(root)) == 0));
+    EngineSeal back_seal;
+    const KrepCrystalRequest read = {path, &back, &back_seal, &error};
+    const int whole = written && krep_crystal_read(&read);
+    check("a crystal reads back whole", whole && (EMBED_CALL(memor.cmp, MemoriaCfg, .src = back.stream, .other = limbs,
+                                                             .bytes = sizeof(limbs)) == 0));
+    if (whole)
+    {
+        krep_crystal_release(&back);
+        krep_seal_release(&back_seal);
+    }
+    const unsigned long long size = check_size(path);
+    const int held = check_read(path, s_file, size);
+    s_file[size] = 0u;
+    for (unsigned int form = 0u; form < 2u; form += 1u)
+    {
+        EngineError other = check_error();
+        const KrepCrystalRequest again = {path, &back, &back_seal, &other};
+        const int filed = held && platform_file_written(path, s_file, (form == 0u) ? (size - 1ULL) : (size + 1ULL));
+        const int head = krep_crystal_head(path, &back, &root, &other);
+        other = check_error();
+        check((form == 0u) ? "a crystal with a byte less is refused by its head and by its read"
+                           : "a crystal with a byte more is refused by its head and by its read",
+              filed && (head == 0) && (krep_crystal_read(&again) == 0) && (other.type != ENGINE_ERROR_NONE));
+    }
+}
+
 int program_main(int argc, char **argv)
 {
     if (argc < 2)
@@ -405,6 +459,7 @@ int program_main(int argc, char **argv)
     check_refusals(path);
     check_closed(path, argv[1]);
     check_writes(path, cut);
+    check_crystal(path);
     VerbaLinea *const out = platform_line_out();
     mmgr_line_put(out, "  krep_stack_check: ");
     mmgr_line_decimal(out, s_passed + s_failed, 1u);

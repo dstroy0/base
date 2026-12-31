@@ -24,16 +24,21 @@ int krep_crystal_head(const char *path, EngineStream *stream, EngineSignum *root
     // bytes alone, and one that keeps them whole gives the file
     unsigned char bytes[KREP_HEAD_BYTES + KREP_CRYSTAL_HEAD_BYTES_MAX + EMBED_SIZEOF(EngineSignum)];
     unsigned long long got = 0ULL;
+    unsigned long long size = 0ULL;
     if (krep_store_whole() != 0)
     {
         (void)krep_file_taken(&crystal, path);
+        size = crystal.size;
     }
     else
     {
-        const int there = krep_store_read_at(path, 0ULL, bytes, EMBED_SIZEOF(bytes), &got) != 0;
+        const int there =
+            platform_file_size(path, &size) && (krep_store_read_at(path, 0ULL, bytes, EMBED_SIZEOF(bytes), &got) != 0);
         crystal = (KrepFileRead){there ? bytes : EMBED_NULL, got, 0ULL, KREP_READ_STORE};
     }
-    int ok = krep_crystal_head_from(path, &crystal, EMBED_NULL, stream, head, error);
+    // the head gives the bytes of the whole crystal, and a file of another size holds another layout or a part of one
+    int ok = krep_crystal_head_from(path, &crystal, EMBED_NULL, stream, head, error) &&
+             KREP_CHECK(krep_crystal_bytes(stream, EMBED_NULL) == size, path, error, ENGINE_ERROR_LOGIC);
     if (ok && (root != EMBED_NULL))
     {
         ok = KREP_IO(krep_bytes_read(&crystal, root, EMBED_SIZEOF(EngineSignum)) != 0, root, error);
