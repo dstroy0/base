@@ -6,8 +6,8 @@
 // The check reads an invented ruleset, and compares each part with what the check writes out. The parts are the pieces
 // and the places of each form, the fixed registers, the lines of a construct, and the scratch of each form.
 //
-// Then it reads one broken file for each reason that the reader gives, and compares the reason. Last, it reads the files
-// of a ruleset from the disk.
+// Then it reads one broken file for each reason that the reader gives, and compares the reason. Last, it reads the
+// files of a ruleset from the disk.
 //
 //     ruleset_flat_check <folder>
 #include "file_defs/krs/ruleset_flat.h"
