@@ -286,8 +286,8 @@ PLATFORM_DEVICE_JOB_KERNEL(COMPRESSION_FLOOR_THREADS, compression_floors_kernel,
         const KcrStrip *const strips = floors.strips + first_strip;
         for (unsigned int strip = coder; first_thread && (strip < count); strip += coders)
         {
-            kcr_range_opened(&floors.ranges[strip], role, floors.bytes + floors.segment_at[first_strip + strip],
-                             floors.segment_room[first_strip + strip]);
+            unsigned char *const segment = floors.bytes + floors.segment_at[first_strip + strip];
+            kcr_range_opened(&floors.ranges[strip], role, segment, segment, floors.segment_room[first_strip + strip]);
             if (strips[strip].start == 0ULL)
             {
                 kcr_strip_mixers_begun(&floors.own[strip]);

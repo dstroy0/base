@@ -44,7 +44,9 @@ extern "C"
         unsigned int code;
         unsigned char cache;
         unsigned long long cache_size;
+        // where an encode puts its bytes, and where a decode takes them
         unsigned char *bytes;
+        const unsigned char *coded;
         unsigned long long capacity;
         unsigned long long at;
         int overflow;
@@ -58,6 +60,8 @@ extern "C"
     // writes no byte past it. An encode over 0 `bytes` writes no byte and sets no `overflow`, and so it counts the
     // bytes of its code. A decode reads 0 for each byte past `capacity`
     void kcr_range_start(KcrRange *range, unsigned int role, unsigned char *bytes, unsigned long long capacity);
+    // the start of a decode of the `length` bytes at `coded`, which it writes to in no case
+    void kcr_range_decode_start(KcrRange *range, const unsigned char *coded, unsigned long long length);
 
     // The bytes written. An encode must finish before a decode reads its bytes. The encode ends on the value of the
     // range with the most low zero bits. The bytes stop before the zero bytes at its end, since a decode reads 0 there

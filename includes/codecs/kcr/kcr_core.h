@@ -86,13 +86,15 @@ KCR_CORE void kcr_range_put(KcrRange *range, unsigned char byte)
 
 KCR_CORE unsigned char kcr_range_take(KcrRange *range)
 {
-    const unsigned char byte = (range->at < range->capacity) ? range->bytes[range->at] : (unsigned char)0u;
+    const unsigned char byte = (range->at < range->capacity) ? range->coded[range->at] : (unsigned char)0u;
     range->at += 1ULL;
     return byte;
 }
 
-// The range at its start in `role` over `capacity` bytes of `bytes`. A decode reads the code's first four bytes
-KCR_CORE void kcr_range_opened(KcrRange *range, unsigned int role, unsigned char *bytes, unsigned long long capacity)
+// The range at its start in `role` over `capacity` bytes. An encode puts them at `bytes`, and a decode takes them from
+// `coded`. A decode reads the code's first four bytes
+KCR_CORE void kcr_range_opened(KcrRange *range, unsigned int role, unsigned char *bytes, const unsigned char *coded,
+                               unsigned long long capacity)
 {
     range->role = role;
     range->low = 0ULL;
@@ -101,6 +103,7 @@ KCR_CORE void kcr_range_opened(KcrRange *range, unsigned int role, unsigned char
     range->cache = 0u;
     range->cache_size = 1ULL;
     range->bytes = bytes;
+    range->coded = coded;
     range->capacity = capacity;
     range->at = 0ULL;
     range->overflow = 0;
@@ -378,6 +381,42 @@ KCR_CORE unsigned long long kcr_parent_row(const unsigned long long stride[4], c
 KCR_CORE unsigned long long kcr_parent_column(const KcrBand *band, unsigned long long x)
 {
     return ((x >> 1) < band->parent_size[3]) ? (x >> 1) : (band->parent_size[3] - 1ULL);
+}
+
+// The rest of a value after its `length` in bits: the bits of its mantissa under the first, then its sign. `magnitude`
+// is the value's own in an encode, and 0 in a decode
+KCR_CORE void kcr_value_ended(KcrRange *range, KcrModel *model, const KcrContexts *contexts, int *value,
+                              unsigned int length, unsigned long long magnitude, unsigned int role)
+{
+    const unsigned int class_at = contexts->class_at;
+    if (length == 0u)
+    {
+        *value = 0;
+        return;
+    }
+    unsigned long long decoded = 1ULL;
+    for (unsigned int position = length - 1u; position > 0u; position -= 1u)
+    {
+        const unsigned int bit_in = (unsigned int)((magnitude >> (position - 1u)) & 1ULL);
+        unsigned int bit = 0u;
+        if (position == (length - 1u))
+        {
+            bit = kcr_bit(range, &model->mantissa[class_at][length][0], bit_in, role);
+        }
+        else if (position == (length - 2u))
+        {
+            bit = kcr_bit(range, &model->mantissa[class_at][length][1u + (unsigned int)(decoded & 1ULL)], bit_in, role);
+        }
+        else
+        {
+            bit = kcr_bit_even(range, bit_in, role);
+        }
+        decoded = (decoded << 1) | bit;
+    }
+    const unsigned int negative = kcr_bit(range, &model->sign[class_at][contexts->sign],
+                                          (role == KCR_ROLE_ENCODE) ? ((*value < 0) ? 1u : 0u) : 0u, role);
+    // the sign goes on in 64 bits: INT_MIN's magnitude, 2^31, is no int, and C defines no negation of it as an int
+    *value = (int)((negative != 0u) ? -(long long)decoded : (long long)decoded);
 }
 
 #endif

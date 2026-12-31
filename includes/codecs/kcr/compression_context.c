@@ -638,7 +638,7 @@ EMBED_INLINE void compression_row_coded_as(const CompressionBatch *batch, unsign
     const unsigned long long from_plane = (unsigned long long)batch->plane * plan->plane_lanes;
     int *const values = batch->coefficients + from_plane;
     const int *const previous = (batch->previous != 0) ? (batch->previous + from_plane) : 0;
-    KcrModel *const shared = &batch->models[batch->plane];
+    const KcrModel *const shared = &batch->models[batch->plane];
     unsigned long long *const at = floor->at + ((unsigned long long)strip * KCR_STRIP_COLUMNS);
     KcrContexts *const contexts = floor->contexts + ((unsigned long long)strip * KCR_STRIP_COLUMNS);
     KcrStripRow found;
@@ -745,7 +745,7 @@ static void compression_floor_ran(CompressionRing *ring, CompressionBatch *batch
     const unsigned int count = plan->level_count[level];
     const KcrStrip *const strips = plan->strips + plan->level_first[level];
     CompressionSegment *const segments = &plan->segments[plan->batch_first[index] + (plane * count)];
-    KcrModel *const shared = &batch->models[plane];
+    const KcrModel *const shared = &batch->models[plane];
     batch->index = index;
     batch->plane = plane;
     for (unsigned int strip = 0u; strip < count; strip += 1u)

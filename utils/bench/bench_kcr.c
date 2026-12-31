@@ -312,7 +312,7 @@ static unsigned long long coder_run(Coder *coder, unsigned int which, unsigned i
     }
     else
     {
-        kcr_range_start(&range, KCR_ROLE_DECODE, (unsigned char *)in, in_bytes);
+        kcr_range_decode_start(&range, in, in_bytes);
     }
     if (((1u << which) & CODER_TOWERS) != 0u)
     {

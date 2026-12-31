@@ -752,8 +752,7 @@ int kcr_bytes_decode_in(const unsigned char *code, unsigned long long length, un
     KcrBytesModel *const model = (KcrBytesModel *)(void *)work;
     kcr_bytes_model_reset(model);
     KcrRange range;
-    // Explicit cast: a decode reads the bytes and writes none
-    kcr_range_start(&range, KCR_ROLE_DECODE, (unsigned char *)code, length);
+    kcr_range_decode_start(&range, code, length);
     KcrBytesState state = {0u, {0u, 0u, 0u, 0u}};
     unsigned long long at = 0ULL;
     int ok = 1;

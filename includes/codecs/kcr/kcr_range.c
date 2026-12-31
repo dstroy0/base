@@ -6,7 +6,12 @@
 
 void kcr_range_start(KcrRange *range, unsigned int role, unsigned char *bytes, unsigned long long capacity)
 {
-    kcr_range_opened(range, role, bytes, capacity);
+    kcr_range_opened(range, role, bytes, bytes, capacity);
+}
+
+void kcr_range_decode_start(KcrRange *range, const unsigned char *coded, unsigned long long length)
+{
+    kcr_range_opened(range, KCR_ROLE_DECODE, EMBED_NULL, coded, length);
 }
 
 unsigned long long kcr_range_finish(KcrRange *range)
@@ -213,34 +218,7 @@ EMBED_INLINE void kcr_value_code_as(KcrRange *range, KcrModel *model, const KcrC
             length += 1u;
         }
     }
-    if (length == 0u)
-    {
-        *value = 0;
-        return;
-    }
-    unsigned long long decoded = 1ULL;
-    for (unsigned int position = length - 1u; position > 0u; position -= 1u)
-    {
-        const unsigned int bit_in = (unsigned int)((magnitude >> (position - 1u)) & 1ULL);
-        unsigned int bit = 0u;
-        if (position == (length - 1u))
-        {
-            bit = kcr_bit(range, &model->mantissa[class_at][length][0], bit_in, role);
-        }
-        else if (position == (length - 2u))
-        {
-            bit = kcr_bit(range, &model->mantissa[class_at][length][1u + (unsigned int)(decoded & 1ULL)], bit_in, role);
-        }
-        else
-        {
-            bit = kcr_bit_even(range, bit_in, role);
-        }
-        decoded = (decoded << 1) | bit;
-    }
-    const unsigned int negative = kcr_bit(range, &model->sign[class_at][contexts->sign],
-                                          (role == KCR_ROLE_ENCODE) ? ((*value < 0) ? 1u : 0u) : 0u, role);
-    // the sign goes on in 64 bits: INT_MIN's magnitude, 2^31, is no int, and C defines no negation of it as an int
-    *value = (int)((negative != 0u) ? -(long long)decoded : (long long)decoded);
+    kcr_value_ended(range, model, contexts, value, length, magnitude, role);
 }
 
 // The role is a constant in each copy of the value's code. Thus the encoder and the decoder each compile without the

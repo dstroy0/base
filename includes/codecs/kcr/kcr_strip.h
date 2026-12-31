@@ -165,33 +165,7 @@ KCR_CORE void kcr_head_value(KcrRange *range, KcrModel *model, KcrApm *apm, cons
         }
         length += 1u;
     }
-    if (length == 0u)
-    {
-        *value = 0;
-        return;
-    }
-    unsigned long long decoded = 1ULL;
-    for (unsigned int position = length - 1u; position > 0u; position -= 1u)
-    {
-        const unsigned int bit_in = (unsigned int)((magnitude >> (position - 1u)) & 1ULL);
-        unsigned int bit = 0u;
-        if (position == (length - 1u))
-        {
-            bit = kcr_bit(range, &model->mantissa[class_at][length][0], bit_in, role);
-        }
-        else if (position == (length - 2u))
-        {
-            bit = kcr_bit(range, &model->mantissa[class_at][length][1u + (unsigned int)(decoded & 1ULL)], bit_in, role);
-        }
-        else
-        {
-            bit = kcr_bit_even(range, bit_in, role);
-        }
-        decoded = (decoded << 1) | bit;
-    }
-    const unsigned int negative = kcr_bit(range, &model->sign[class_at][contexts->sign],
-                                          (role == KCR_ROLE_ENCODE) ? ((*value < 0) ? 1u : 0u) : 0u, role);
-    *value = (int)((negative != 0u) ? -(long long)decoded : (long long)decoded);
+    kcr_value_ended(range, model, contexts, value, length, magnitude, role);
 }
 
 // The mix of a mantissa or sign bit: the small mixer's inputs and its chance of a 1
