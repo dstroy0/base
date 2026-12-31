@@ -11,17 +11,17 @@
 #if defined(__linux__)
 // sockets, poll, gethostname and the descriptor flags are POSIX, outside strict C11
 #endif
+#include "ascii_persona_bitorum/ascii_persona_bitorum.h"
 #include "base/callback_cfg/callback_cfg.h"
 #include "base/pool/pool.h"
 #include "base/system_calls/query_calls.h"
 #include "base/system_calls/system_calls.h"
-#include "platform/platform_services.h"
-#include "text/text.h"
-#include "platform/posix/posix_systems.h"
-#include "platform/posix/posix_desktop.h"
-#include "ascii_persona_bitorum/ascii_persona_bitorum.h"
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform_services.h"
+#include "platform/posix/posix_desktop.h"
+#include "platform/posix/posix_systems.h"
+#include "text/text.h"
 
 #if defined(__linux__)
 #include "platform/posix/posix_kernel.h"
@@ -1552,19 +1552,24 @@ int command_line_clipboard_files_append(const CountCtx *args)
     return put;
 }
 
-// the files that the copied-files target of GNOME holds, `size` bytes of `list`, with `cut` or `copy` as its first
-// line. The call gives each file to `each`, with 1 in `cut` where the user cut them. The return is how many
+// The files of the copied-files target of GNOME, `size` bytes of `list`, whose first line is `cut` or `copy`. The call
+// gives each file to `each`, with 1 in `cut` where the user cut them. The return is how many.
+//
+// A program can answer a request for this target with a list of URIs that has no such line, as xclip does. The first
+// line then names a file too, and the list does not say whether the files move
 EMBED_INLINE unsigned int clipboard_copied_read(const PosixClipboardCtx *args)
 {
-    unsigned long long size = args->size;
-    int *cut = args->cut;
-    unsigned long long first = 0ULL;
-    first = EMBED_CALL(text_at_size_classes.to_any, TextAtSizeClassesCfg, .text = args->list, .at = first, .size = size,
-                       .set = "\n");
-    *cut = (first == 3ULL) && (args->list[0] == 'c') && (args->list[1] == 'u') && (args->list[2] == 't');
-    return (first < size) ? EMBED_CALL(clipboard_uris_read, PosixClipboardCtx, .list = args->list + first + 1ULL,
-                                       .size = size - first - 1ULL, .each = args->each, .context = args->context)
-                          : 0u;
+    const int moved = (args->size >= 3ULL) &&
+                      (EMBED_CALL(memor.cmp, MemoriaCfg, .src = args->list, .other = "cut", .bytes = 3u) == 0);
+    const int kept = (args->size >= 4ULL) &&
+                     (EMBED_CALL(memor.cmp, MemoriaCfg, .src = args->list, .other = "copy", .bytes = 4u) == 0);
+    const unsigned long long word = moved ? 3ULL : (kept ? 4ULL : 0ULL);
+    // the word is a line of its own, and the list can end after it
+    const int named = (word != 0ULL) && ((word == args->size) || (args->list[word] == '\n'));
+    const unsigned long long first = named ? ((word == args->size) ? word : (word + 1ULL)) : 0ULL;
+    *args->cut = named ? moved : -1;
+    return EMBED_CALL(clipboard_uris_read, PosixClipboardCtx, .list = args->list + first, .size = args->size - first,
+                      .each = args->each, .context = args->context);
 }
 
 unsigned int command_line_clipboard_files_read(const EachCtx *args)
