@@ -170,10 +170,13 @@ extern "C"
     // the shard takes no part more. 1, or 0 with the error set
     int krep_shard_appended(const char *path, const KrepShardPart *part, EngineError *error);
 
-    // The end of the shard's write. Where `whole` is 1, a shard that the store seals goes into its place with its seal.
-    // A shard that krep_shard_resumed opened then goes to the storage device. Where `whole` is 0 or a push failed, a
-    // sealed shard and its seal go away, and a resumed shard keeps its bytes to its last sync. The caller removes any
-    // other shard at the path. 1, or 0 with the error set where `whole` was 1
+    // The end of the shard's write. Where `whole` is 1, the shard goes to the storage device and then into its place,
+    // with its seal where the store seals it. A shard that krep_shard_resumed opened is in its place, and its pushes go
+    // to the device.
+    //
+    // Where `whole` is 0 or a push failed, a new shard goes away, and the file at the path stays as it was before
+    // krep_shard_begun. A resumed shard keeps its bytes to its last sync. The caller thus removes no file at the path
+    // after an answer of 0. 1, or 0 with the error set where `whole` was 1
     int krep_shard_ended(const char *path, int whole, EngineError *error);
 
     // The shard that is at `path` opened for more parts, with its lock taken. The parts and the parent come as

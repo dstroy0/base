@@ -216,7 +216,14 @@ int krep_beside_begun(KrepBeside *beside, const char *path)
     beside->file = -1;
     const embed_word placed = krep_beside_named(beside->path, 0u, path);
     const embed_word part = krep_beside_named(beside->part, 0u, path);
-    if ((placed == 0u) || (part == 0u) || (krep_beside_named(beside->part, part, KREP_BESIDE_SUFFIX) == 0u))
+    // a dot, a decimal of 64 bits and the end of the text
+    char process[24];
+    VerbaLinea line = mmgr_line_over(process, EMBED_SIZEOF(process));
+    mmgr_line_ch(&line, '.');
+    mmgr_line_decimal(&line, platform_process_id(), 1u);
+    const embed_word own = (mmgr_line_finish(&line) != 0u) ? krep_beside_named(beside->part, part, process) : 0u;
+    if ((placed == 0u) || (part == 0u) || (own == 0u) ||
+        (krep_beside_named(beside->part, own, KREP_BESIDE_SUFFIX) == 0u))
     {
         return 0;
     }
@@ -260,8 +267,9 @@ int krep_beside_ended(KrepBeside *beside, int whole)
     {
         return 0;
     }
-    // the close sends the bytes to the device. Then the move puts the file in its place, and the sync of the folder
-    // sends its names. A failure of a step leaves no file in the place
+    // the close sends the bytes to the device. Then the move puts the file in its place, and the sync of the
+    // folder sends its names. A failure before the move leaves the place as it was. A failure of the sync leaves the
+    // new file there
     const int closed = platform_file_closed(beside->file);
     beside->file = -1;
     if ((whole == 0) || (closed == 0))
@@ -1148,10 +1156,12 @@ int krep_shard_indexed(const char *path, unsigned int *parent, KrepShardPart *pa
 int krep_shard_resumed(const char *path, unsigned int *parent, KrepShardPart *parts, unsigned long long capacity,
                        unsigned long long *count, EngineError *error)
 {
-    // one shard is in its write at a time, and a seal covers the whole file, which a push would change under it
+    // One shard is in its write at a time. A new shard whose put failed is in its write until its end too, as it has a
+    // file beside its place. A seal covers the whole file, and a push would change that file under it
     if ((error == EMBED_NULL) ||
         !KREP_CHECK((path != EMBED_NULL) && (count != EMBED_NULL) && (krep_store_whole() == 0) &&
-                        (s_krep_shard.open == 0) && (s_krep_shard.writing == EMBED_NULL),
+                        (s_krep_shard.open == 0) && (s_krep_shard.writing == EMBED_NULL) &&
+                        (s_krep_shard.beside.file < 0),
                     &path, error, ENGINE_ERROR_REQUEST) ||
         !KREP_CHECK(krep_store_sealed(path) == 0, path, error, ENGINE_ERROR_REQUEST) ||
         !KREP_CHECK(krep_beside_named(s_krep_shard.beside.path, 0u, path) != 0u, path, error, ENGINE_ERROR_REQUEST) ||

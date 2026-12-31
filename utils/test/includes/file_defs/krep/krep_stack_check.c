@@ -246,6 +246,15 @@ static void check_closed(const char *path, const char *folder)
         krep_shard_begun(path, 1u, &error) && check_pushed(path, 0u) && check_walk(path, 2u, two, KREP_SHARD_WHOLE);
     kept = kept && !krep_shard_ended(path, 0, &error) && check_walk(path, 2u, two, KREP_SHARD_WHOLE);
     check("a new shard leaves the file at its place alone until its end", kept);
+    // The system refuses to write from an address that the process does not have, and the push thus fails in its middle
+    const KrepShardPart nowhere = {KSH_PART_CRYSTAL, (const unsigned char *)(embed_address)16u, 100ULL, 0ULL};
+    unsigned long long count = 0ULL;
+    int stopped = krep_shard_begun(path, 1u, &error) && !krep_shard_appended(path, &nowhere, &error);
+    stopped = stopped && !krep_shard_resumed(path, EMBED_NULL, EMBED_NULL, 0ULL, &count, &error);
+    stopped = stopped && !krep_shard_ended(path, 1, &error) && check_walk(path, 2u, two, KREP_SHARD_WHOLE);
+    stopped = stopped && krep_shard_resumed(path, EMBED_NULL, EMBED_NULL, 0ULL, &count, &error) && (count == 2ULL);
+    check("a new shard whose push failed holds its place in the write until its end",
+          stopped && krep_shard_ended(path, 1, &error) && check_walk(path, 2u, two, KREP_SHARD_WHOLE));
     check("a shard whose write failed takes no part and has no end",
           !krep_shard_begun(gone, 1u, &error) && !check_pushed(gone, 0u) && !krep_shard_ended(gone, 1, &error));
 }

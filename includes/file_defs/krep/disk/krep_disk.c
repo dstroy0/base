@@ -5,9 +5,9 @@
 // write goes beside its place and to the device, and then into its place. The names of its folder go to the device
 // after it.
 //
-// Each read goes past the cache of the system and reads what the device holds. A check that reads a file back
-// thus checks the file that stays. The file sits in a folder of its own, since every build that globs krep's folder
-// links the body of qry
+// Each read of a file, a part or a head goes past the cache of the system and reads what the device holds. The walk of
+// a shard's tags alone reads through the cache (krep_io.c). A check that reads a file back thus checks the file that
+// stays. The file sits in a folder of its own, since every build that globs krep's folder links the body of qry
 #include "krep_disk.h"
 #include "../krep_internal.h"
 #include "base/whole_file/whole_file.h"

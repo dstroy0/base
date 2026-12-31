@@ -3,6 +3,7 @@
 // krep_sections.c: the crystal, side, history, bodies and forms
 #include "formats/side_cells.h"
 #include "krep_internal.h"
+#include "krep_store.h"
 #include "memoria_operor/memoria_operor.h"
 #include "platform/platform.h"
 
@@ -19,7 +20,19 @@ int krep_crystal_head(const char *path, EngineStream *stream, EngineSignum *root
     EMBED_CALL(memor.set, MemoriaCfg, .dst = stream, .bytes = EMBED_SIZEOF(*stream), .val = 0);
     unsigned long long head[KREP_CRYSTAL_HEAD_WORDS];
     KrepFileRead crystal;
-    (void)krep_file_taken(&crystal, path);
+    // The head and the root after it are at the start of the file. A store that keeps its files on the disk reads those
+    // bytes alone, and one that keeps them whole gives the file
+    unsigned char bytes[KREP_HEAD_BYTES + KREP_CRYSTAL_HEAD_BYTES_MAX + EMBED_SIZEOF(EngineSignum)];
+    unsigned long long got = 0ULL;
+    if (krep_store_whole() != 0)
+    {
+        (void)krep_file_taken(&crystal, path);
+    }
+    else
+    {
+        const int there = krep_store_read_at(path, 0ULL, bytes, EMBED_SIZEOF(bytes), &got) != 0;
+        crystal = (KrepFileRead){there ? bytes : EMBED_NULL, got, 0ULL, KREP_READ_STORE};
+    }
     int ok = krep_crystal_head_from(path, &crystal, EMBED_NULL, stream, head, error);
     if (ok && (root != EMBED_NULL))
     {
