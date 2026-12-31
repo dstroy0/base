@@ -17,13 +17,17 @@ EXACT_TYPES_INTEGERS=("$PLATFORM_EXPORT"/base/exact_types/integers/exact_integer
     "$EXACT_TYPES_TOP"/integers/exact_integer_{decimal,hash,line}.c)
 EXACT_TYPES_RECORD=("$EXACT_TYPES_TOP/integers/exact_record/exact_record.c")
 
-# the platform of a library: the pool, the owners, and the calls into the system (platform.sh). The process that loads
-# the library runs the process stage, platform_open of platform.h, before its first call into it
-EXACT_TYPES_PLATFORM_LIBRARY=("$PLATFORM_EXPORT/platform/platform_pool.c" "$PLATFORM_EXPORT/platform/platform_file.c" "${PLATFORM_SYSTEM[@]}")
+# what the platform of a library and that of a program share: the pool, the owners, and the calls into the system
+# (platform.sh)
+EXACT_TYPES_PLATFORM_CALLS=("$PLATFORM_EXPORT/platform/platform_pool.c" "$PLATFORM_EXPORT/platform/platform_file.c" "${PLATFORM_SYSTEM[@]}")
+# The platform of a library. The process that loads the library runs the process stage, platform_open of platform.h,
+# before its first call into it. On Linux it has a start of its own (linux_library.c), and the library compiles with
+# PLATFORM_LINUX_LIBRARY_WORDS and links with PLATFORM_LINUX_LIBRARY_LINK
+EXACT_TYPES_PLATFORM_LIBRARY=("${EXACT_TYPES_PLATFORM_CALLS[@]}" "${PLATFORM_LINUX_LIBRARY[@]+"${PLATFORM_LINUX_LIBRARY[@]}"}")
 
-# the platform of a program: main and the process stage, and the platform of a library. A program that links them
+# the platform of a program: main and the process stage, and the calls that a library has too. A program that links them
 # defines program_main (platform.h) and no main
-EXACT_TYPES_PLATFORM=("$PLATFORM_EXPORT/platform/platform_process.c" "${EXACT_TYPES_PLATFORM_LIBRARY[@]}"
+EXACT_TYPES_PLATFORM=("$PLATFORM_EXPORT/platform/platform_process.c" "${EXACT_TYPES_PLATFORM_CALLS[@]}"
     "${PLATFORM_LINUX_PROGRAM[@]+"${PLATFORM_LINUX_PROGRAM[@]}"}")
 
 # the cellblock of MMgr, which the platform places. It calls the hooks that the platform defines. A build keeps it out
@@ -298,6 +302,9 @@ exact_types_link_words()
 # among them compiles in both passes with the caller's EXACT_TYPES_PROGRAM_FLAGS. An object, a library or a word of
 # the link goes to the host link as it is. The device link of each architecture takes the cubins of the objects, and
 # writes <stem>.sm_<arch>.cubin beside the program. 0, or 1 where a source did not compile or a link failed
+#
+# A program of Linux is static, and it opens no driver. A caller that sets EXACT_TYPES_DRIVER=1 gets a program that
+# links the driver of the GPU (PLATFORM_LINUX_DRIVER_LINK). The call fails where the machine has no driver to link
 exact_types_split_link()
 {
     local program="$1"
@@ -305,11 +312,22 @@ exact_types_split_link()
     local sources=()
     local items=()
     local item
+    local driver=""
+    if [[ "${EXACT_TYPES_DRIVER:-0}" = 1 ]] && [[ "$(uname -s)" = Linux ]]; then
+        [[ -n "$PLATFORM_LINUX_DRIVER" ]] || { echo "  build failed: this machine has no libcuda.so.1 and no stub of it"; return 1; }
+        driver=1
+        for item in "${PLATFORM_LINUX_DRIVER_LINK[@]}"; do
+            case "$item" in
+            -no*) items+=(-Xcompiler "$item") ;;
+            *) items+=("$item") ;;
+            esac
+        done
+    fi
     for item in "$@"; do
         case "$item" in
         *.cu) sources+=("$item") ;;
         # the static link of Linux with no C library is the host compiler's, and nvcc passes it on through -Xcompiler
-        -nostdlib | -static) items+=(-Xcompiler "$item") ;;
+        -nostdlib | -static) [[ -n "$driver" ]] || items+=(-Xcompiler "$item") ;;
         *) items+=("$item") ;;
         esac
     done

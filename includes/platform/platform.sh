@@ -77,11 +77,23 @@ esac
 # stack protector, which a gcc of a distribution adds by default. Its failure is a call into the C library
 #
 # PLATFORM_LINUX_LINK links a static program, and it opens no library. No build takes PLATFORM_LINUX_DRIVER_LINK by
-# itself. A program that opens the driver of the GPU names it. That program links the C library for the loader and the
-# threads alone, and it keeps its own entry. It gives the driver the string shim of MMgr.
+# itself. A program that calls the driver of the GPU asks for it. That program names libcuda.so.1 and no other library,
+# and so it does not start on a machine without the driver. It gives the driver the string shim of MMgr.
 #
-# The names of the loader are weak (linux_loader.c). Some linkers drop a library that no strong name needs, and one word
-# below stops that. The program nvcc cuts the word after -Xcompiler at each comma, and thus no word here has a comma
+# PLATFORM_LINUX_DRIVER is the path of the driver, or of the stub of the CUDA toolkit. It is empty where the machine
+# has neither, and the words of the link are then empty too. The driver loads the C library for itself, and the linker
+# thus leaves the names of the driver's own needs alone. Some linkers drop a library whose names no object needs, and one
+# word stops that.
+#
+# The program nvcc cuts the word after -Xcompiler at each comma, and thus no word here has a comma.
+#
+# PLATFORM_LINUX_LIBRARY has the start of the platform inside a shared library, in place of PLATFORM_LINUX_PROGRAM. The
+# words of its compile and of its link follow. The map hides the names of the string shim from the program that loads
+# the library
+PLATFORM_LINUX_LIBRARY=()
+PLATFORM_LINUX_LIBRARY_WORDS=()
+PLATFORM_LINUX_LIBRARY_LINK=()
+PLATFORM_LINUX_DRIVER=""
 PLATFORM_LINUX_WORDS=()
 PLATFORM_LINUX_LINK=()
 PLATFORM_LINUX_DRIVER_LINK=()
@@ -93,8 +105,22 @@ Linux)
     *) ;;
     esac
     PLATFORM_LINUX_LINK=(-nostdlib -static)
-    PLATFORM_LINUX_DRIVER_LINK=(-nostartfiles -nodefaultlibs -no-pie -Xlinker --export-dynamic -Xlinker --undefined=memcpy
-        -Xlinker --no-as-needed -ldl -lpthread -lc)
+    for platform_word in /usr/lib/wsl/lib/libcuda.so.1 "/usr/lib/$(uname -m)-linux-gnu/libcuda.so.1" /usr/lib64/libcuda.so.1 \
+        "$(dirname "$(command -v nvcc 2> /dev/null || echo /none/nvcc)")/../lib64/stubs/libcuda.so"; do
+        if [[ -z "$PLATFORM_LINUX_DRIVER" ]] && [[ -f "$platform_word" ]]; then
+            PLATFORM_LINUX_DRIVER="$platform_word"
+        fi
+    done
+    unset platform_word
+    if [[ -n "$PLATFORM_LINUX_DRIVER" ]]; then
+        PLATFORM_LINUX_DRIVER_LINK=(-nostdlib -no-pie -Xlinker --export-dynamic -Xlinker --undefined=memcpy
+            -Xlinker --allow-shlib-undefined -Xlinker --no-as-needed -Xlinker "$PLATFORM_LINUX_DRIVER")
+    fi
+    PLATFORM_LINUX_LIBRARY=("$PLATFORM_EXPORT/platform/posix/linux/linux_library.c"
+        "$PLATFORM_DEPS/mmgr/src/config/mmgr_string_shim.c")
+    PLATFORM_LINUX_LIBRARY_WORDS=(-fPIC -ftls-model=initial-exec "${PLATFORM_LINUX_WORDS[@]}")
+    PLATFORM_LINUX_LIBRARY_LINK=(-shared -nostdlib -Xlinker -z -Xlinker defs
+        -Xlinker "--version-script=$PLATFORM_TOP/posix/linux/linux_library.map")
     ;;
 *) ;;
 esac
@@ -123,7 +149,6 @@ if [[ -n "${ORIOR_COVERAGE:-}" ]] && [ "$(uname -s)" = Linux ]; then
     PLATFORM_LINUX_WORDS+=("${PLATFORM_COVERAGE_WORDS[@]}")
     PLATFORM_LINUX_PROGRAM+=("$PLATFORM_TOP/posix/linux/linux_gcc_gcov.c")
     PLATFORM_LINUX_LINK+=(-lgcov)
-    PLATFORM_LINUX_DRIVER_LINK+=(-lgcov)
 fi
 # The same words for the host compiler that nvcc runs, each one passed to it through -Xcompiler. An nvcc line that
 # compiles host code takes them, and its atomics and its math call into no library. The program nvcc runs the host
