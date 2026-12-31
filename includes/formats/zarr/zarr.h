@@ -251,7 +251,7 @@ extern "C"
 
     // The writer begun over `side` with `sink` and its `context`, or EMBED_NULL where the writer only checks. The
     // writer's image is the first that has a chunk, and each next image is the next that has one. 0, or -1 with the
-    // error set. A chunk whose record does not read is an error
+    // error set. A chunk whose record does not read is an error. A begin that failed holds no table
     long zarr_shard_begun(ZarrShardWriter *writer, const EngineSideBytes *side, ZarrShardSink sink, void *context,
                           EngineError *error);
 

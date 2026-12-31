@@ -1472,6 +1472,11 @@ long zarr_shard_begun(ZarrShardWriter *writer, const EngineSideBytes *side, Zarr
         return (long)ZARR_ERROR;
     }
     const int ok = zarr_shard_crystals_tabled(writer, error) && zarr_shard_open_tabled(writer, error);
+    if (!ok)
+    {
+        // a begin that failed keeps no table
+        zarr_shard_released(writer);
+    }
     zarr_shard_image_at(writer, 0ULL);
     return ok ? 0L : (long)ZARR_ERROR;
 }
