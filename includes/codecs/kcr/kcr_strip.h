@@ -628,7 +628,7 @@ KCR_CORE void kcr_strip_rows_contexts(const KcrBand *band, const KcrStripRows *r
     near.north_west = ((y > 0ULL) && (x > 0ULL)) ? rows->north[x - 1ULL] : 0;
     near.north_east = ((y > 0ULL) && ((x + 1ULL) < width)) ? rows->north[x + 1ULL] : 0;
     near.north2 = (y > 1ULL) ? rows->north2[x] : 0;
-    near.before = (rows->t > 0ULL) ? rows->before[x] : 0;
+    near.before = (rows->before != 0) ? rows->before[x] : 0;
     near.parent_ok = band->parent_ok;
     near.parent = (band->parent_ok != 0) ? kcr_magnitude(rows->parent[kcr_parent_column(band, x)]) : 0ULL;
     near.previous = (rows->previous != 0) ? kcr_magnitude(rows->previous[x]) : 0ULL;
