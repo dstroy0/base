@@ -2,9 +2,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 # The copies of a text whose bytes are the text's own length, each one kept to the room of the place it goes to.
 #
-# A copy here is memor.cpy, and its bytes count the text with cellul.len under the pool's whole size, POOL_BYTES.
-# That count has no bound but the text's own end. Thus such a copy is sound only where the place holds the text. The
-# length counts either in the copy's bytes or in a name that the function sets to it before.
+# A copy here is memor.cpy, and its bytes count the text with cellul.len up to its terminator. The cap of that count is
+# POOL_BYTES, the pool's whole size, or PLATFORM_TEXT_TO_TERMINATOR. Such a count has no bound but the text's own end.
+# Thus such a copy is sound only where the place holds the text. The length counts either in the copy's bytes or in a
+# name that the function sets to it before.
+#
+# A call has two forms: a record as &(MemoriaCfg){...}, and the words after MemoriaCfg in EMBED_CALL. SAMPLE holds one
+# copy in each form with each cap. Each run reads it first, and ends where it does not find every one of them.
+#
+# The run reads the .c sources alone. A copy in a header or in a .cu source has no row and no check here.
 #
 # clang's own reading of each file gives the type of the place and of the text. An array that goes into an array no
 # smaller passes. A literal that its place holds passes too. Every other copy needs a row of bounds_read.tsv. The row
@@ -43,12 +49,33 @@ while (ROOT != os.path.dirname(ROOT)) and not os.path.isfile(os.path.join(ROOT, 
 TREES = ("includes",)
 READ = os.path.join(ROOT, "utils", "maint", "source", "bounds_read.tsv")
 DATABASE = os.path.join(ROOT, "build", "bounds", "compile_commands.json")
-START = re.compile(r"memor\.cpy\(\s*&\(MemoriaCfg\)\s*\{")
+START = re.compile(r"memor\.cpy(?:\(\s*&\(MemoriaCfg\)\s*\{|\s*,\s*MemoriaCfg\s*,)")
 FIELD = re.compile(r"\.(dst|src|bytes)\s*=\s*")
-UNBOUNDED = re.compile(r"cellul\.len\(\s*&\(CatenaFinitaCfg\)\s*\{[^{}]*\.cap\s*=\s*POOL_BYTES")
-HEAD = re.compile(r"^(?:static |EMBED_INLINE )?(?:const )?[A-Za-z_][\w ]*?\**\s*\**(\w+)"
-                  r"\((?:const )?[\w ]+\*?\s*\w*\)\s*$", re.M)
+UNBOUNDED = re.compile(r"cellul\.len(?:\(\s*&\(CatenaFinitaCfg\)\s*\{|\s*,\s*CatenaFinitaCfg\s*,)[^{};]*"
+                       r"\.cap\s*=\s*(?:POOL_BYTES|PLATFORM_TEXT_TO_TERMINATOR)")
+# the head of a function up to the brace of its body, on one line or on more
+HEAD = re.compile(r"^(?:static |EMBED_INLINE )*(?:const )?[A-Za-z_][\w ]*?\**\s*\**(\w+)\([^;{}]*\)\s*\{", re.M)
 CEILING = re.compile(r"^# unread ceiling: (\d+)$")
+
+# One copy in each form with each cap, its count in the copy or in a name before it. The last copy has a bound.
+SAMPLE = "\n".join((
+    "static void sample(const Args *args)",
+    "{",
+    "    memor.cpy(&(MemoriaCfg){.dst = args->one, .src = args->text,",
+    "                            .bytes = cellul.len(&(CatenaFinitaCfg){.src = args->text, .cap = POOL_BYTES}) + 1u});",
+    "    const embed_word two = cellul.len(&(CatenaFinitaCfg){.src = args->text, .cap = PLATFORM_TEXT_TO_TERMINATOR});",
+    "    memor.cpy(&(MemoriaCfg){.dst = args->two, .src = args->text, .bytes = two});",
+    "    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = args->three, .src = args->text,",
+    "               .bytes = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = args->text, .cap = POOL_BYTES));",
+    "    const embed_word four =",
+    "        EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = args->text, .cap = PLATFORM_TEXT_TO_TERMINATOR);",
+    "    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = args->four, .src = args->text, .bytes = four + 1u);",
+    "    const embed_word five = EMBED_CALL(cellul.len, CatenaFinitaCfg, .src = args->text, .cap = args->room);",
+    "    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = args->five, .src = args->text, .bytes = five);",
+    "}",
+    "",
+))
+SAMPLE_FOUND = ["args->one", "args->two", "args->three", "args->four"]
 CALLER = re.compile(r"\bcall(?:er|ers|s)\b", re.I)
 SOURCE = re.compile(r"\b(\w+\.c)\b")
 
@@ -59,12 +86,12 @@ def squash(text):
 
 
 def balanced(text, at):
-    """the text from `at`, just past an opening brace, to the brace that closes it"""
+    """the text from `at`, just past the opening of a record, to the bracket that closes it"""
     depth = 1
     for end in range(at, len(text)):
-        if text[end] == "{":
+        if text[end] in "({[":
             depth += 1
-        elif text[end] == "}":
+        elif text[end] in ")}]":
             depth -= 1
             if depth == 0:
                 return text[at:end]
@@ -119,8 +146,30 @@ def unbounded(bytes_text, body):
     return False
 
 
+def copies_in(path, text):
+    """each copy of one file whose bytes count a text without bound: its line, function, place, text and order in it"""
+    found = []
+    seen = {}
+    for match in START.finditer(text):
+        copy = fields(balanced(text, match.end()))
+        if not {"dst", "src", "bytes"} <= set(copy):
+            continue
+        function, start, static = function_of(text, match.start())
+        if not unbounded(copy["bytes"], text[start:match.start()]):
+            continue
+        key = (function, squash(copy["dst"]), squash(copy["src"]))
+        seen[key] = seen.get(key, 0) + 1
+        # The function's text from its head to the copy's end, its white space left out. A read of the copy rests on it,
+        # since a check that bounds the copy comes before it
+        end = text.find(";", match.end())
+        digest = hashlib.sha256(squash(text[start:end]).encode("utf-8")).hexdigest()[:16]
+        found.append({"path": path, "line": text.count("\n", 0, match.start()) + 1, "function": function,
+                      "dst": copy["dst"], "src": copy["src"], "order": seen[key], "digest": digest, "static": static})
+    return found
+
+
 def candidates():
-    """each copy whose bytes count a text without bound: its file, line, function, place, text and order in it"""
+    """each such copy of every source under TREES"""
     found = []
     for tree in TREES:
         for folder, folders, names in os.walk(os.path.join(ROOT, tree)):
@@ -130,23 +179,7 @@ def candidates():
                     continue
                 path = os.path.relpath(os.path.join(folder, name), ROOT).replace(os.sep, "/")
                 text = open(os.path.join(ROOT, path), encoding="utf-8", errors="replace").read()
-                seen = {}
-                for match in START.finditer(text):
-                    copy = fields(balanced(text, match.end()))
-                    if not {"dst", "src", "bytes"} <= set(copy):
-                        continue
-                    function, start, static = function_of(text, match.start())
-                    if not unbounded(copy["bytes"], text[start:match.start()]):
-                        continue
-                    key = (function, squash(copy["dst"]), squash(copy["src"]))
-                    seen[key] = seen.get(key, 0) + 1
-                    # The function's text from its head to the copy's end, its white space left out. A read of the
-                    # copy rests on it, since a check that bounds the copy comes before it
-                    end = text.find(";", match.end())
-                    digest = hashlib.sha256(squash(text[start:end]).encode("utf-8")).hexdigest()[:16]
-                    found.append({"path": path, "line": text.count("\n", 0, match.start()) + 1, "function": function,
-                                  "dst": copy["dst"], "src": copy["src"], "order": seen[key], "digest": digest,
-                                  "static": static})
+                found += copies_in(path, text)
     return found
 
 
@@ -211,7 +244,7 @@ def typed(job):
     done = set()
     for cursor in unit.cursor.walk_preorder():
         start = cursor.extent.start
-        if (start.file is None) or (os.path.normpath(start.file.name) != os.path.join(ROOT, path)):
+        if (start.file is None) or (os.path.normpath(start.file.name) != os.path.normpath(os.path.join(ROOT, path))):
             continue
         copy = lines.get(start.line)
         if (copy is None) or (cursor.kind != cindex.CursorKind.CALL_EXPR) or (start.line in done):
@@ -272,6 +305,10 @@ def main():
     parser.add_argument("--rows", action="store_true", help="print a row for each copy that has none")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="the files read at once")
     args = parser.parse_args()
+    sampled = [copy["dst"] for copy in copies_in("the sample", SAMPLE)]
+    if sampled != SAMPLE_FOUND:
+        print("bounds_check: the check does not see every form of a copy: it found %s of %s in its sample" % (sampled, SAMPLE_FOUND))
+        return 1
     found = candidates()
     flags = database()
     by_file = {}
