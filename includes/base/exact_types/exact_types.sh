@@ -331,10 +331,11 @@ exact_types_bare_built()
     [[ "${#PLATFORM_WINDOWS_PROGRAM[@]}" -gt 0 ]] || return 0
     local clang
     clang="$(toolchain_where llvm clang)" || { echo "  build failed: a program with no C runtime needs clang"; return 1; }
-    mkdir -p "$1"
+    local folder="$1"
+    mkdir -p "$folder"
     local source
     for source in "${PLATFORM_WINDOWS_PROGRAM[@]}"; do
-        EXACT_TYPES_BARE_OBJECTS+=("$1/$(basename "$source" .c).obj")
+        EXACT_TYPES_BARE_OBJECTS+=("$folder/$(basename "$source" .c).obj")
         "$clang" --target=x86_64-pc-windows-msvc -std=c11 -O2 -c -fno-lto "${EXACT_TYPES_FLAGS[@]}" \
             -o "${EXACT_TYPES_BARE_OBJECTS[-1]}" "$source" || return 1
     done
