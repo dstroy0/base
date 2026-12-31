@@ -178,7 +178,8 @@ int krep_file_taken(KrepFileRead *read, const char *path)
 {
     read->at = 0ULL;
     read->size = 0ULL;
-    return krep_store_taken(path, &read->bytes, &read->size, &read->mapped);
+    read->cell = EMBED_NULL;
+    return krep_store_taken(path, read);
 }
 
 void krep_file_given(KrepFileRead *read)
@@ -187,11 +188,9 @@ void krep_file_given(KrepFileRead *read)
     {
         platform_file_unmapped(read->bytes, read->size);
     }
-    if (read->mapped == KREP_READ_CELL)
-    {
-        // Explicit cast gives the cell back through the pointer that the pool gave
-        platform_cell_released((void *)read->bytes, platform_place_g_program_owner);
-    }
+    // the cell of a read past the cache goes back through the pointer that the pool gave
+    platform_cell_released(read->cell, platform_place_g_program_owner);
+    read->cell = EMBED_NULL;
     read->bytes = EMBED_NULL;
 }
 
@@ -358,22 +357,22 @@ static const unsigned long long krep_no_base[KREP_CRYSTAL_HEAD_WORDS] = {0ULL};
 static unsigned long long krep_head_mask(const unsigned long long head[KREP_CRYSTAL_HEAD_WORDS],
                                          const unsigned long long base[KREP_CRYSTAL_HEAD_WORDS])
 {
-    unsigned long long mask = 1ULL << KREP_HEAD_BITS;
+    unsigned long long head_mask = 1ULL << KREP_HEAD_BITS;
     for (unsigned int word = 0u; word < KREP_CRYSTAL_HEAD_WORDS; word += 1u)
     {
-        mask |= (head[word] != base[word]) ? (1ULL << word) : 0ULL;
+        head_mask |= (head[word] != base[word]) ? (1ULL << word) : 0ULL;
     }
-    return mask;
+    return head_mask;
 }
 
 static unsigned long long krep_head_bytes(const unsigned long long head[KREP_CRYSTAL_HEAD_WORDS],
                                           const unsigned long long base[KREP_CRYSTAL_HEAD_WORDS])
 {
-    const unsigned long long mask = krep_head_mask(head, base);
-    unsigned long long bytes = krep_length_bytes(mask);
+    const unsigned long long head_mask = krep_head_mask(head, base);
+    unsigned long long bytes = krep_length_bytes(head_mask);
     for (unsigned int word = 0u; word < KREP_CRYSTAL_HEAD_WORDS; word += 1u)
     {
-        bytes += ((mask >> word) & 1ULL) ? krep_length_bytes(head[word]) : 0ULL;
+        bytes += ((head_mask >> word) & 1ULL) ? krep_length_bytes(head[word]) : 0ULL;
     }
     return bytes;
 }
@@ -381,11 +380,11 @@ static unsigned long long krep_head_bytes(const unsigned long long head[KREP_CRY
 static int krep_head_put(VerbaLinea *line, const unsigned long long head[KREP_CRYSTAL_HEAD_WORDS],
                          const unsigned long long base[KREP_CRYSTAL_HEAD_WORDS])
 {
-    const unsigned long long mask = krep_head_mask(head, base);
-    int ok = krep_length_put(line, mask);
+    const unsigned long long head_mask = krep_head_mask(head, base);
+    int ok = krep_length_put(line, head_mask);
     for (unsigned int word = 0u; ok && (word < KREP_CRYSTAL_HEAD_WORDS); word += 1u)
     {
-        ok = ((mask >> word) & 1ULL) ? krep_length_put(line, head[word]) : 1;
+        ok = ((head_mask >> word) & 1ULL) ? krep_length_put(line, head[word]) : 1;
     }
     return ok;
 }
@@ -396,15 +395,15 @@ static int krep_head_put(VerbaLinea *line, const unsigned long long head[KREP_CR
 static int krep_head_parsed(KrepFileRead *read, const unsigned long long base[KREP_CRYSTAL_HEAD_WORDS],
                             unsigned long long head[KREP_CRYSTAL_HEAD_WORDS])
 {
-    unsigned long long mask = 0ULL;
-    int ok = krep_number_read(read, &mask) && ((mask >> KREP_CRYSTAL_HEAD_WORDS) == 0ULL) &&
-             (((mask >> KREP_HEAD_BITS) & 1ULL) != 0ULL);
+    unsigned long long head_mask = 0ULL;
+    int ok = krep_number_read(read, &head_mask) && ((head_mask >> KREP_CRYSTAL_HEAD_WORDS) == 0ULL) &&
+             (((head_mask >> KREP_HEAD_BITS) & 1ULL) != 0ULL);
     for (unsigned int word = 0u; ok && (word < KREP_CRYSTAL_HEAD_WORDS); word += 1u)
     {
         head[word] = base[word];
-        ok = ((mask >> word) & 1ULL) ? krep_number_read(read, &head[word]) : 1;
+        ok = ((head_mask >> word) & 1ULL) ? krep_number_read(read, &head[word]) : 1;
     }
-    return ok && (mask == krep_head_mask(head, base));
+    return ok && (head_mask == krep_head_mask(head, base));
 }
 
 // A crystal file opens with the k-file's head and holds all four roots. A shard's crystal has neither, as the shard
@@ -809,7 +808,7 @@ static int krep_members_decoded(KrepFileRead *read, const unsigned long long hea
     const unsigned long long raw = (8ULL * krep_member_words(leaves)) + names + bytes;
     unsigned char *const laid = (unsigned char *)platform_cell_taken(
         (embed_word)raw + 1u, platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
-    KrepFileRead members = {laid, raw, 0ULL, 0};
+    KrepFileRead members = {laid, raw, 0ULL, 0, EMBED_NULL};
     const int ok =
         KREP_CHECK(laid != EMBED_NULL, &laid, error, ENGINE_ERROR_RESOURCE) &&
         KREP_CHECK(kcr_bytes_decode(&read->bytes[read->at], length, laid, raw) != 0, read, error, ENGINE_ERROR_LOGIC) &&
@@ -984,7 +983,7 @@ static int krep_shard_tags_read(PlatformFile *file, unsigned long long at, unsig
     const unsigned long long whole = (size - at) / KSH_TAG_BYTES;
     // Explicit cast holds a count of 2 tags at most
     const embed_word held = (embed_word)((whole < 2ULL) ? whole : 2ULL);
-    KrepFileRead read = {tags, held * KSH_TAG_BYTES, 0ULL, 0};
+    KrepFileRead read = {tags, held * KSH_TAG_BYTES, 0ULL, 0, EMBED_NULL};
     EMBED_CALL(memor.set, MemoriaCfg, .dst = words, .bytes = KREP_SHARD_PAIR_WORDS * EMBED_SIZEOF(*words), .val = 0);
     // Explicit cast gives the seek the place in its type, and a file's size fits it
     return (held == 0u) || ((platform_file_seek(file, (long long)at, PLATFORM_FILE_FROM_START) == 0) &&
@@ -1022,7 +1021,7 @@ int krep_shard_walked(const char *path, unsigned int *parent, KrepShardPart *par
     unsigned char head[KREP_HEAD_BYTES + (4u * KSH_HEAD_LIMBS)];
     unsigned long long size = 0ULL;
     unsigned int limbs[KSH_HEAD_LIMBS] = {0u, 0u};
-    KrepFileRead read = {head, EMBED_SIZEOF(head), 0ULL, 0};
+    KrepFileRead read = {head, EMBED_SIZEOF(head), 0ULL, 0, EMBED_NULL};
     int ok = KREP_CHECK(krep_store_whole() == 0, &path, error, ENGINE_ERROR_REQUEST) &&
              KREP_IO(platform_file_size(path, &size) != 0, path, error);
     // one handle reads the head and each tag
@@ -1141,7 +1140,7 @@ int krep_shard_popped(const char *path, EngineError *error)
     unsigned char bytes[KSH_TAG_BYTES];
     unsigned long long tag[KSH_TAG_WORDS] = {0ULL, 0ULL, 0ULL, 0ULL};
     unsigned long long got = 0ULL;
-    KrepFileRead read = {bytes, KSH_TAG_BYTES, 0ULL, 0};
+    KrepFileRead read = {bytes, KSH_TAG_BYTES, 0ULL, 0, EMBED_NULL};
     const unsigned long long last = s_krep_shard.place - KSH_TAG_BYTES;
     const int ok =
         KREP_IO((krep_store_read_at(path, last, bytes, KSH_TAG_BYTES, &got) != 0) && (got == KSH_TAG_BYTES), path,
@@ -1188,6 +1187,6 @@ int krep_shard_part_head(const char *path, const KrepShardPart *part,
     unsigned long long got = 0ULL;
     const int read =
         KREP_IO((krep_store_read_at(path, part->at, bytes, reach, &got) != 0) && (got == reach), path, error);
-    KrepFileRead crystal = {bytes, got, 0ULL, 0};
+    KrepFileRead crystal = {bytes, got, 0ULL, 0, EMBED_NULL};
     return read && krep_crystal_head_from(path, &crystal, base, stream, head, error);
 }

@@ -34,7 +34,7 @@ int krep_crystal_head(const char *path, EngineStream *stream, EngineSignum *root
     {
         const int there =
             platform_file_size(path, &size) && (krep_store_read_at(path, 0ULL, bytes, EMBED_SIZEOF(bytes), &got) != 0);
-        crystal = (KrepFileRead){there ? bytes : EMBED_NULL, got, 0ULL, KREP_READ_STORE};
+        crystal = (KrepFileRead){there ? bytes : EMBED_NULL, got, 0ULL, KREP_READ_STORE, EMBED_NULL};
     }
     // the head gives the bytes of the whole crystal, and a file of another size holds another layout or a part of one
     int ok = krep_crystal_head_from(path, &crystal, EMBED_NULL, stream, head, error) &&
@@ -132,7 +132,7 @@ int krep_shard_base(const char *path, const KrepShardPart *parts, unsigned long 
     KrepShardPart head_part = parts[first];
     head_part.count = (head_part.count < KREP_CRYSTAL_HEAD_BYTES_MAX) ? head_part.count : KREP_CRYSTAL_HEAD_BYTES_MAX;
     unsigned char bytes[KREP_CRYSTAL_HEAD_BYTES_MAX];
-    KrepFileRead read = {bytes, head_part.count, 0ULL, 0};
+    KrepFileRead read = {bytes, head_part.count, 0ULL, 0, EMBED_NULL};
     const unsigned long long none[KREP_CRYSTAL_HEAD_WORDS] = {0ULL};
     EngineStream stream;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &stream, .bytes = EMBED_SIZEOF(stream), .val = 0);

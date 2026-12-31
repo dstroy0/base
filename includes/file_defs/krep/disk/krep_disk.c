@@ -38,12 +38,14 @@ int krep_store_written(const char *path, const void *bytes, unsigned long long s
            krep_folder_synced(path);
 }
 
-int krep_store_taken(const char *path, const unsigned char **bytes, unsigned long long *size, int *mapped)
+int krep_store_taken(const char *path, KrepFileRead *read)
 {
     // The cell takes one byte more, and a file of no bytes thus takes a cell too. The caller gives it back with
     // krep_file_given before its call returns: a cell of the temporary tier
-    *mapped = KREP_READ_CELL;
-    *bytes = EMBED_NULL;
+    read->mapped = KREP_READ_CELL;
+    read->bytes = EMBED_NULL;
+    read->cell = EMBED_NULL;
+    read->size = 0ULL;
     unsigned long long length = 0ULL;
     unsigned long long got = 0ULL;
     unsigned char *const cell =
@@ -54,11 +56,11 @@ int krep_store_taken(const char *path, const unsigned char **bytes, unsigned lon
     if ((cell == EMBED_NULL) || !platform_file_read_uncached(path, 0ULL, cell, length, &got) || (got != length))
     {
         platform_cell_released(cell, platform_place_g_program_owner);
-        *size = 0ULL;
         return 0;
     }
-    *bytes = cell;
-    *size = length;
+    read->cell = cell;
+    read->bytes = cell;
+    read->size = length;
     return 1;
 }
 

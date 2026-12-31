@@ -7,6 +7,8 @@
 #ifndef KREP_STORE_H
 #define KREP_STORE_H
 
+#include "krep.h"
+
 #ifdef __cplusplus
 extern "C"
 {
@@ -15,11 +17,11 @@ extern "C"
     // the `size` bytes at `bytes` kept as the k-file at `path`: 1, or 0 where they did not all go
     int krep_store_written(const char *path, const void *bytes, unsigned long long size);
 
-    // The k-file at `path` taken for a read: its bytes into `*bytes` and their count into `*size`. `*mapped` takes the
-    // kind of the bytes. KREP_READ_MAPPED names a map of the disk's file, which platform_file_unmapped lets go.
-    // KREP_READ_CELL names a cell of the temporary tier, which platform_cell_released gives back. KREP_READ_STORE names
-    // bytes that the store holds. The result is 1, or 0 where the store holds no such file
-    int krep_store_taken(const char *path, const unsigned char **bytes, unsigned long long *size, int *mapped);
+    // The k-file at `path` taken into `read`: its bytes, their count and their kind. KREP_READ_MAPPED names a map of the
+    // disk's file, which platform_file_unmapped lets go. KREP_READ_CELL names a cell of the temporary tier at
+    // `read->cell`, which platform_cell_released gives back. KREP_READ_STORE names bytes that the store holds. The
+    // result is 1, or 0 where the store holds no such file
+    int krep_store_taken(const char *path, KrepFileRead *read);
 
     // `count` bytes of the file at `path`, from its byte `from` on, read into `out`. `*got` takes their count. arto's
     // body reads past the cache of the system, and it thus reads what the disk holds. The result is 1, or 0 where the

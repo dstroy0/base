@@ -14,15 +14,16 @@ int krep_store_written(const char *path, const void *bytes, unsigned long long s
     return qry_member_written(path, bytes, size) != 0ULL;
 }
 
-int krep_store_taken(const char *path, const unsigned char **bytes, unsigned long long *size, int *mapped)
+int krep_store_taken(const char *path, KrepFileRead *read)
 {
-    *mapped = (qry_member_run() == EMBED_NULL) ? KREP_READ_MAPPED : KREP_READ_STORE;
-    if (*mapped == KREP_READ_MAPPED)
+    read->cell = EMBED_NULL;
+    read->mapped = (qry_member_run() == EMBED_NULL) ? KREP_READ_MAPPED : KREP_READ_STORE;
+    if (read->mapped == KREP_READ_MAPPED)
     {
-        *bytes = platform_file_mapped(path, size);
-        return *bytes != EMBED_NULL;
+        read->bytes = platform_file_mapped(path, &read->size);
+        return read->bytes != EMBED_NULL;
     }
-    return qry_member_file_blob(path, bytes, size);
+    return qry_member_file_blob(path, &read->bytes, &read->size);
 }
 
 int krep_store_read_at(const char *path, unsigned long long from, void *out, unsigned long long count,

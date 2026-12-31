@@ -43,6 +43,7 @@ extern "C"
         unsigned long long size;    // The bytes at bytes.
         unsigned long long at;      // The place of the next read.
         int mapped;                 // KREP_READ_STORE, KREP_READ_MAPPED or KREP_READ_CELL.
+        unsigned char *cell;        // The cell of a read past the cache [OWNS], or EMBED_NULL for any other read.
     } KrepFileRead;
 
     // The write of a k-file of `bytes` bytes begun. The result is 1, or 0 where the pool cannot meet its cell
