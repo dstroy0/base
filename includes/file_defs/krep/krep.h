@@ -160,20 +160,26 @@ extern "C"
     // 0 with the error set
     int krep_shard_begun(const char *path, unsigned int parent, EngineError *error);
 
-    // `part` after the parts before it, its start tag first: its kind and its bytes. 1, or 0 with the error set
+    // `part` pushed after the parts before it: its tag, its bytes and its tag again (ksh.h). 1, or 0 with the error set
     int krep_shard_appended(const char *path, const KrepShardPart *part, EngineError *error);
 
-    // Where `whole` is 1, the shard's end tag after its last part, which stops the shard. A shard that the store seals
-    // then goes into its place with its seal. Where `whole` is 0, the call takes such a shard and its seal away, and
+    // The end of the shard's write. Where `whole` is 1, a shard that the store seals goes into its place with its seal.
+    // Where `whole` is 0, the call takes such a shard and its seal away, and
     // the caller removes any shard at the path. 1, or 0 with the error set where `whole` was 1
     int krep_shard_ended(const char *path, int whole, EngineError *error);
 
     // The parts of the shard at `path`, found from its head and its tags alone, each read by its place in the file. A
     // reader then holds one part at a time and never the whole shard. `*count` takes the count of parts, and `parts`
     // takes up to `capacity` of them: EMBED_NULL and 0 count them alone. `*parent` takes the parent's format where
-    // `parent` is not EMBED_NULL. The end tag must end the file. 1, or 0 with the error set
+    // `parent` is not EMBED_NULL. The last part must end the file. 1, or 0 with the error set
     int krep_shard_indexed(const char *path, unsigned int *parent, KrepShardPart *parts, unsigned long long capacity,
                            unsigned long long *count, EngineError *error);
+
+    // The same parts of a shard, where its last push stopped at any byte or went whole. `*end` takes the place after
+    // the last whole part, and the file ends there where no push stopped. A tag that the disk damaged also ends the
+    // walk. A reader that needs the whole shard thus calls krep_shard_indexed. 1, or 0 with the error set
+    int krep_shard_walked(const char *path, unsigned int *parent, KrepShardPart *parts, unsigned long long capacity,
+                          unsigned long long *count, unsigned long long *end, EngineError *error);
 
     // the bytes of `part`, from krep_shard_indexed, read into `out`, which has room for its count. 1, or 0 with the
     // error set

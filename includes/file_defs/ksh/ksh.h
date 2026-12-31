@@ -15,30 +15,41 @@
 
 // A shard of one parent's crystals. A parent of many images keeps each image as a lattice of its own. A lift across
 // two images of other scenes costs bytes and gains none. The shard holds a crystal for each image in the
-// parent's order, then the parent's construction set. A start tag, the part's kind and its bytes, opens each part.
+// parent's order, then the parent's construction set.
 //
 // An image over the ingest's memory budget goes as a grid of square tiles, a crystal for each tile in row order. A
 // tile of one value throughout has no crystal: the construction set's grid record holds its value (fits.h,
 // tiff.h).
 //
-// An end tag stops the shard. The writer thus puts each part on the disk as it comes, and holds one part at a time.
+// The parts are a stack. A part is a tag, its bytes, and the same tag again. A tag has three words of 8 bytes, the low
+// byte first. They are the part's kind, the count of its bytes, and the place of the part in the file. A push thus
+// appends and changes no byte before it, and a pop takes the last part off. The shard has no end tag.
+//
+// A reader walks the tags from the head. A part can hold any bytes, a whole shard among them, and a push can stop at
+// any byte. The walk takes each part whole, and it never reads a tag inside one. The place of a part tells it from a
+// part of a shard inside it. arto holds the proofs (theory/noise_catalog/NoiseCatalog/Stack.lean).
+//
 // The head names the parent's format after the format word. A grid whose tiles are all constant has no crystal,
 // and the head alone then tells the bridge which format to write.
 //
 // The seal of a crystal in a shard holds its sample root and its stream root alone (KREP_CRYSTAL_SHARD_ROOTS). The
-// side root and the members root are the roots of the shard's one construction set. A reader computes them from the
-// last part before it checks the sample root, which seals them. Thus the shard holds no copy of them
-#define KSH_FORMAT_PARTS 6u
+// side root and the members root are the roots of the shard's one construction set. A reader computes them from that
+// part before it checks the sample root, which seals them. Thus the shard holds no copy of them
+#define KSH_FORMAT_PARTS 7u
 
 // the limbs of the head after the k-file's: the format word and the parent's format (KrepParent)
 #define KSH_HEAD_LIMBS 2u
 
-// the kinds of a shard's parts, and the end tag's kind
-#define KSH_PART_END 0u
+// The kinds of a shard's parts. The noise floor is the stochastic noise of the crystals. A change is one write to a
+// file of the parent
 #define KSH_PART_CRYSTAL 1u
 #define KSH_PART_CONSTRUCTION 2u
+#define KSH_PART_NOISE_FLOOR 3u
+#define KSH_PART_CHANGE 4u
+#define KSH_PART_LAST KSH_PART_CHANGE
 
-// the words of a tag: the part's kind and its bytes, 0 in the end tag
-#define KSH_TAG_WORDS 2u
+// the words of a tag and its bytes: the part's kind, the count of its bytes, and its place in the file
+#define KSH_TAG_WORDS 3u
+#define KSH_TAG_BYTES 24u
 
 #endif

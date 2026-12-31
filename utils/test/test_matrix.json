@@ -40,6 +40,17 @@
         "includes/formats/dicom"
       ]
     },
+    "krep_stack": {
+      "desc": "A shard as a stack of parts: each push, a push that stopped at any byte, a changed byte, and a part that lies inside another.",
+      "script": "utils/test/includes/file_defs/krep/krep_stack_check.sh",
+      "src": [
+        "+<../includes/file_defs/krep/*>",
+        "+<../includes/file_defs/ksh/*>"
+      ],
+      "tests": [
+        "includes/file_defs/krep"
+      ]
+    },
     "ksg": {
       "desc": "A file's seal against what ksg.h specifies.",
       "script": "utils/test/includes/file_defs/ksg/ksg_check.sh",
