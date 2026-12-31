@@ -53,6 +53,20 @@ ExactBoundsAnswer exact_bounds_fraction(const OriorExactInteger *part, const Ori
 ExactBoundsAnswer exact_bounds_root(const OriorExactInteger *part, const OriorExactInteger *whole, unsigned int bits,
                                     ExactBounds *bounds);
 
+// `bounds` at `bits` bits. At more bits both integers take the power of two, and they stay exact. At fewer bits the
+// lower goes to the floor and the upper to the integer at or above it. Thus the value stays between them. `made` can be
+// `bounds`
+ExactBoundsAnswer exact_bounds_at(const ExactBounds *bounds, unsigned int bits, ExactBounds *made);
+
+// The bounds of `left` plus `right`, and of `left` minus `right`, at the bits of the side with more. `made` can be a
+// side
+ExactBoundsAnswer exact_bounds_sum(const ExactBounds *left, const ExactBounds *right, ExactBounds *made);
+ExactBoundsAnswer exact_bounds_difference(const ExactBounds *left, const ExactBounds *right, ExactBounds *made);
+
+// The bounds of `left` times `right`, each of any sign, at the bits of the two sides added. exact_bounds_at takes them
+// to fewer bits. `made` can be a side
+ExactBoundsAnswer exact_bounds_product(const ExactBounds *left, const ExactBounds *right, ExactBounds *made);
+
 // The order of `left` to `right` into `order`. The two can have different bits. The side with fewer goes up to the bits
 // of the other, and EXACT_BOUNDS_WIDE says that it passes the width there. Bounds that touch at one integer are not
 // apart

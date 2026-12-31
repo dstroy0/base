@@ -5,17 +5,22 @@
 here are on the numbers. `Divide` proves that the division of the C gives the quotient and the rest that they use.
 
 - `step`, `rootLoop`. The loop of `bounds_integer_root`: Newton's step from a guess, while the step goes down.
-- `cross_le`, `le_step`, `square_le_of_stop`. No step goes below a number whose square is at or below the value, and
-  the square of the guess where the loop stops is at or below the value.
-- `rootLoop_spec`, `root_unique`. From a guess that no such number passes, the loop gives the one integer whose square
-  is at or below the value with the square of the next above it. A count of steps equal to the guess bounds the loop,
-  which the C does not need: each step but the last goes down.
+- `cross_le`, `le_step`, `square_le_of_stop`. No step goes below a number whose square is at or below the value.
+  The square of the guess where the loop stops is at or below the value too.
+- `rootLoop_spec`, `root_unique`. From a guess that no such number passes, the loop gives one integer. Its square is at
+  or below the value, and the square of the next integer is above it. A count of steps equal to the guess bounds the
+  loop, which the C does not need: each step but the last goes down.
 - `start_above`, `integer_root`. The first guess, 2 to half the bits of the value rounded up, is high enough for that.
 - `floor_above`, `floor_below`. The floor that `bounds_floor` gives, for a fraction of each sign.
 - `floor_square`, `root_lower`, `root_upper`, `root_exact`. The two sides of `exact_bounds_root`, as squares of the
   bounds against the fraction. The bounds are equal only where the fraction times `4 ^ bits` is their square.
 - `Values`, `below_sound`, `above_sound`, `equal_sound`. An order that `exact_bounds_order` gives is the order of the
   two values, for all values that the integers go into with their order.
+- `Numbers`, `integers`. Such values with a sum, an opposite and a product, and the integers as one case of them.
+- `sum_low`, `sum_high`, `difference_low`, `difference_high`. The two sides of `exact_bounds_sum` and
+  `exact_bounds_difference`.
+- `product_low`, `product_high`. The least and the greatest of the four products hold the product, for each sign.
+- `more_low`, `more_high`, `fewer_low`, `fewer_high`. The two sides of `exact_bounds_at`.
 -/
 
 namespace ExactTypes.Bounds
@@ -212,5 +217,149 @@ theorem equal_sound {x y : α} {a b : Int} (x_low : values.le (values.of a) x) (
   have same : a = b := by omega
   subst same
   exact values.antisymm (values.trans x_high y_low) (values.trans y_high x_low)
+
+/-! ## The sum, the difference and the product -/
+
+/-- `Values` with the sum, the opposite and the product. The real numbers are such values. -/
+structure Numbers (α : Type) extends Values α where
+  total : ∀ a b : α, le a b ∨ le b a
+  mono : ∀ {a b : Int}, a ≤ b → le (of a) (of b)
+  add : α → α → α
+  neg : α → α
+  mul : α → α → α
+  of_add : ∀ a b : Int, of (a + b) = add (of a) (of b)
+  of_neg : ∀ a : Int, of (-a) = neg (of a)
+  of_mul : ∀ a b : Int, of (a * b) = mul (of a) (of b)
+  mul_comm : ∀ a b : α, mul a b = mul b a
+  add_le : ∀ {a b c d : α}, le a b → le c d → le (add a c) (add b d)
+  neg_le : ∀ {a b : α}, le a b → le (neg b) (neg a)
+  mul_le : ∀ {a b c : α}, le (of 0) c → le a b → le (mul c a) (mul c b)
+  mul_ge : ∀ {a b c : α}, le c (of 0) → le a b → le (mul c b) (mul c a)
+  cancel : ∀ {p : Int} {a b : α}, 0 < p → le (mul (of p) a) (mul (of p) b) → le a b
+
+/-- The integers are such values, and thus no two rules of `Numbers` are against each other. -/
+def integers : Numbers Int where
+  le := (· ≤ ·)
+  trans := Int.le_trans
+  antisymm := Int.le_antisymm
+  of := id
+  strict := id
+  total := Int.le_total
+  mono := id
+  add := (· + ·)
+  neg := (- ·)
+  mul := (· * ·)
+  of_add _ _ := rfl
+  of_neg _ := rfl
+  of_mul _ _ := rfl
+  mul_comm := Int.mul_comm
+  add_le := Int.add_le_add
+  neg_le := Int.neg_le_neg
+  mul_le positive h := Int.mul_le_mul_of_nonneg_left h positive
+  mul_ge negative h := Int.mul_le_mul_of_nonpos_left negative h
+  cancel positive h := Int.le_of_mul_le_mul_left h positive
+
+variable {β : Type} (numbers : Numbers β)
+
+/-- `exact_bounds_sum`, one side: the lower bounds added are at or below the sum. The upper side is the same rule. -/
+theorem sum_low {x y : β} {a c : Int} (hx : numbers.le (numbers.of a) x) (hy : numbers.le (numbers.of c) y) :
+    numbers.le (numbers.of (a + c)) (numbers.add x y) := by
+  rw [numbers.of_add]
+  exact numbers.add_le hx hy
+
+theorem sum_high {x y : β} {b d : Int} (hx : numbers.le x (numbers.of b)) (hy : numbers.le y (numbers.of d)) :
+    numbers.le (numbers.add x y) (numbers.of (b + d)) := by
+  rw [numbers.of_add]
+  exact numbers.add_le hx hy
+
+/-- `exact_bounds_difference`: the lower bound takes off the upper bound of `y`, and the upper takes off its lower. -/
+theorem difference_low {x y : β} {a d : Int} (hx : numbers.le (numbers.of a) x) (hy : numbers.le y (numbers.of d)) :
+    numbers.le (numbers.of (a - d)) (numbers.add x (numbers.neg y)) := by
+  rw [Int.sub_eq_add_neg, numbers.of_add, numbers.of_neg]
+  exact numbers.add_le hx (numbers.neg_le hy)
+
+theorem difference_high {x y : β} {b c : Int} (hx : numbers.le x (numbers.of b)) (hy : numbers.le (numbers.of c) y) :
+    numbers.le (numbers.add x (numbers.neg y)) (numbers.of (b - c)) := by
+  rw [Int.sub_eq_add_neg, numbers.of_add, numbers.of_neg]
+  exact numbers.add_le hx (numbers.neg_le hy)
+
+/-- An integer times a value between `c` and `d` is at or above each integer at or below both products. -/
+theorem side_low {y : β} {a c d m : Int} (hc : numbers.le (numbers.of c) y) (hd : numbers.le y (numbers.of d))
+    (low : m ≤ a * c) (high : m ≤ a * d) : numbers.le (numbers.of m) (numbers.mul (numbers.of a) y) := by
+  rcases numbers.total (numbers.of 0) (numbers.of a) with h | h
+  · refine numbers.trans (numbers.mono low) ?_
+    rw [numbers.of_mul]
+    exact numbers.mul_le h hc
+  · refine numbers.trans (numbers.mono high) ?_
+    rw [numbers.of_mul]
+    exact numbers.mul_ge h hd
+
+/-- An integer times a value between `c` and `d` is at or below each integer at or above both products. -/
+theorem side_high {y : β} {a c d m : Int} (hc : numbers.le (numbers.of c) y) (hd : numbers.le y (numbers.of d))
+    (low : a * c ≤ m) (high : a * d ≤ m) : numbers.le (numbers.mul (numbers.of a) y) (numbers.of m) := by
+  rcases numbers.total (numbers.of 0) (numbers.of a) with h | h
+  · refine numbers.trans ?_ (numbers.mono high)
+    rw [numbers.of_mul]
+    exact numbers.mul_le h hd
+  · refine numbers.trans ?_ (numbers.mono low)
+    rw [numbers.of_mul]
+    exact numbers.mul_ge h hc
+
+/-- `exact_bounds_product`: the least of the four products is at or below the product of the two values. -/
+theorem product_low {x y : β} {a b c d m : Int} (ha : numbers.le (numbers.of a) x) (hb : numbers.le x (numbers.of b))
+    (hc : numbers.le (numbers.of c) y) (hd : numbers.le y (numbers.of d)) (ac : m ≤ a * c) (ad : m ≤ a * d)
+    (bc : m ≤ b * c) (bd : m ≤ b * d) : numbers.le (numbers.of m) (numbers.mul x y) := by
+  rw [numbers.mul_comm x y]
+  rcases numbers.total (numbers.of 0) y with h | h
+  · refine numbers.trans (side_low numbers hc hd ac ad) ?_
+    rw [numbers.mul_comm (numbers.of a) y]
+    exact numbers.mul_le h ha
+  · refine numbers.trans (side_low numbers hc hd bc bd) ?_
+    rw [numbers.mul_comm (numbers.of b) y]
+    exact numbers.mul_ge h hb
+
+/-- `exact_bounds_product`: the greatest of the four products is at or above the product of the two values. -/
+theorem product_high {x y : β} {a b c d m : Int} (ha : numbers.le (numbers.of a) x) (hb : numbers.le x (numbers.of b))
+    (hc : numbers.le (numbers.of c) y) (hd : numbers.le y (numbers.of d)) (ac : a * c ≤ m) (ad : a * d ≤ m)
+    (bc : b * c ≤ m) (bd : b * d ≤ m) : numbers.le (numbers.mul x y) (numbers.of m) := by
+  rw [numbers.mul_comm x y]
+  rcases numbers.total (numbers.of 0) y with h | h
+  · refine numbers.trans ?_ (side_high numbers hc hd bc bd)
+    rw [numbers.mul_comm (numbers.of b) y]
+    exact numbers.mul_le h hb
+  · refine numbers.trans ?_ (side_high numbers hc hd ac ad)
+    rw [numbers.mul_comm (numbers.of a) y]
+    exact numbers.mul_ge h ha
+
+/-! ## The bounds at other bits
+
+The value `x` is at the fewer bits, and the value at the more bits is `p` times `x` for a power of two `p`. -/
+
+/-- `exact_bounds_at` at more bits: both bounds times `p` hold `p` times the value. -/
+theorem more_low {x : β} {a p : Int} (positive : 0 < p) (h : numbers.le (numbers.of a) x) :
+    numbers.le (numbers.of (p * a)) (numbers.mul (numbers.of p) x) := by
+  rw [numbers.of_mul]
+  exact numbers.mul_le (numbers.mono (Int.le_of_lt positive)) h
+
+theorem more_high {x : β} {b p : Int} (positive : 0 < p) (h : numbers.le x (numbers.of b)) :
+    numbers.le (numbers.mul (numbers.of p) x) (numbers.of (p * b)) := by
+  rw [numbers.of_mul]
+  exact numbers.mul_le (numbers.mono (Int.le_of_lt positive)) h
+
+/-- `exact_bounds_at` at fewer bits: the floor of the lower bound over `p` is at or below the value. -/
+theorem fewer_low {x : β} {lower floor p : Int} (positive : 0 < p) (is_floor : p * floor ≤ lower)
+    (h : numbers.le (numbers.of lower) (numbers.mul (numbers.of p) x)) : numbers.le (numbers.of floor) x := by
+  refine numbers.cancel positive (numbers.trans ?_ h)
+  rw [← numbers.of_mul]
+  exact numbers.mono is_floor
+
+/-- `exact_bounds_at` at fewer bits: an integer whose product with `p` is at or above the upper bound is at or above the
+value. The floor of the upper bound is such an integer where the division has no rest. The next integer is one where
+it has a rest. -/
+theorem fewer_high {x : β} {upper above p : Int} (positive : 0 < p) (is_above : upper ≤ p * above)
+    (h : numbers.le (numbers.mul (numbers.of p) x) (numbers.of upper)) : numbers.le x (numbers.of above) := by
+  refine numbers.cancel positive (numbers.trans h ?_)
+  rw [← numbers.of_mul]
+  exact numbers.mono is_above
 
 end ExactTypes.Bounds

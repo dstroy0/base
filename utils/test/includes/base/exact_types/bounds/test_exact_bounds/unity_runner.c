@@ -20,6 +20,11 @@ extern void test_exact_bounds_order_is_unsettled_until_the_bits_suffice(void);
 extern void test_exact_bounds_root_is_exact_only_for_an_integer_square(void);
 extern void test_exact_bounds_order_of_bounds_that_touch(void);
 extern void test_exact_bounds_order_past_the_width_is_wide_and_leaves_the_order(void);
+extern void test_exact_bounds_at_more_and_at_fewer_bits(void);
+extern void test_exact_bounds_sum_and_difference_take_the_bits_of_the_side_with_more(void);
+extern void test_exact_bounds_product_holds_each_product_of_its_sides(void);
+extern void test_exact_bounds_product_of_a_root_holds_its_square(void);
+extern void test_exact_bounds_sums_and_products_past_the_width_are_wide_and_leave_the_result(void);
 
 
 /*=======Mock Management=====*/
@@ -115,25 +120,40 @@ static void run_test(UnityTestFunction func, const char* name, UNITY_LINE_TYPE l
       UNITY_PRINT_EOL();
       UnityPrint("  test_exact_bounds_order_past_the_width_is_wide_and_leaves_the_order");
       UNITY_PRINT_EOL();
+      UnityPrint("  test_exact_bounds_at_more_and_at_fewer_bits");
+      UNITY_PRINT_EOL();
+      UnityPrint("  test_exact_bounds_sum_and_difference_take_the_bits_of_the_side_with_more");
+      UNITY_PRINT_EOL();
+      UnityPrint("  test_exact_bounds_product_holds_each_product_of_its_sides");
+      UNITY_PRINT_EOL();
+      UnityPrint("  test_exact_bounds_product_of_a_root_holds_its_square");
+      UNITY_PRINT_EOL();
+      UnityPrint("  test_exact_bounds_sums_and_products_past_the_width_are_wide_and_leave_the_result");
+      UNITY_PRINT_EOL();
       return 0;
     }
     return parse_status;
   }
 #endif
   UnityBegin("utils/test/includes/base/exact_types/bounds/test_exact_bounds/test_exact_bounds.c");
-  run_test(test_exact_bounds_fraction_holds_a_fraction_between_two_integers, "test_exact_bounds_fraction_holds_a_fraction_between_two_integers", 58);
-  run_test(test_exact_bounds_fraction_takes_the_floor_below_zero, "test_exact_bounds_fraction_takes_the_floor_below_zero", 70);
-  run_test(test_exact_bounds_root_of_a_square_is_exact, "test_exact_bounds_root_of_a_square_is_exact", 83);
-  run_test(test_exact_bounds_root_of_a_square_with_no_place_at_its_bits_is_not_exact, "test_exact_bounds_root_of_a_square_with_no_place_at_its_bits_is_not_exact", 96);
-  run_test(test_exact_bounds_root_lies_between_two_squares, "test_exact_bounds_root_lies_between_two_squares", 104);
-  run_test(test_exact_bounds_refuse_what_has_no_value_and_leave_the_result, "test_exact_bounds_refuse_what_has_no_value_and_leave_the_result", 130);
-  run_test(test_exact_bounds_past_the_width_are_wide_and_leave_the_result, "test_exact_bounds_past_the_width_are_wide_and_leave_the_result", 143);
-  run_test(test_exact_bounds_order_settles_values_that_are_apart, "test_exact_bounds_order_settles_values_that_are_apart", 157);
-  run_test(test_exact_bounds_order_is_equal_for_one_exact_value_at_two_scales, "test_exact_bounds_order_is_equal_for_one_exact_value_at_two_scales", 168);
-  run_test(test_exact_bounds_order_is_unsettled_until_the_bits_suffice, "test_exact_bounds_order_is_unsettled_until_the_bits_suffice", 176);
-  run_test(test_exact_bounds_root_is_exact_only_for_an_integer_square, "test_exact_bounds_root_is_exact_only_for_an_integer_square", 190);
-  run_test(test_exact_bounds_order_of_bounds_that_touch, "test_exact_bounds_order_of_bounds_that_touch", 207);
-  run_test(test_exact_bounds_order_past_the_width_is_wide_and_leaves_the_order, "test_exact_bounds_order_past_the_width_is_wide_and_leaves_the_order", 221);
+  run_test(test_exact_bounds_fraction_holds_a_fraction_between_two_integers, "test_exact_bounds_fraction_holds_a_fraction_between_two_integers", 60);
+  run_test(test_exact_bounds_fraction_takes_the_floor_below_zero, "test_exact_bounds_fraction_takes_the_floor_below_zero", 72);
+  run_test(test_exact_bounds_root_of_a_square_is_exact, "test_exact_bounds_root_of_a_square_is_exact", 85);
+  run_test(test_exact_bounds_root_of_a_square_with_no_place_at_its_bits_is_not_exact, "test_exact_bounds_root_of_a_square_with_no_place_at_its_bits_is_not_exact", 98);
+  run_test(test_exact_bounds_root_lies_between_two_squares, "test_exact_bounds_root_lies_between_two_squares", 106);
+  run_test(test_exact_bounds_refuse_what_has_no_value_and_leave_the_result, "test_exact_bounds_refuse_what_has_no_value_and_leave_the_result", 132);
+  run_test(test_exact_bounds_past_the_width_are_wide_and_leave_the_result, "test_exact_bounds_past_the_width_are_wide_and_leave_the_result", 145);
+  run_test(test_exact_bounds_order_settles_values_that_are_apart, "test_exact_bounds_order_settles_values_that_are_apart", 159);
+  run_test(test_exact_bounds_order_is_equal_for_one_exact_value_at_two_scales, "test_exact_bounds_order_is_equal_for_one_exact_value_at_two_scales", 170);
+  run_test(test_exact_bounds_order_is_unsettled_until_the_bits_suffice, "test_exact_bounds_order_is_unsettled_until_the_bits_suffice", 178);
+  run_test(test_exact_bounds_root_is_exact_only_for_an_integer_square, "test_exact_bounds_root_is_exact_only_for_an_integer_square", 192);
+  run_test(test_exact_bounds_order_of_bounds_that_touch, "test_exact_bounds_order_of_bounds_that_touch", 209);
+  run_test(test_exact_bounds_order_past_the_width_is_wide_and_leaves_the_order, "test_exact_bounds_order_past_the_width_is_wide_and_leaves_the_order", 223);
+  run_test(test_exact_bounds_at_more_and_at_fewer_bits, "test_exact_bounds_at_more_and_at_fewer_bits", 235);
+  run_test(test_exact_bounds_sum_and_difference_take_the_bits_of_the_side_with_more, "test_exact_bounds_sum_and_difference_take_the_bits_of_the_side_with_more", 256);
+  run_test(test_exact_bounds_product_holds_each_product_of_its_sides, "test_exact_bounds_product_holds_each_product_of_its_sides", 276);
+  run_test(test_exact_bounds_product_of_a_root_holds_its_square, "test_exact_bounds_product_of_a_root_holds_its_square", 304);
+  run_test(test_exact_bounds_sums_and_products_past_the_width_are_wide_and_leave_the_result, "test_exact_bounds_sums_and_products_past_the_width_are_wide_and_leave_the_result", 318);
 
   return UNITY_END();
 }

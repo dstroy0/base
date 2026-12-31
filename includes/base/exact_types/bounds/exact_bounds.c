@@ -1,6 +1,6 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// exact_bounds.c: the bounds of a fraction and of a root, and the order of two bounded values
+// exact_bounds.c: the bounds of a fraction and of a root, and the sum, the product and the order of bounded values
 #include "exact_bounds.h"
 
 // the bits of the size of an exact integer, 0 for 0
@@ -129,15 +129,118 @@ ExactBoundsAnswer exact_bounds_root(const OriorExactInteger *part, const OriorEx
     return EXACT_BOUNDS_MADE;
 }
 
+ExactBoundsAnswer exact_bounds_at(const ExactBounds *bounds, unsigned int bits, ExactBounds *made)
+{
+    ExactBounds taken = *bounds;
+    taken.bits = bits;
+    if (bits >= bounds->bits)
+    {
+        const unsigned int shift = bits - bounds->bits;
+        if ((orior_exact_shift_left(&taken.lower, shift) != ORIOR_EXACT_OK) ||
+            (orior_exact_shift_left(&taken.upper, shift) != ORIOR_EXACT_OK))
+        {
+            return EXACT_BOUNDS_WIDE;
+        }
+    }
+    else
+    {
+        OriorExactInteger power;
+        orior_exact_from_i64(1, &power);
+        int exact = 0;
+        if ((orior_exact_shift_left(&power, bounds->bits - bits) != ORIOR_EXACT_OK) ||
+            !bounds_floor(&bounds->lower, &power, 0u, &taken.lower, &exact) ||
+            !bounds_floor(&bounds->upper, &power, 0u, &taken.upper, &exact) ||
+            ((exact == 0) && !bounds_next(&taken.upper, &taken.upper)))
+        {
+            return EXACT_BOUNDS_WIDE;
+        }
+    }
+    *made = taken;
+    return EXACT_BOUNDS_MADE;
+}
+
+// `left` and `right` at the bits of the side with more, into `one` and `other`. 1, or 0 where the side with fewer
+// passes the width there
+static int bounds_one_scale(const ExactBounds *left, const ExactBounds *right, ExactBounds *one, ExactBounds *other)
+{
+    const unsigned int bits = (left->bits < right->bits) ? right->bits : left->bits;
+    return (exact_bounds_at(left, bits, one) == EXACT_BOUNDS_MADE) &&
+           (exact_bounds_at(right, bits, other) == EXACT_BOUNDS_MADE);
+}
+
+ExactBoundsAnswer exact_bounds_sum(const ExactBounds *left, const ExactBounds *right, ExactBounds *made)
+{
+    ExactBounds one;
+    ExactBounds other;
+    if (!bounds_one_scale(left, right, &one, &other))
+    {
+        return EXACT_BOUNDS_WIDE;
+    }
+    ExactBounds sum = {.bits = one.bits};
+    if ((orior_exact_add(&one.lower, &other.lower, &sum.lower) != ORIOR_EXACT_OK) ||
+        (orior_exact_add(&one.upper, &other.upper, &sum.upper) != ORIOR_EXACT_OK))
+    {
+        return EXACT_BOUNDS_WIDE;
+    }
+    *made = sum;
+    return EXACT_BOUNDS_MADE;
+}
+
+ExactBoundsAnswer exact_bounds_difference(const ExactBounds *left, const ExactBounds *right, ExactBounds *made)
+{
+    ExactBounds one;
+    ExactBounds other;
+    if (!bounds_one_scale(left, right, &one, &other))
+    {
+        return EXACT_BOUNDS_WIDE;
+    }
+    // the difference is lowest at the upper bound of what it takes off
+    ExactBounds difference = {.bits = one.bits};
+    if ((orior_exact_subtract(&one.lower, &other.upper, &difference.lower) != ORIOR_EXACT_OK) ||
+        (orior_exact_subtract(&one.upper, &other.lower, &difference.upper) != ORIOR_EXACT_OK))
+    {
+        return EXACT_BOUNDS_WIDE;
+    }
+    *made = difference;
+    return EXACT_BOUNDS_MADE;
+}
+
+ExactBoundsAnswer exact_bounds_product(const ExactBounds *left, const ExactBounds *right, ExactBounds *made)
+{
+    // the count of the bits does not wrap
+    if (right->bits > (0xFFFFFFFFu - left->bits))
+    {
+        return EXACT_BOUNDS_WIDE;
+    }
+    // The product of two values lies between the least and the greatest of the four products of their bounds
+    const OriorExactInteger *const ones[2] = {&left->lower, &left->upper};
+    const OriorExactInteger *const others[2] = {&right->lower, &right->upper};
+    ExactBounds product = {.bits = left->bits + right->bits};
+    for (unsigned int at = 0u; at < 4u; at += 1u)
+    {
+        OriorExactInteger corner;
+        if (orior_exact_multiply(ones[at / 2u], others[at % 2u], &corner) != ORIOR_EXACT_OK)
+        {
+            return EXACT_BOUNDS_WIDE;
+        }
+        if ((at == 0u) || (orior_exact_compare(&corner, &product.lower) < 0))
+        {
+            product.lower = corner;
+        }
+        if ((at == 0u) || (orior_exact_compare(&corner, &product.upper) > 0))
+        {
+            product.upper = corner;
+        }
+    }
+    *made = product;
+    return EXACT_BOUNDS_MADE;
+}
+
 ExactBoundsAnswer exact_bounds_order(const ExactBounds *left, const ExactBounds *right, ExactBoundsOrder *order)
 {
-    // the side with fewer bits goes up to the bits of the other, and both then have one scale
-    ExactBounds one = *left;
-    ExactBounds other = *right;
-    ExactBounds *const low = (one.bits < other.bits) ? &one : &other;
-    const unsigned int shift = (one.bits < other.bits) ? (other.bits - one.bits) : (one.bits - other.bits);
-    if ((orior_exact_shift_left(&low->lower, shift) != ORIOR_EXACT_OK) ||
-        (orior_exact_shift_left(&low->upper, shift) != ORIOR_EXACT_OK))
+    ExactBounds one;
+    ExactBounds other;
+    if (!bounds_one_scale(left, right, &one, &other))
     {
         return EXACT_BOUNDS_WIDE;
     }

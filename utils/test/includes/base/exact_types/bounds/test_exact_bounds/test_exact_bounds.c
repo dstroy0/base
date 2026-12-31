@@ -230,3 +230,111 @@ void test_exact_bounds_order_past_the_width_is_wide_and_leaves_the_order(void)
     TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_WIDE, exact_bounds_order(&other, &one, &order));
     TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_EQUAL, order);
 }
+
+// bounds at more bits keep their integers exact, and bounds at fewer bits go outward
+void test_exact_bounds_at_more_and_at_fewer_bits(void)
+{
+    // 1/3 at 4 bits is from 5 to 6 of 16
+    ExactBounds made = bounds_fraction_of(1, 3, 4u);
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_MADE, exact_bounds_at(&made, 6u, &made));
+    bounds_expect(&made, 20, 24);
+    TEST_ASSERT_EQUAL_UINT(6u, made.bits);
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_MADE, exact_bounds_at(&made, 2u, &made));
+    bounds_expect(&made, 1, 2);
+    TEST_ASSERT_EQUAL_UINT(2u, made.bits);
+    made = bounds_fraction_of(-1, 3, 4u);
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_MADE, exact_bounds_at(&made, 2u, &made));
+    bounds_expect(&made, -2, -1);
+    // 3/4 has its last digit at 2 bits, and at 1 bit it lies between 1 and 2 of 2
+    made = bounds_fraction_of(3, 4, 40u);
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_MADE, exact_bounds_at(&made, 2u, &made));
+    bounds_expect(&made, 3, 3);
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_MADE, exact_bounds_at(&made, 1u, &made));
+    bounds_expect(&made, 1, 2);
+}
+
+void test_exact_bounds_sum_and_difference_take_the_bits_of_the_side_with_more(void)
+{
+    const ExactBounds third = bounds_fraction_of(1, 3, 4u);
+    const ExactBounds half = bounds_fraction_of(1, 2, 2u);
+    ExactBounds made;
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_MADE, exact_bounds_sum(&half, &third, &made));
+    bounds_expect(&made, 13, 14);
+    TEST_ASSERT_EQUAL_UINT(4u, made.bits);
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_MADE, exact_bounds_difference(&half, &third, &made));
+    bounds_expect(&made, 2, 3);
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_MADE, exact_bounds_difference(&third, &half, &made));
+    bounds_expect(&made, -3, -2);
+    // the call does not know that its two sides are one value
+    made = third;
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_MADE, exact_bounds_difference(&made, &made, &made));
+    bounds_expect(&made, -1, 1);
+}
+
+// each product of two integers between the bounds lies between the bounds of the product, and both ends are such
+// products
+void test_exact_bounds_product_holds_each_product_of_its_sides(void)
+{
+    for (long long at = 0; at < 7 * 7 * 7 * 7; at += 1)
+    {
+        const long long low = (at % 7) - 3;
+        const long long high = low + ((at / 7) % 7);
+        const long long other_low = ((at / 49) % 7) - 3;
+        const long long other_high = other_low + (at / 343);
+        const ExactBounds left = {.lower = bounds_of(low), .upper = bounds_of(high), .bits = 3u};
+        const ExactBounds right = {.lower = bounds_of(other_low), .upper = bounds_of(other_high), .bits = 5u};
+        long long least = low * other_low;
+        long long most = least;
+        for (long long one = low; one <= high; one += 1)
+        {
+            for (long long other = other_low; other <= other_high; other += 1)
+            {
+                least = ((one * other) < least) ? (one * other) : least;
+                most = ((one * other) > most) ? (one * other) : most;
+            }
+        }
+        ExactBounds made;
+        TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_MADE, exact_bounds_product(&left, &right, &made));
+        bounds_expect(&made, least, most);
+        TEST_ASSERT_EQUAL_UINT(8u, made.bits);
+    }
+}
+
+// the root of 2 times itself has 2 between its bounds at each count of bits, and at fewer bits too
+void test_exact_bounds_product_of_a_root_holds_its_square(void)
+{
+    const ExactBounds two = bounds_fraction_of(2, 1, 0u);
+    for (unsigned int bits = 0u; bits < 200u; bits += 13u)
+    {
+        const ExactBounds root = bounds_root_of(2, 1, bits);
+        ExactBounds made;
+        TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_MADE, exact_bounds_product(&root, &root, &made));
+        TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_UNSETTLED, bounds_order_of(&made, &two));
+        TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_MADE, exact_bounds_at(&made, bits, &made));
+        TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_UNSETTLED, bounds_order_of(&made, &two));
+    }
+}
+
+void test_exact_bounds_sums_and_products_past_the_width_are_wide_and_leave_the_result(void)
+{
+    ExactBounds made = bounds_fraction_of(7, 1, 0u);
+    const ExactBounds one = bounds_fraction_of(1, 1, 0u);
+    // the top bit of the width, and so its double and its square pass it
+    ExactBounds high = one;
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_MADE, exact_bounds_at(&one, ORIOR_EXACT_BITS - 1u, &high));
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_WIDE, exact_bounds_at(&one, ORIOR_EXACT_BITS, &made));
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_WIDE, exact_bounds_sum(&high, &high, &made));
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_WIDE, exact_bounds_product(&high, &high, &made));
+    ExactBounds below = high;
+    below.lower.sign = -1;
+    below.upper.sign = -1;
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_WIDE, exact_bounds_difference(&high, &below, &made));
+    // two counts of bits whose sum wraps
+    ExactBounds most = one;
+    most.bits = 0xFFFFFFFFu;
+    ExactBounds next = one;
+    next.bits = 1u;
+    TEST_ASSERT_EQUAL_INT(EXACT_BOUNDS_WIDE, exact_bounds_product(&most, &next, &made));
+    bounds_expect(&made, 7, 7);
+    TEST_ASSERT_EQUAL_UINT(0u, made.bits);
+}
