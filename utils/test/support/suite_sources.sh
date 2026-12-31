@@ -4,3 +4,6 @@
 # that the suites test and that the list of a program (base_sources.sh) does not have.
 SOURCES+=("$TOP/includes/base/exact_types/integers/exact_record/exact_record.c"
           "$TOP/includes/base/exact_types/integerfloats/edouble/edouble_record.c")
+# The writers and readers of the k-files. They keep their files through the store of the query run, qry_krep_store.c,
+# and so krep_disk.c stays out: its store has the same names
+SOURCES+=("$TOP/includes/file_defs/krep/krep_io.c" "$TOP/includes/file_defs/krep/krep_sections.c")
