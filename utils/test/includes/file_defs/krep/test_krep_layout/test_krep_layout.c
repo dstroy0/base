@@ -1,6 +1,6 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// test_krep_layout.c: the bytes of each k-file that krep writes, held fixed, and the numbers of layout that its readers
+// test_krep_layout.c: the fixed bytes of each k-file that krep writes, and the numbers of layout that its readers
 // take. The sources:
 // deps/base/includes/file_defs/krep/krep_io.c
 // deps/base/includes/file_defs/krep/krep_sections.c
@@ -9,13 +9,13 @@
 // test_krep_layout_bytes.h. A second case for each type writes the fixed bytes to a file and reads them back to that
 // input. A change of a layout changes these bytes, and the number in the head of its type must then change too. The
 // files of test_krep_layout_one.h hold 1 in the head, in the layout of today, and each of them reads back too.
-#include "utils/test/support/suite.h"
 #include "codecs/crc/crc.h"
 #include "endian/endian.h"
 #include "file_defs/krep/krep.h"
 #include "file_defs/ksh/ksh.h"
 #include "test_krep_layout_bytes.h"
 #include "test_krep_layout_one.h"
+#include "utils/test/support/suite.h"
 
 // The limbs of the invented stream of the crystal: 200 bits in 7 limbs
 #define LAYOUT_LIMBS 7u
@@ -77,8 +77,7 @@ static void layout_placed(const char *path, const unsigned char *bytes, unsigned
 }
 
 // The `count` bytes of `bytes` with `number` in the place of the number of the head, written as the file at `path`
-static void layout_numbered(const char *path, const unsigned char *bytes, unsigned long long count,
-                            unsigned int number)
+static void layout_numbered(const char *path, const unsigned char *bytes, unsigned long long count, unsigned int number)
 {
     static unsigned char s_bytes[1024];
     TEST_ASSERT_TRUE(count <= EMBED_SIZEOF(s_bytes));
@@ -183,8 +182,8 @@ static void layout_crystal_read_back(const char *name, const unsigned char *byte
     TEST_ASSERT_TRUE(krep_crystal_read(&read));
     TEST_ASSERT_EQUAL_UINT64(200ULL, back.bits);
     TEST_ASSERT_EQUAL_UINT64(8ULL, back.extent[3]);
-    TEST_ASSERT_EQUAL_INT(0, EMBED_CALL(memor.cmp, MemoriaCfg, .src = back.stream, .other = limbs,
-                                        .bytes = EMBED_SIZEOF(limbs)));
+    TEST_ASSERT_EQUAL_INT(
+        0, EMBED_CALL(memor.cmp, MemoriaCfg, .src = back.stream, .other = limbs, .bytes = EMBED_SIZEOF(limbs)));
     const EngineSeal seal = layout_seal();
     TEST_ASSERT_EQUAL_INT(0, EMBED_CALL(memor.cmp, MemoriaCfg, .src = back_seal.roots, .other = seal.roots,
                                         .bytes = EMBED_SIZEOF(seal.roots)));
@@ -490,8 +489,8 @@ void test_the_table_gives_each_type_its_numbers(void)
     TEST_ASSERT_EQUAL_UINT(0u, KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF("ZZZ\0")));
 }
 
-// The crystal of today with `number` in its head, as the file `name`: its read must fail with a fault of the form, and
-// krep_refusal_said must name it as `said`
+// The crystal of today goes to the file `name` with `number` in its head. Its read must fail with a fault of the form,
+// and krep_refusal_said must name it as `said`
 static void layout_crystal_refused(const char *name, unsigned int number, const char *said)
 {
     char path[PATH_MAX_LEN];
@@ -512,12 +511,16 @@ static void layout_crystal_refused(const char *name, unsigned int number, const 
 
 void test_a_crystal_with_0_in_the_head_is_refused_as_a_layout_not_known(void)
 {
-    layout_crystal_refused("zero.kcr", 0u, "a crystal in a layout that this reader does not know (its head holds 0, and this reader takes 1 to 2)");
+    layout_crystal_refused(
+        "zero.kcr", 0u,
+        "a crystal in a layout that this reader does not know (its head holds 0, and this reader takes 1 to 2)");
 }
 
 void test_a_crystal_with_3_in_the_head_is_refused_as_later_than_the_reader(void)
 {
-    layout_crystal_refused("three.kcr", 3u, "a crystal of a later version than this reader (its head holds 3, and this reader takes 1 to 2)");
+    layout_crystal_refused(
+        "three.kcr", 3u,
+        "a crystal of a later version than this reader (its head holds 3, and this reader takes 1 to 2)");
 }
 
 // The name of a refusal of the file `name` of the `count` bytes at `bytes`, from its head alone, must be `said`

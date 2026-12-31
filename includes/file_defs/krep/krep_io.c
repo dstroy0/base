@@ -136,8 +136,8 @@ int krep_head_write(VerbaLinea *line, const char *type)
            (krep_limbs_write(line, &number, 1u) != 0);
 }
 
-// The head at the read's place: 1 where it holds the magic and the limb of a type, which `*word` takes, and the number
-// of its layout, which `*number` takes. 0 where the bytes hold no head
+// The head at the place of the read, taken apart. `*word` takes the limb of its type, and `*number` the number of its
+// layout. 1 where the bytes hold the magic and both, else 0
 static int krep_head_found(KrepFileRead *read, unsigned int *word, unsigned int *number)
 {
     unsigned char magic[8];
@@ -169,8 +169,21 @@ int krep_layout_said(const char *path, VerbaLinea *line)
     KrepFileRead read;
     unsigned int word = 0u;
     unsigned int number = 0u;
-    const int parsed = (krep_file_taken(&read, path) != 0) && krep_head_found(&read, &word, &number) &&
-                       (KREP_LAYOUT_WRITTEN(word) != 0u);
+    // A store that keeps its files on the disk reads the head alone, as a shard can be larger than the pool. One that
+    // keeps them whole gives the file
+    unsigned char head[KREP_HEAD_BYTES];
+    int there = 0;
+    if (krep_store_whole() != 0)
+    {
+        there = krep_file_taken(&read, path);
+    }
+    else
+    {
+        unsigned long long got = 0ULL;
+        there = krep_store_read_at(path, 0ULL, head, EMBED_SIZEOF(head), &got);
+        read = (KrepFileRead){head, got, 0ULL, KREP_READ_STORE, EMBED_NULL};
+    }
+    const int parsed = (there != 0) && krep_head_found(&read, &word, &number) && (KREP_LAYOUT_WRITTEN(word) != 0u);
     krep_file_given(&read);
     if (parsed == 0)
     {
