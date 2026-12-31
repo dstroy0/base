@@ -1,7 +1,7 @@
 where	who	type	code	form	numbers	gloss
 head 0	krep_write_by	magic	-	8 bytes	-	KREP and four zero bytes
 head 1	krep_write_by	type	-	4 bytes	-	the file's type
-head 2	krep_write_by	version	-	1 limb	-	KREP_VERSION; a file of another version errors on read
+head 2	krep_write_by	version	-	1 limb	-	the written number of the file's type in KREP_LAYOUTS (krep_head.h), 1 for KQR; a file of another number errors on read
 record	krep_write_by	text	0x1	text <number> <text>	<length> <bytes>	a text, numbered from 1 in the order the file gives them and held once, which a record names by its number: its count of bytes, then the bytes; every text comes before the first record
 record	krep_write_by	who	0x2	who <code> <source>:<line> <program> <time>	<source line program> <time>	the who of the records after it to the next who: the source, its line and the program as the who table numbers them, sixteen bits each, then the time in nanoseconds since 1970 in UTC; of no numbers, no who is known of the records after it
 record	-	format	0x10 on	<code> <number>...	<count> <number>...	a record of the file's format, the code its oracle gives: its count of numbers, then the numbers

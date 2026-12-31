@@ -1,7 +1,7 @@
 where	who	type	form	gloss
 head 0	ksg_list_written	magic	8 bytes	KREP and four zero bytes
 head 1	ksg_list_written	type	4 bytes	KSA_TYPE, KSA and a zero byte
-head 2	ksg_list_written	version	1 limb	KREP_VERSION
+head 2	ksg_list_written	version	1 limb	1, the written number of KSA in KREP_LAYOUTS (krep_head.h)
 body 0	ksg_list_written	count	1 word	the approvals in the list, at max KSA_APPROVALS_MAX
 body 1	ksg_list_written	tag	4 bytes	each approval's scheme, a tag of the table in ksa.c: ED25 for ed25519
 body 2	ksg_list_written	key_bytes	1 word	the bytes of its public key

@@ -1,7 +1,7 @@
 Where	who	type	form	gloss
 head 0	krep_head_write	magic	8 bytes	KREP and four zero bytes; a crystal in a shard has no k-file head, as the shard holds one
 head 1	krep_head_write	type	4 bytes	the file's type
-head 2	krep_head_write	version	1 limb	KREP_VERSION; a file of another version errors on read
+head 2	krep_head_write	version	1 limb	2, the written number of KCR in KREP_LAYOUTS (krep_head.h); a reader takes 1 and 2 in the layout of today, and a file of another number errors on read
 head 3	krep_crystal_put	mask	1 number, 7 bits a byte, the low bits first	bit k set where head word k differs from the base's word k, and the bits word's bit always; a crystal file's base is all 0, a shard's first crystal's too, and each later crystal of a shard takes the first one's words
 head 4	krep_crystal_put	extent	4 numbers where the mask sets them, 7 bits a byte, the low bits first	the stream's extent; its lanes give the count of the seal's lane nodes
 head 5	krep_crystal_put	bits	1 number, 7 bits a byte, the low bits first	the stream's bits; they give the count of chunks, each KREP_CRYSTAL_CHUNK_BITS of the stream, the last shorter

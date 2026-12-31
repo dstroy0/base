@@ -37,6 +37,9 @@ static void ksg_head_of(const char *type, unsigned char *head)
 {
     ksg_head(head);
     EMBED_CALL(memor.cpy, MemoriaCfg, .dst = head + 8u, .src = type, .bytes = 4u);
+    // the number of the layout of `type` (krep_head.h)
+    (void)EMBED_CALL(parva_extremitas.wr, EndianCfg, .dst = head + 12u,
+                     .val = KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF(type)), .width = MMGR_ENDIAN_32);
 }
 
 // `size` bytes of the system's randomness into `bytes`: 1, or 0 where it gave none

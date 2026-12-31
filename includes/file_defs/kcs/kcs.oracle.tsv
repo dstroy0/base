@@ -1,7 +1,7 @@
 Where	who	type	form	gloss
 head 0	krep_head_write	magic	8 bytes	KREP and four zero bytes
 head 1	krep_head_write	type	4 bytes	the file's type
-head 2	krep_head_write	version	1 limb	KREP_VERSION; a file of another version errors on read
+head 2	krep_head_write	version	1 limb	2, the written number of KCS in KREP_LAYOUTS (krep_head.h); a reader takes 1 and 2 in the layout of today, and a file of another number errors on read
 body 0	krep_forms_write, krep_construction_write	kind	1 word for the forms, 1 number of 7 bits a byte for the parent	KREP_CONSTRUCTION_FORMS for a target's forms, KREP_CONSTRUCTION_PARENT for a crystal's parent; each reader refuses the other
 forms 0	krep_forms_write	forms	1 word	the forms, at max KREP_FORMS_MAX
 forms 1	krep_forms_write	name_words	1 word	the name words, at max KREP_FORMS_MAX

@@ -1,7 +1,7 @@
 where	who	type	form	gloss
 head 0	krep_head_write	magic	8 bytes	KREP and four zero bytes
 head 1	krep_head_write	type	4 bytes	the file's type
-head 2	krep_head_write	version	1 limb	KREP_VERSION; a file of another version errors on read
+head 2	krep_head_write	version	1 limb	1, the written number of BAPX in KREP_LAYOUTS (krep_head.h); a file of another number errors on read
 body 0	krep_bodies_write	extent	4 words	the table's extent
 body 1	krep_bodies_write	frames	1 word	the table's frames
 body 2	krep_bodies_write	bodies	1 word	the table's bodies

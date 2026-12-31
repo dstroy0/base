@@ -1,7 +1,7 @@
 where	who	type	form	gloss
 head 0	krep_head_write	magic	8 bytes	KREP and four zero bytes
 head 1	krep_head_write	type	4 bytes	the file's type
-head 2	krep_head_write	version	1 limb	KREP_VERSION; a file of another version errors on read
+head 2	krep_head_write	version	1 limb	2, the written number of KSH in KREP_LAYOUTS (krep_head.h); a reader takes 1 and 2 in the layout of today, and a file of another number errors on read
 head 3	flatten_write_iapx	format	1 limb	FLATTEN_FORMAT; a file of any other format errors on read
 head 4	flatten_write_iapx	fields	1 limb	MAX_TREE_FIELDS
 head 5	flatten_write_iapx	total_bits	1 limb	the layout's total bits

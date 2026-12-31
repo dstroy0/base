@@ -155,6 +155,7 @@ void ksg_head(unsigned char *head)
 {
     EMBED_CALL(memor.cpy, MemoriaCfg, .dst = head, .src = KREP_MAGIC, .bytes = 8u);
     EMBED_CALL(memor.cpy, MemoriaCfg, .dst = head + 8u, .src = KSG_TYPE, .bytes = 4u);
-    // the version is one 32-bit limb, low byte first
-    (void)EMBED_CALL(parva_extremitas.wr, EndianCfg, .dst = head + 12u, .val = KREP_VERSION, .width = MMGR_ENDIAN_32);
+    // the number of the layout is one 32-bit limb, low byte first (krep_head.h)
+    (void)EMBED_CALL(parva_extremitas.wr, EndianCfg, .dst = head + 12u,
+                     .val = KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF(KSG_TYPE)), .width = MMGR_ENDIAN_32);
 }

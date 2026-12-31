@@ -1,7 +1,7 @@
 where	who	type	form	gloss
 head 0	krep_head_write	magic	8 bytes	KREP and four zero bytes
 head 1	krep_head_write	type	4 bytes	the file's type
-head 2	krep_head_write	version	1 limb	KREP_VERSION; a file of another version errors on read
+head 2	krep_head_write	version	1 limb	1, the written number of KNF in KREP_LAYOUTS (krep_head.h); a file of another number errors on read
 body 0	krep_history_write	extent	4 words	the history's extent
 body 1	krep_history_write	window	1 word	ENGINE_HISTORY_WINDOW
 body 2	krep_history_write	windows	1 word	the history's windows

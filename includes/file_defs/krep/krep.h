@@ -70,8 +70,24 @@ extern "C"
     // the head of a k-file of the type `type` written: 1, or 0 where it did not go
     int krep_head_write(VerbaLinea *line, const char *type);
 
-    // the head of a k-file read: 1 where it is a k-file of the type `type` and of this version, else 0
+    // The head of a k-file read: 1 where it is a k-file of the type `type`, and its number of layout is one that this
+    // reader takes (krep_head.h). 0 otherwise
     int krep_head_read(KrepFileRead *read, const char *type);
+
+    // The head read as krep_head_read reads it. A head that does not pass sets a fault of the form in `error`: type
+    // ENGINE_ERROR_LOGIC of module ENGINE_MODULE_KREP. 1, or 0 with the error set
+    int krep_head_checked(KrepFileRead *read, const char *type, EngineError *error);
+
+    // The refusal of the k-file at `path`, named from its head alone, put on `line`. The name tells a number of a later
+    // layout, a number that this reader does not know, a number below the written one, and a damaged file of the
+    // written number. It ends with the number of the file and the numbers that this reader takes. 1, or 0 with
+    // nothing put where the file holds no k-file head of a type of krep_head.h
+    int krep_layout_said(const char *path, VerbaLinea *line);
+
+    // The refusal of the k-file at `path` as krep_layout_said names it, where `error` is a fault of the form that krep
+    // set: type ENGINE_ERROR_LOGIC of module ENGINE_MODULE_KREP. A fault of the disk or of memory gets no name. 1, or 0
+    // with nothing put
+    int krep_refusal_said(const EngineError *error, const char *path, VerbaLinea *line);
 
     // `count` words, each its eight bytes from the lowest, written: 1, or 0 where they did not go
     int krep_words_write(VerbaLinea *line, const unsigned long long *words, embed_word count);
