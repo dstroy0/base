@@ -131,24 +131,96 @@ int krep_limbs_read(KrepFileRead *read, unsigned int *limbs, embed_word count)
 
 int krep_head_write(VerbaLinea *line, const char *type)
 {
-    const unsigned int version = KREP_VERSION;
-    return krep_bytes_write(line, KREP_MAGIC, 8u) && krep_bytes_write(line, type, 4u) &&
-           (krep_limbs_write(line, &version, 1u) != 0);
+    const unsigned int number = KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF(type));
+    return (number != 0u) && krep_bytes_write(line, KREP_MAGIC, 8u) && krep_bytes_write(line, type, 4u) &&
+           (krep_limbs_write(line, &number, 1u) != 0);
+}
+
+// The head at the read's place: 1 where it holds the magic and the limb of a type, which `*word` takes, and the number
+// of its layout, which `*number` takes. 0 where the bytes hold no head
+static int krep_head_found(KrepFileRead *read, unsigned int *word, unsigned int *number)
+{
+    unsigned char magic[8];
+    unsigned char named[4] = {0u, 0u, 0u, 0u};
+    const int parsed = krep_bytes_read(read, magic, 8u) &&
+                       (EMBED_CALL(memor.cmp, MemoriaCfg, .src = magic, .other = KREP_MAGIC, .bytes = 8u) == 0) &&
+                       krep_bytes_read(read, named, 4u) && (krep_limbs_read(read, number, 1u) != 0);
+    // a read of 4 bytes is below 2^32 and fits an unsigned int
+    *word = (unsigned int)EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = named, .width = MMGR_ENDIAN_32);
+    return parsed;
 }
 
 int krep_head_read(KrepFileRead *read, const char *type)
 {
-    unsigned char magic[8];
-    unsigned char named[4];
-    unsigned int version = 0u;
-    // memor.cmp reads whole words, past the end of a type of 4 bytes. The type thus compares as one limb.
-    // Explicit cast reads the characters of the type as bytes
-    return krep_bytes_read(read, magic, 8u) &&
-           (EMBED_CALL(memor.cmp, MemoriaCfg, .src = magic, .other = KREP_MAGIC, .bytes = 8u) == 0) &&
-           krep_bytes_read(read, named, 4u) &&
-           (EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = named, .width = MMGR_ENDIAN_32) ==
-            EMBED_CALL(parva_extremitas.rd, EndianCfg, .src = (const unsigned char *)type, .width = MMGR_ENDIAN_32)) &&
-           (krep_limbs_read(read, &version, 1u) != 0) && (version == KREP_VERSION);
+    unsigned int word = 0u;
+    unsigned int number = 0u;
+    const unsigned int wanted = KREP_TYPE_WORD_OF(type);
+    return krep_head_found(read, &word, &number) && (word == wanted) && (number >= KREP_LAYOUT_LEAST(wanted)) &&
+           (number <= KREP_LAYOUT_WRITTEN(wanted));
+}
+
+int krep_head_checked(KrepFileRead *read, const char *type, EngineError *error)
+{
+    return KREP_CHECK(krep_head_read(read, type) != 0, read, error, ENGINE_ERROR_LOGIC);
+}
+
+int krep_layout_said(const char *path, VerbaLinea *line)
+{
+    KrepFileRead read;
+    unsigned int word = 0u;
+    unsigned int number = 0u;
+    const int parsed = (krep_file_taken(&read, path) != 0) && krep_head_found(&read, &word, &number) &&
+                       (KREP_LAYOUT_WRITTEN(word) != 0u);
+    krep_file_given(&read);
+    if (parsed == 0)
+    {
+        return 0;
+    }
+    const unsigned int written = KREP_LAYOUT_WRITTEN(word);
+    const char *const name = KREP_LAYOUT_NAME(word);
+    if (number == written)
+    {
+        mmgr_line_put(line, "a damaged ");
+        mmgr_line_put(line, name);
+    }
+    else if (number > written)
+    {
+        mmgr_line_put(line, "a ");
+        mmgr_line_put(line, name);
+        mmgr_line_put(line, " of a later version than this reader");
+    }
+    else if (number < KREP_LAYOUT_LEAST(word))
+    {
+        mmgr_line_put(line, "a ");
+        mmgr_line_put(line, name);
+        mmgr_line_put(line, " in a layout that this reader does not know");
+    }
+    else
+    {
+        mmgr_line_put(line, "a ");
+        mmgr_line_put(line, name);
+        mmgr_line_put(line, " of version ");
+        mmgr_line_decimal(line, (unsigned long long)number, 1u);
+        mmgr_line_put(line, " in a layout that this reader does not know, or a damaged one");
+    }
+    // the number of the file and the numbers that this reader takes
+    const unsigned int least = KREP_LAYOUT_LEAST(word);
+    mmgr_line_put(line, " (its head holds ");
+    mmgr_line_decimal(line, (unsigned long long)number, 1u);
+    mmgr_line_put(line, ", and this reader takes ");
+    mmgr_line_decimal(line, (unsigned long long)least, 1u);
+    if (written != least)
+    {
+        mmgr_line_put(line, " to ");
+        mmgr_line_decimal(line, (unsigned long long)written, 1u);
+    }
+    mmgr_line_put(line, ")");
+    return 1;
+}
+
+int krep_refusal_said(const EngineError *error, const char *path, VerbaLinea *line)
+{
+    return (error->module == ENGINE_MODULE_KREP) && (error->type == ENGINE_ERROR_LOGIC) && krep_layout_said(path, line);
 }
 
 int krep_file_begun(KrepFileWrite *write, unsigned long long bytes)
@@ -512,7 +584,7 @@ int krep_crystal_head_from(const void *subject, KrepFileRead *crystal, const uns
                .val = 0);
     const int ok =
         KREP_IO(crystal->bytes != EMBED_NULL, subject, error) &&
-        ((base != EMBED_NULL) || KREP_IO(krep_head_read(crystal, KREP_TYPE_CRYSTAL) != 0, crystal, error)) &&
+        ((base != EMBED_NULL) || krep_head_checked(crystal, KREP_TYPE_CRYSTAL, error)) &&
         KREP_IO(krep_head_parsed(crystal, (base == EMBED_NULL) ? krep_no_base : base, head) != 0, head, error);
     EMBED_CALL(memor.cpy, MemoriaCfg, .dst = stream->extent, .src = &head[KREP_HEAD_EXTENT],
                .bytes = 4u * EMBED_SIZEOF(unsigned long long));
@@ -779,7 +851,7 @@ int krep_construction_counted(const KrepFileRead *read, unsigned long long *leav
     KrepFileRead peek = *read;
     unsigned long long head[KREP_CONSTRUCTION_HEAD_WORDS] = {0ULL, 0ULL, 0ULL, 0ULL};
     const int ok = KREP_IO(peek.bytes != EMBED_NULL, read, error) &&
-                   KREP_IO(krep_head_read(&peek, KREP_TYPE_CONSTRUCTION_SET) != 0, read, error) &&
+                   krep_head_checked(&peek, KREP_TYPE_CONSTRUCTION_SET, error) &&
                    KREP_IO(krep_numbers_read(&peek, head, KREP_CONSTRUCTION_HEAD_WORDS) != 0, head, error) &&
                    KREP_CHECK((head[KREP_CONSTRUCTION_KIND] == KREP_CONSTRUCTION_PARENT) &&
                                   (head[KREP_CONSTRUCTION_LEAVES] != 0ULL),
@@ -825,7 +897,7 @@ int krep_construction_parse(KrepFileRead *read, unsigned long long leaves, Engin
     EMBED_CALL(memor.set, MemoriaCfg, .dst = side, .bytes = EMBED_SIZEOF(*side), .val = 0);
     unsigned long long head[KREP_CONSTRUCTION_HEAD_WORDS] = {0ULL, 0ULL, 0ULL, 0ULL};
     const int ok = KREP_IO(read->bytes != EMBED_NULL, read, error) &&
-                   KREP_IO(krep_head_read(read, KREP_TYPE_CONSTRUCTION_SET) != 0, read, error) &&
+                   krep_head_checked(read, KREP_TYPE_CONSTRUCTION_SET, error) &&
                    KREP_IO(krep_numbers_read(read, head, KREP_CONSTRUCTION_HEAD_WORDS) != 0, head, error) &&
                    KREP_CHECK((head[KREP_CONSTRUCTION_KIND] == KREP_CONSTRUCTION_PARENT) &&
                                   (head[KREP_CONSTRUCTION_LEAVES] == leaves),
@@ -1028,7 +1100,7 @@ int krep_shard_walked(const char *path, unsigned int *parent, KrepShardPart *par
     PlatformFile *const file = ok ? platform_file_open(path, "rb") : EMBED_NULL;
     ok = ok && KREP_IO(file != EMBED_NULL, path, error) &&
          KREP_IO(platform_file_read_items(head, 1u, EMBED_SIZEOF(head), file) == EMBED_SIZEOF(head), path, error) &&
-         KREP_IO(krep_head_read(&read, KREP_TYPE_SHARD) != 0, &read, error) &&
+         krep_head_checked(&read, KREP_TYPE_SHARD, error) &&
          KREP_IO(krep_limbs_read(&read, limbs, KSH_HEAD_LIMBS) != 0, &read, error) &&
          KREP_CHECK((limbs[0] == KSH_FORMAT_PARTS) && (limbs[1] != 0u) && (limbs[1] <= (unsigned int)KREP_PARENT_LAST),
                     limbs, error, ENGINE_ERROR_LOGIC);

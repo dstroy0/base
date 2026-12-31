@@ -1,23 +1,30 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
-// test_krep_layout.c: the bytes of each k-file that krep writes, held fixed. The sources:
+// test_krep_layout.c: the bytes of each k-file that krep writes, held fixed, and the numbers of layout that its readers
+// take. The sources:
 // deps/base/includes/file_defs/krep/krep_io.c
 // deps/base/includes/file_defs/krep/krep_sections.c
 //
 // Each case writes a k-file from invented input and compares its bytes, and the bytes of its seal, with the bytes in
 // test_krep_layout_bytes.h. A second case for each type writes the fixed bytes to a file and reads them back to that
-// input. A change of a layout changes these bytes, and the number in the head of its type must then change too.
+// input. A change of a layout changes these bytes, and the number in the head of its type must then change too. The
+// files of test_krep_layout_one.h hold 1 in the head, in the layout of today, and each of them reads back too.
 #include "utils/test/support/suite.h"
 #include "codecs/crc/crc.h"
+#include "endian/endian.h"
 #include "file_defs/krep/krep.h"
 #include "file_defs/ksh/ksh.h"
 #include "test_krep_layout_bytes.h"
+#include "test_krep_layout_one.h"
 
 // The limbs of the invented stream of the crystal: 200 bits in 7 limbs
 #define LAYOUT_LIMBS 7u
 
 // The parts of the invented construction set: two members
 #define LAYOUT_LEAVES 2u
+
+// The place of the number of the layout in the head of a k-file (krep_head.h)
+#define LAYOUT_NUMBER_AT 12u
 
 static char s_root[PATH_MAX_LEN];
 
@@ -67,6 +74,18 @@ static void layout_same(const char *path, const unsigned char *bytes, unsigned l
 static void layout_placed(const char *path, const unsigned char *bytes, unsigned long long count)
 {
     TEST_ASSERT_TRUE_MESSAGE(platform_file_written(path, bytes, count), path);
+}
+
+// The `count` bytes of `bytes` with `number` in the place of the number of the head, written as the file at `path`
+static void layout_numbered(const char *path, const unsigned char *bytes, unsigned long long count,
+                            unsigned int number)
+{
+    static unsigned char s_bytes[1024];
+    TEST_ASSERT_TRUE(count <= EMBED_SIZEOF(s_bytes));
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = s_bytes, .src = bytes, .bytes = count);
+    (void)EMBED_CALL(parva_extremitas.wr, EndianCfg, .dst = s_bytes + LAYOUT_NUMBER_AT, .val = number,
+                     .width = MMGR_ENDIAN_32);
+    layout_placed(path, s_bytes, count);
 }
 
 // The limbs of the invented stream. The bits after the 200th are 0
@@ -149,11 +168,12 @@ void test_a_crystal_has_its_fixed_bytes(void)
     layout_same(seal_path, s_layout_crystal_seal, EMBED_SIZEOF(s_layout_crystal_seal));
 }
 
-void test_the_fixed_bytes_of_a_crystal_read_back(void)
+// The `count` bytes of a crystal at `bytes`, written as the file `name`, must read back to the invented stream
+static void layout_crystal_read_back(const char *name, const unsigned char *bytes, unsigned long long count)
 {
     char path[PATH_MAX_LEN];
-    layout_path("fixed.kcr", path);
-    layout_placed(path, s_layout_crystal, EMBED_SIZEOF(s_layout_crystal));
+    layout_path(name, path);
+    layout_placed(path, bytes, count);
     unsigned int limbs[LAYOUT_LIMBS];
     layout_limbs(limbs);
     EngineStream back;
@@ -172,6 +192,16 @@ void test_the_fixed_bytes_of_a_crystal_read_back(void)
     krep_seal_release(&back_seal);
 }
 
+void test_the_fixed_bytes_of_a_crystal_read_back(void)
+{
+    layout_crystal_read_back("fixed.kcr", s_layout_crystal, EMBED_SIZEOF(s_layout_crystal));
+}
+
+void test_a_crystal_with_1_in_the_head_reads_back(void)
+{
+    layout_crystal_read_back("one.kcr", s_layout_crystal_one, EMBED_SIZEOF(s_layout_crystal_one));
+}
+
 void test_a_construction_set_has_its_fixed_bytes(void)
 {
     char path[PATH_MAX_LEN];
@@ -185,11 +215,12 @@ void test_a_construction_set_has_its_fixed_bytes(void)
     layout_same(seal_path, s_layout_set_seal, EMBED_SIZEOF(s_layout_set_seal));
 }
 
-void test_the_fixed_bytes_of_a_construction_set_read_back(void)
+// The `count` bytes of a construction set at `bytes`, written as the file `name`, must read back to the invented set
+static void layout_set_read_back(const char *name, const unsigned char *bytes, unsigned long long count)
 {
     char path[PATH_MAX_LEN];
-    layout_path("fixed.kcs", path);
-    layout_placed(path, s_layout_set, EMBED_SIZEOF(s_layout_set));
+    layout_path(name, path);
+    layout_placed(path, bytes, count);
     EngineSideBytes back;
     EngineError error = layout_error();
     TEST_ASSERT_TRUE(krep_construction_read(path, LAYOUT_LEAVES, &back, &error));
@@ -202,6 +233,16 @@ void test_the_fixed_bytes_of_a_construction_set_read_back(void)
     TEST_ASSERT_EQUAL_MEMORY(s_names, back.names, 11u);
     TEST_ASSERT_EQUAL_MEMORY(s_side, back.bytes, EMBED_SIZEOF(s_side));
     krep_side_release(&back);
+}
+
+void test_the_fixed_bytes_of_a_construction_set_read_back(void)
+{
+    layout_set_read_back("fixed.kcs", s_layout_set, EMBED_SIZEOF(s_layout_set));
+}
+
+void test_a_construction_set_with_1_in_the_head_reads_back(void)
+{
+    layout_set_read_back("one.kcs", s_layout_set_one, EMBED_SIZEOF(s_layout_set_one));
 }
 
 // The words of the invented table of forms: three forms and two words of their names
@@ -226,11 +267,12 @@ void test_a_table_of_forms_has_its_fixed_bytes(void)
     layout_same(seal_path, s_layout_forms_seal, EMBED_SIZEOF(s_layout_forms_seal));
 }
 
-void test_the_fixed_bytes_of_a_table_of_forms_read_back(void)
+// The `count` bytes of a table of forms at `bytes`, written as the file `name`, must read back to the invented table
+static void layout_forms_read_back(const char *name, const unsigned char *bytes, unsigned long long count)
 {
     char path[PATH_MAX_LEN];
-    layout_path("fixed_forms.kcs", path);
-    layout_placed(path, s_layout_forms, EMBED_SIZEOF(s_layout_forms));
+    layout_path(name, path);
+    layout_placed(path, bytes, count);
     KrepFormTable back;
     EngineError error = layout_error();
     TEST_ASSERT_TRUE(krep_forms_read(path, &back, &error));
@@ -238,6 +280,16 @@ void test_the_fixed_bytes_of_a_table_of_forms_read_back(void)
     TEST_ASSERT_EQUAL_UINT64(2ULL, back.name_words);
     TEST_ASSERT_EQUAL_UINT64_ARRAY(s_forms, back.words, 5u);
     krep_forms_release(&back);
+}
+
+void test_the_fixed_bytes_of_a_table_of_forms_read_back(void)
+{
+    layout_forms_read_back("fixed_forms.kcs", s_layout_forms, EMBED_SIZEOF(s_layout_forms));
+}
+
+void test_a_table_of_forms_with_1_in_the_head_reads_back(void)
+{
+    layout_forms_read_back("one_forms.kcs", s_layout_forms_one, EMBED_SIZEOF(s_layout_forms_one));
 }
 
 // The extent of the invented noise floor: 3 frames, one window of 11, and 1 x 2 x 2 lanes
@@ -379,26 +431,167 @@ void test_a_shard_has_its_fixed_bytes(void)
     layout_same(seal_path, s_layout_shard_seal, EMBED_SIZEOF(s_layout_shard_seal));
 }
 
-void test_the_fixed_bytes_of_a_shard_read_back(void)
+// The `count` bytes of a shard at `bytes`, written as the file `name`, must index to its two parts. The crystal part
+// must equal the invented crystal, and the set part must read back to the invented set
+static void layout_shard_read_back(const char *name, const unsigned char *bytes, unsigned long long count)
 {
     char path[PATH_MAX_LEN];
-    layout_path("fixed.ksh", path);
-    layout_placed(path, s_layout_shard, EMBED_SIZEOF(s_layout_shard));
+    layout_path(name, path);
+    layout_placed(path, bytes, count);
     KrepShardPart parts[2];
     layout_parts(parts);
     KrepShardPart back[2];
     unsigned int parent = 0u;
-    unsigned long long count = 0ULL;
+    unsigned long long parts_found = 0ULL;
     EngineError error = layout_error();
-    TEST_ASSERT_TRUE(krep_shard_indexed(path, &parent, back, 2ULL, &count, &error));
+    TEST_ASSERT_TRUE(krep_shard_indexed(path, &parent, back, 2ULL, &parts_found, &error));
     TEST_ASSERT_EQUAL_UINT(1u, parent);
-    TEST_ASSERT_EQUAL_UINT64(2ULL, count);
-    for (unsigned int at = 0u; at < 2u; at += 1u)
-    {
-        static unsigned char s_part[1024];
-        TEST_ASSERT_EQUAL_UINT64(parts[at].kind, back[at].kind);
-        TEST_ASSERT_EQUAL_UINT64(parts[at].count, back[at].count);
-        TEST_ASSERT_TRUE(krep_shard_part_read(path, &back[at], s_part, &error));
-        TEST_ASSERT_EQUAL_MEMORY(parts[at].bytes, s_part, parts[at].count);
-    }
+    TEST_ASSERT_EQUAL_UINT64(2ULL, parts_found);
+    static unsigned char s_part[1024];
+    TEST_ASSERT_EQUAL_UINT64(KSH_PART_CRYSTAL, back[0].kind);
+    TEST_ASSERT_EQUAL_UINT64(parts[0].count, back[0].count);
+    TEST_ASSERT_TRUE(krep_shard_part_read(path, &back[0], s_part, &error));
+    TEST_ASSERT_EQUAL_MEMORY(parts[0].bytes, s_part, parts[0].count);
+    TEST_ASSERT_EQUAL_UINT64(KSH_PART_CONSTRUCTION, back[1].kind);
+    TEST_ASSERT_TRUE(back[1].count <= EMBED_SIZEOF(s_part));
+    TEST_ASSERT_TRUE(krep_shard_part_read(path, &back[1], s_part, &error));
+    KrepFileRead read = {s_part, back[1].count, 0ULL, 0, EMBED_NULL};
+    EngineSideBytes side;
+    TEST_ASSERT_TRUE(krep_construction_parse(&read, LAYOUT_LEAVES, &side, &error));
+    TEST_ASSERT_EQUAL_UINT64_ARRAY(s_member_crc, side.member_crc, LAYOUT_LEAVES);
+    TEST_ASSERT_EQUAL_MEMORY(s_side, side.bytes, EMBED_SIZEOF(s_side));
+    krep_side_release(&side);
+}
+
+void test_the_fixed_bytes_of_a_shard_read_back(void)
+{
+    layout_shard_read_back("fixed.ksh", s_layout_shard, EMBED_SIZEOF(s_layout_shard));
+}
+
+void test_a_shard_with_1_in_the_head_reads_back(void)
+{
+    layout_shard_read_back("one.ksh", s_layout_shard_one, EMBED_SIZEOF(s_layout_shard_one));
+}
+
+void test_the_table_gives_each_type_its_numbers(void)
+{
+    TEST_ASSERT_EQUAL_UINT(2u, KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF(KREP_TYPE_CRYSTAL)));
+    TEST_ASSERT_EQUAL_UINT(2u, KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF(KREP_TYPE_CONSTRUCTION_SET)));
+    TEST_ASSERT_EQUAL_UINT(2u, KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF(KREP_TYPE_SHARD)));
+    TEST_ASSERT_EQUAL_UINT(1u, KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF(KREP_TYPE_NOISE_FLOOR)));
+    TEST_ASSERT_EQUAL_UINT(1u, KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF(KREP_TYPE_BODIES)));
+    TEST_ASSERT_EQUAL_UINT(1u, KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF(KREP_TYPE_KEY)));
+    TEST_ASSERT_EQUAL_UINT(1u, KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF("KQR\0")));
+    TEST_ASSERT_EQUAL_UINT(1u, KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF("KSG\0")));
+    TEST_ASSERT_EQUAL_UINT(1u, KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF("KSA\0")));
+    TEST_ASSERT_EQUAL_UINT(1u, KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF("KSK\0")));
+    TEST_ASSERT_EQUAL_UINT(1u, KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF("KPK\0")));
+    TEST_ASSERT_EQUAL_UINT(1u, KREP_LAYOUT_LEAST(KREP_TYPE_WORD_OF(KREP_TYPE_CRYSTAL)));
+    TEST_ASSERT_EQUAL_UINT(0u, KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF("ZZZ\0")));
+}
+
+// The crystal of today with `number` in its head, as the file `name`: its read must fail with a fault of the form, and
+// krep_refusal_said must name it as `said`
+static void layout_crystal_refused(const char *name, unsigned int number, const char *said)
+{
+    char path[PATH_MAX_LEN];
+    layout_path(name, path);
+    layout_numbered(path, s_layout_crystal, EMBED_SIZEOF(s_layout_crystal), number);
+    EngineStream back;
+    EngineSeal back_seal;
+    EngineError error = layout_error();
+    const KrepCrystalRequest read = {path, &back, &back_seal, &error};
+    TEST_ASSERT_FALSE(krep_crystal_read(&read));
+    TEST_ASSERT_EQUAL_INT(ENGINE_ERROR_LOGIC, error.type);
+    TEST_ASSERT_EQUAL_INT(ENGINE_MODULE_KREP, error.module);
+    char text[256];
+    VerbaLinea line = mmgr_line_over(text, EMBED_SIZEOF(text));
+    TEST_ASSERT_TRUE(krep_refusal_said(&error, path, &line));
+    TEST_ASSERT_EQUAL_STRING(said, text);
+}
+
+void test_a_crystal_with_0_in_the_head_is_refused_as_a_layout_not_known(void)
+{
+    layout_crystal_refused("zero.kcr", 0u, "a crystal in a layout that this reader does not know (its head holds 0, and this reader takes 1 to 2)");
+}
+
+void test_a_crystal_with_3_in_the_head_is_refused_as_later_than_the_reader(void)
+{
+    layout_crystal_refused("three.kcr", 3u, "a crystal of a later version than this reader (its head holds 3, and this reader takes 1 to 2)");
+}
+
+// The name of a refusal of the file `name` of the `count` bytes at `bytes`, from its head alone, must be `said`
+static void layout_named(const char *name, const unsigned char *bytes, unsigned long long count, const char *said)
+{
+    char path[PATH_MAX_LEN];
+    layout_path(name, path);
+    layout_placed(path, bytes, count);
+    char text[256];
+    VerbaLinea line = mmgr_line_over(text, EMBED_SIZEOF(text));
+    TEST_ASSERT_TRUE(krep_layout_said(path, &line));
+    TEST_ASSERT_EQUAL_STRING(said, text);
+}
+
+void test_a_refusal_names_a_file_below_the_written_number_and_one_of_it(void)
+{
+    layout_named("named_one.kcr", s_layout_crystal_one, EMBED_SIZEOF(s_layout_crystal_one),
+                 "a crystal of version 1 in a layout that this reader does not know, or a damaged one (its head holds "
+                 "1, and this reader takes 1 to 2)");
+    layout_named("named_two.kcr", s_layout_crystal, EMBED_SIZEOF(s_layout_crystal),
+                 "a damaged crystal (its head holds 2, and this reader takes 1 to 2)");
+    layout_named("named_one.kcs", s_layout_set_one, EMBED_SIZEOF(s_layout_set_one),
+                 "a construction set of version 1 in a layout that this reader does not know, or a damaged one (its "
+                 "head holds 1, and this reader takes 1 to 2)");
+    layout_named("named_one.ksh", s_layout_shard_one, EMBED_SIZEOF(s_layout_shard_one),
+                 "a shard of version 1 in a layout that this reader does not know, or a damaged one (its head holds 1, "
+                 "and this reader takes 1 to 2)");
+    layout_named("named.knf", s_layout_floor, EMBED_SIZEOF(s_layout_floor),
+                 "a damaged noise floor (its head holds 1, and this reader takes 1)");
+}
+
+void test_a_file_with_no_head_gets_no_name(void)
+{
+    char path[PATH_MAX_LEN];
+    layout_path("no_head.kcr", path);
+    layout_placed(path, (const unsigned char *)"no head", 7ULL);
+    char text[256] = "";
+    VerbaLinea line = mmgr_line_over(text, EMBED_SIZEOF(text));
+    TEST_ASSERT_FALSE(krep_layout_said(path, &line));
+    TEST_ASSERT_EQUAL_UINT64(0ULL, line.at);
+}
+
+void test_a_fault_of_the_disk_gets_no_name(void)
+{
+    char path[PATH_MAX_LEN];
+    layout_path("absent.kcr", path);
+    EngineStream back;
+    EngineSeal back_seal;
+    EngineError error = layout_error();
+    const KrepCrystalRequest read = {path, &back, &back_seal, &error};
+    TEST_ASSERT_FALSE(krep_crystal_read(&read));
+    TEST_ASSERT_EQUAL_INT(ENGINE_ERROR_RESOURCE, error.type);
+    char text[256] = "";
+    VerbaLinea line = mmgr_line_over(text, EMBED_SIZEOF(text));
+    TEST_ASSERT_FALSE(krep_refusal_said(&error, path, &line));
+    TEST_ASSERT_EQUAL_UINT64(0ULL, line.at);
+}
+
+void test_a_fault_of_memory_gets_no_name(void)
+{
+    char path[PATH_MAX_LEN];
+    layout_path("memory.kcr", path);
+    layout_placed(path, s_layout_crystal, EMBED_SIZEOF(s_layout_crystal));
+    EngineStream back;
+    EngineSeal back_seal;
+    EngineError error = layout_error();
+    const KrepCrystalRequest read = {path, &back, &back_seal, &error};
+    cli_unity_pool_filled(g_checks_owner);
+    const int whole = krep_crystal_read(&read);
+    cli_unity_pool_emptied();
+    TEST_ASSERT_FALSE(whole);
+    TEST_ASSERT_EQUAL_INT(ENGINE_ERROR_RESOURCE, error.type);
+    char text[256] = "";
+    VerbaLinea line = mmgr_line_over(text, EMBED_SIZEOF(text));
+    TEST_ASSERT_FALSE(krep_refusal_said(&error, path, &line));
+    TEST_ASSERT_EQUAL_UINT64(0ULL, line.at);
 }

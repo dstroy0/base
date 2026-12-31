@@ -198,7 +198,8 @@ extern "C"
     // not open with the k-file head. The bytes then stay for the format, which reads them as it reads its text form.
     //
     // It is 0, with the reason in `error`, which has room for `room`, in three cases. They are a type that is not
-    // `type`, a version that is not KREP_VERSION, and a record that runs past its end
+    // `type`, a number of layout that is not the one that krep_head.h gives for `type`, and a record that runs past its
+    // end
     int krep_read(KrepFile *file, const char *path, const char *type, char *error, embed_word room);
 
     // `file` passed to the writer of the run as the file at `path` (qry_member_filed), written by `who`. Where it is a

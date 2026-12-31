@@ -211,7 +211,7 @@ int krep_history_read(const char *path, EngineHistory *history, unsigned int pay
     unsigned long long head[4] = {0ULL, 0ULL, 0ULL, 0ULL};
     int ok =
         KREP_IO(krep_file_taken(back, path) != 0, path, error) &&
-        KREP_IO(krep_head_read(back, KREP_TYPE_NOISE_FLOOR) != 0, back, error) &&
+        krep_head_checked(back, KREP_TYPE_NOISE_FLOOR, error) &&
         KREP_IO(krep_words_read(back, history->extent, 4u) != 0, history->extent, error) &&
         KREP_IO(krep_words_read(back, head, 4u) != 0, head, error) &&
         KREP_IO(krep_bytes_read(back, &history->sample, EMBED_SIZEOF(EngineSignum)) != 0, &history->sample, error) &&
@@ -303,7 +303,7 @@ int krep_bodies_read(const char *path, EngineBodyTable *table, EngineError *erro
     KrepFileRead *const back = &read;
     unsigned long long counts[3] = {0ULL, 0ULL, 0ULL};
     int ok = KREP_IO(krep_file_taken(back, path) != 0, path, error) &&
-             KREP_IO(krep_head_read(back, KREP_TYPE_BODIES) != 0, back, error) &&
+             krep_head_checked(back, KREP_TYPE_BODIES, error) &&
              KREP_IO(krep_words_read(back, table->extent, 4u) != 0, table->extent, error) &&
              KREP_IO(krep_words_read(back, counts, 3u) != 0, counts, error) &&
              KREP_CHECK((counts[0] == table->extent[0]) && (krep_lanes(table->extent) != 0ULL) &&
@@ -386,7 +386,7 @@ int krep_forms_read(const char *path, KrepFormTable *table, EngineError *error)
     KrepFileRead *const back = &read;
     unsigned long long counts[4] = {0ULL, 0ULL, 0ULL, 0ULL};
     int ok = KREP_IO(krep_file_taken(back, path) != 0, path, error) &&
-             KREP_IO(krep_head_read(back, KREP_TYPE_CONSTRUCTION_SET) != 0, back, error) &&
+             krep_head_checked(back, KREP_TYPE_CONSTRUCTION_SET, error) &&
              KREP_IO(krep_words_read(back, counts, 4u) != 0, counts, error) &&
              KREP_CHECK((counts[0] == KREP_CONSTRUCTION_FORMS) && (counts[1] <= KREP_FORMS_MAX) &&
                             (counts[2] <= KREP_FORMS_MAX),
