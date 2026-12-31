@@ -15,18 +15,16 @@
 #include "platform/posix/posix_systems.h"
 #include "platform/posix/posix_desktop.h"
 
+#if !defined(_WIN32)
+
 typedef struct
 {
-#if (!defined(_WIN32))
     const RunResult *run_result;
     VerbaLinea *err_msg;
     const char *front;
     const char *service;
     char *name;
-#endif
 } PosixKeychainCtx;
-
-#if !defined(_WIN32)
 
 // what the program wrote to its errors, trimmed, into `err_msg`
 EMBED_INLINE void keychain_errors(const PosixKeychainCtx *args)

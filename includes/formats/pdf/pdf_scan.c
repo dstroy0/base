@@ -580,10 +580,10 @@ typedef struct
     int joined;
 } ScanSink;
 
-// HardLight of the part `ground` under the part `source`. Overlay is the same with the two in each other's place
-static float hard_light(float ground, float source)
+// HardLight of the part `below` under the part `light`. The light is the source there, and it is the ground in Overlay
+static float hard_light(float below, float light)
 {
-    return (source <= 0.5f) ? 2.0f * ground * source : 1.0f - (2.0f * (1.0f - ground) * (1.0f - source));
+    return (light <= 0.5f) ? 2.0f * below * light : 1.0f - (2.0f * (1.0f - below) * (1.0f - light));
 }
 
 // one part `source` of a color over the part `ground`, as the blend mode `blend` mixes them, both 0 to 1
