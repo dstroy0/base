@@ -99,29 +99,187 @@ static unsigned int function_table(PdfDocument *document, PdfValue function, con
     return outputs;
 }
 
-// the function joined of others: the one whose bounds hold the input takes it
-static unsigned int function_joined(PdfDocument *document, PdfValue function, float in, const float *domain, float *out,
-                                    unsigned int capacity)
+// A list in the text of a function: the place of its first bracket, and the place past its last one
+typedef struct
 {
-    const PdfValue parts = pdf_key(document, function, "Functions");
-    const unsigned int count = pdf_count(parts);
+    unsigned long long at;
+    unsigned long long end;
+} FunctionNest;
+
+// A text of functions with its lists in the order of their places. A function can lie in the text of another at any
+// depth. A read that knows the end of each list goes past it in one step, and thus reads each byte of the text once
+typedef struct
+{
+    PdfValue text;
+    FunctionNest *nest;
+    unsigned long long count;
+} FunctionText;
+
+// The count of the lists in `text`. Where `nest` is not EMBED_NULL, each list also goes into it. While a list is open,
+// its end holds the count of the lists up to the one around it. The lists thus need no stack
+static unsigned long long nests_read(PdfValue text, FunctionNest *nest)
+{
+    PdfValue cursor = text;
+    PdfValue token;
+    unsigned long long count = 0ULL;
+    unsigned long long open = 0ULL;
+    unsigned int kind = pdf_token(&cursor, 0, &token);
+    while (kind != PDF_TOKEN_END)
+    {
+        if ((kind == PDF_TOKEN_ARRAY) || (kind == PDF_TOKEN_DICTIONARY))
+        {
+            if (nest != EMBED_NULL)
+            {
+                nest[count] = (FunctionNest){token.at, open};
+            }
+            count += 1ULL;
+            open = count;
+        }
+        else if (((kind == PDF_TOKEN_ARRAY_END) || (kind == PDF_TOKEN_DICTIONARY_END)) && (nest != EMBED_NULL) &&
+                 (open != 0ULL))
+        {
+            const unsigned long long around = nest[open - 1ULL].end;
+            nest[open - 1ULL].end = cursor.at;
+            open = around;
+        }
+        kind = pdf_token(&cursor, 0, &token);
+    }
+    while ((nest != EMBED_NULL) && (open != 0ULL))
+    {
+        const unsigned long long around = nest[open - 1ULL].end;
+        nest[open - 1ULL].end = text.end;
+        open = around;
+    }
+    return count;
+}
+
+// `text` taken as the text of functions, its lists in a cell of the document. The cells past the first `cells` go back
+// before. 1, or 0 where the pool cannot meet the cell
+static int function_text_taken(PdfDocument *document, FunctionText *functions, PdfValue text, unsigned int cells)
+{
+    pdf_let(document, cells);
+    functions->text = text;
+    functions->count = nests_read(text, EMBED_NULL);
+    functions->nest = pdf_taken(document, functions->count * EMBED_SIZEOF(FunctionNest));
+    if (functions->nest == EMBED_NULL)
+    {
+        return 0;
+    }
+    (void)nests_read(text, functions->nest);
+    return 1;
+}
+
+// whether `value` lies in the text of `functions`
+static int function_text_holds(const FunctionText *functions, PdfValue value)
+{
+    return (value.bytes == functions->text.bytes) && (value.at >= functions->text.at) &&
+           (value.end <= functions->text.end);
+}
+
+// the next value of `cursor` in the text, as pdf_value_next gives it. A list goes past in one step
+static unsigned int function_value_next(const FunctionText *functions, PdfValue *cursor, PdfValue *value)
+{
+    const unsigned int kind = pdf_token(cursor, 1, value);
+    if ((kind != PDF_TOKEN_ARRAY) && (kind != PDF_TOKEN_DICTIONARY))
+    {
+        return kind;
+    }
+    unsigned long long low = 0ULL;
+    unsigned long long high = functions->count;
+    while (low < high)
+    {
+        const unsigned long long middle = low + ((high - low) / 2ULL);
+        const int before = functions->nest[middle].at < value->at;
+        low = before ? (middle + 1ULL) : low;
+        high = before ? high : middle;
+    }
+    const int known = (low < functions->count) && (functions->nest[low].at == value->at);
+    value->end = known ? functions->nest[low].end : cursor->end;
+    cursor->at = value->end;
+    return kind;
+}
+
+// The entries of a function that the walk of the joined functions reads, each resolved, or no value
+enum
+{
+    FUNCTION_DOMAIN,
+    FUNCTION_RANGE,
+    FUNCTION_KIND,
+    FUNCTION_PARTS,
+    FUNCTION_BOUNDS,
+    FUNCTION_ENCODE,
+    FUNCTION_KEYS
+};
+
+// the entries of `function`, which lies in the text, into `entry` in one read. The first of two of one name counts
+static void function_entries(PdfDocument *document, const FunctionText *functions, PdfValue function,
+                             PdfValue entry[FUNCTION_KEYS])
+{
+    static const char *const s_names[FUNCTION_KEYS] = {"Domain",    "Range",  "FunctionType",
+                                                       "Functions", "Bounds", "Encode"};
+    memor.set(&(MemoriaCfg){.dst = entry, .val = 0, .bytes = FUNCTION_KEYS * EMBED_SIZEOF(entry[0])});
+    PdfValue cursor = pdf_walk(function);
+    PdfValue name;
+    PdfValue value;
+    int more = cursor.bytes != EMBED_NULL;
+    while (more && (function_value_next(functions, &cursor, &name) == PDF_TOKEN_NAME))
+    {
+        const unsigned int kind = function_value_next(functions, &cursor, &value);
+        more = (kind != PDF_TOKEN_END) && (kind != PDF_TOKEN_DICTIONARY_END);
+        for (unsigned int key = 0u; more && (key < FUNCTION_KEYS); key += 1u)
+        {
+            if ((entry[key].bytes == EMBED_NULL) && pdf_named(name, s_names[key]))
+            {
+                entry[key] = pdf_resolved(document, value);
+            }
+        }
+    }
+}
+
+// The part of a joined function of the entries `entry` that takes the input `*in`: the one whose bounds hold it. `*in`
+// goes to the bounds that the part encodes. The answer is no value where the function has no such part
+static PdfValue function_part(PdfDocument *document, FunctionText *functions, const PdfValue entry[FUNCTION_KEYS],
+                              unsigned int cells, float *in, const float *domain)
+{
     float bounds[PDF_COMPONENTS] = {0.0f};
     float encode[2u * PDF_COMPONENTS] = {0.0f};
-    if ((count == 0u) || (count > PDF_COMPONENTS))
+    PdfValue parts[PDF_COMPONENTS];
+    // the list of the parts can be an object of its own
+    if ((pdf_kind(entry[FUNCTION_PARTS]) != PDF_TOKEN_ARRAY) ||
+        (!function_text_holds(functions, entry[FUNCTION_PARTS]) &&
+         !function_text_taken(document, functions, entry[FUNCTION_PARTS], cells)))
     {
-        return 0u;
+        return (PdfValue){0};
     }
-    (void)pdf_numbers(document, pdf_key(document, function, "Bounds"), bounds, count - 1u);
-    (void)pdf_numbers(document, pdf_key(document, function, "Encode"), encode, 2u * count);
+    PdfValue cursor = pdf_walk(entry[FUNCTION_PARTS]);
+    PdfValue value;
+    unsigned int count = 0u;
+    unsigned int kind = function_value_next(functions, &cursor, &value);
+    while ((kind != PDF_TOKEN_END) && (kind != PDF_TOKEN_ARRAY_END))
+    {
+        if (count == PDF_COMPONENTS)
+        {
+            return (PdfValue){0};
+        }
+        parts[count] = value;
+        count += 1u;
+        kind = function_value_next(functions, &cursor, &value);
+    }
+    if (count == 0u)
+    {
+        return (PdfValue){0};
+    }
+    (void)pdf_numbers(document, entry[FUNCTION_BOUNDS], bounds, count - 1u);
+    (void)pdf_numbers(document, entry[FUNCTION_ENCODE], encode, 2u * count);
     unsigned int part = 0u;
-    while (((part + 1u) < count) && (in >= bounds[part]))
+    while (((part + 1u) < count) && (*in >= bounds[part]))
     {
         part += 1u;
     }
     const float least = (part == 0u) ? domain[0] : bounds[part - 1u];
     const float most = ((part + 1u) == count) ? domain[1] : bounds[part];
-    const float inside = mapped(in, least, most, encode[2u * part], encode[(2u * part) + 1u]);
-    return pdf_function(document, pdf_item(document, parts, part), &inside, 1u, out, capacity);
+    *in = mapped(*in, least, most, encode[2u * part], encode[(2u * part) + 1u]);
+    return pdf_resolved(document, parts[part]);
 }
 
 // The words of a function's program, in the order of their bytes for a search by halves
@@ -484,74 +642,173 @@ static unsigned int function_program(PdfDocument *document, PdfValue function, c
     return outputs;
 }
 
+// a function that raises a power: from C0 to C1 by the input to the power N
+static unsigned int function_power(PdfDocument *document, PdfValue function, float in, float *out,
+                                   unsigned int capacity)
+{
+    float from[PDF_COMPONENTS] = {0.0f};
+    float to[PDF_COMPONENTS] = {1.0f};
+    const unsigned int starts = pdf_numbers(document, pdf_key(document, function, "C0"), from, PDF_COMPONENTS);
+    const unsigned int ends = pdf_numbers(document, pdf_key(document, function, "C1"), to, PDF_COMPONENTS);
+    const float power = pdf_number(pdf_key(document, function, "N"), 1.0f);
+    const float share = (power == 1.0f) ? in : ((in > 0.0f) ? arith_pow_f32(in, power) : 0.0f);
+    unsigned int count = (starts > ends) ? starts : ends;
+    count = (count == 0u) ? 1u : count;
+    count = (count > capacity) ? capacity : count;
+    for (unsigned int output = 0u; output < count; output += 1u)
+    {
+        out[output] = from[output] + (share * (to[output] - from[output]));
+    }
+    return count;
+}
+
+// The bounds of each output under every function of a walk so far. `held` is 1 for an output that has any
+typedef struct
+{
+    float least[PDF_COMPONENTS];
+    float most[PDF_COMPONENTS];
+    int held[PDF_COMPONENTS];
+} ColorBounds;
+
+// The bounds of the next function in, the first `count` pairs of `range`, put inside those of the functions around it.
+// One clamp by the two together gives the number that a clamp by each in turn gives
+static void bounds_narrowed(ColorBounds *bounds, const float *range, unsigned int count)
+{
+    for (unsigned int output = 0u; output < count; output += 1u)
+    {
+        const float least = range[2u * output];
+        const float most = range[(2u * output) + 1u];
+        const int held = bounds->held[output];
+        const float outer_least = bounds->least[output];
+        const float outer_most = bounds->most[output];
+        bounds->least[output] = held ? arith_clamp_f32(least, outer_least, outer_most) : least;
+        bounds->most[output] = held ? arith_clamp_f32(most, outer_least, outer_most) : most;
+        bounds->held[output] = 1;
+    }
+}
+
+// The way from a joined function to its parts. A part inside the text of its function is shorter than it, and so such
+// steps end. Any other part is an object of the file. `objects` counts those, and `seen` holds one of them. The walk
+// takes a new one after 1, 2, 4 objects and so on
+typedef struct
+{
+    PdfValue seen;
+    unsigned long long objects;
+    unsigned long long turn;
+} FunctionWay;
+
+// Whether the walk goes on from `function` to `part`. A function is no part of itself, and a walk that finds the object
+// of `seen` again goes round. So does a walk through more objects than the file has
+static int function_goes(FunctionWay *way, const PdfDocument *document, PdfValue function, PdfValue part)
+{
+    if ((part.bytes == function.bytes) && (part.at >= function.at) && (part.end <= function.end) &&
+        ((part.end - part.at) < (function.end - function.at)))
+    {
+        return 1;
+    }
+    way->objects += 1ULL;
+    if ((way->objects > document->places) || ((part.bytes == way->seen.bytes) && (part.at == way->seen.at)))
+    {
+        return 0;
+    }
+    if (way->objects == way->turn)
+    {
+        way->seen = part;
+        way->turn *= 2ULL;
+    }
+    return 1;
+}
+
+// One function of the file. One part alone of a joined function takes the input (ISO 32000-1, 7.10.4), and the walk
+// goes on to that part. The bounds of each function on the way hold the outputs. The answer is the count of the
+// outputs, or 0
+static unsigned int function_one(PdfDocument *document, PdfValue function, const float *in, unsigned int inputs,
+                                 float *out, unsigned int capacity)
+{
+    float inside[PDF_COMPONENTS] = {0.0f};
+    ColorBounds bounds;
+    memor.set(&(MemoriaCfg){.dst = &bounds, .val = 0, .bytes = EMBED_SIZEOF(bounds)});
+    FunctionWay way = {.seen = function, .objects = 0ULL, .turn = 1ULL};
+    unsigned int taken = (inputs > PDF_COMPONENTS) ? 0u : inputs;
+    for (unsigned int input = 0u; input < taken; input += 1u)
+    {
+        inside[input] = in[input];
+    }
+    const unsigned int cells = document->cells;
+    FunctionText functions = {.nest = EMBED_NULL};
+    unsigned int count = 0u;
+    int joined = (taken != 0u) && (function.bytes != EMBED_NULL);
+    while (joined)
+    {
+        float domain[2u * PDF_COMPONENTS] = {0.0f, 1.0f};
+        float range[2u * PDF_COMPONENTS] = {0.0f};
+        PdfValue entry[FUNCTION_KEYS];
+        if (((functions.nest == EMBED_NULL) || !function_text_holds(&functions, function)) &&
+            !function_text_taken(document, &functions, function, cells))
+        {
+            break;
+        }
+        function_entries(document, &functions, function, entry);
+        const unsigned int domains = pdf_numbers(document, entry[FUNCTION_DOMAIN], domain, 2u * PDF_COMPONENTS) / 2u;
+        const unsigned int ranges = pdf_numbers(document, entry[FUNCTION_RANGE], range, 2u * PDF_COMPONENTS) / 2u;
+        if ((domains < taken) || (ranges > capacity))
+        {
+            break;
+        }
+        for (unsigned int input = 0u; input < taken; input += 1u)
+        {
+            inside[input] = arith_clamp_f32(inside[input], domain[2u * input], domain[(2u * input) + 1u]);
+        }
+        bounds_narrowed(&bounds, range, ranges);
+        const long long kind = pdf_whole(entry[FUNCTION_KIND], -1LL);
+        joined = (kind == 3LL);
+        if (joined)
+        {
+            const PdfValue part = function_part(document, &functions, entry, cells, &inside[0], domain);
+            joined = (part.bytes != EMBED_NULL) && function_goes(&way, document, function, part);
+            function = part;
+            taken = 1u;
+        }
+        else if (kind == 0LL)
+        {
+            count = function_table(document, function, inside, domain, taken, range, ranges, out);
+        }
+        else if (kind == 2LL)
+        {
+            count = function_power(document, function, inside[0], out, capacity);
+        }
+        else if (kind == 4LL)
+        {
+            count = function_program(document, function, inside, taken, ranges, out);
+        }
+    }
+    pdf_let(document, cells);
+    for (unsigned int output = 0u; output < count; output += 1u)
+    {
+        out[output] =
+            bounds.held[output] ? arith_clamp_f32(out[output], bounds.least[output], bounds.most[output]) : out[output];
+    }
+    return count;
+}
+
 unsigned int pdf_function(PdfDocument *document, PdfValue function, const float *in, unsigned int inputs, float *out,
                           unsigned int capacity)
 {
-    if (pdf_kind(function) == PDF_TOKEN_ARRAY)
+    if (pdf_kind(function) != PDF_TOKEN_ARRAY)
     {
-        // each function of the array gives one number
-        const unsigned int count = pdf_count(function);
-        for (unsigned int at = 0u; at < count; at += 1u)
+        return function_one(document, function, in, inputs, out, capacity);
+    }
+    // each entry of the array is one function and gives one number. An array is no function, and so no entry is one
+    const unsigned int count = pdf_count(function);
+    for (unsigned int at = 0u; at < count; at += 1u)
+    {
+        float one[PDF_COMPONENTS];
+        if ((at >= capacity) ||
+            (function_one(document, pdf_item(document, function, at), in, inputs, one, PDF_COMPONENTS) == 0u))
         {
-            float one[PDF_COMPONENTS];
-            if ((at >= capacity) ||
-                (pdf_function(document, pdf_item(document, function, at), in, inputs, one, PDF_COMPONENTS) == 0u))
-            {
-                return at;
-            }
-            out[at] = one[0];
+            return at;
         }
-        return count;
-    }
-    float domain[2u * PDF_COMPONENTS] = {0.0f, 1.0f};
-    float range[2u * PDF_COMPONENTS] = {0.0f};
-    float inside[PDF_COMPONENTS];
-    const unsigned int domains =
-        pdf_numbers(document, pdf_key(document, function, "Domain"), domain, 2u * PDF_COMPONENTS) / 2u;
-    const unsigned int ranges =
-        pdf_numbers(document, pdf_key(document, function, "Range"), range, 2u * PDF_COMPONENTS) / 2u;
-    if ((inputs == 0u) || (domains < inputs) || (ranges > capacity))
-    {
-        return 0u;
-    }
-    for (unsigned int input = 0u; input < inputs; input += 1u)
-    {
-        inside[input] = arith_clamp_f32(in[input], domain[2u * input], domain[(2u * input) + 1u]);
-    }
-    unsigned int count = 0u;
-    switch (pdf_whole(pdf_key(document, function, "FunctionType"), -1LL))
-    {
-    case 0LL:
-        count = function_table(document, function, inside, domain, inputs, range, ranges, out);
-        break;
-    case 2LL: {
-        float from[PDF_COMPONENTS] = {0.0f};
-        float to[PDF_COMPONENTS] = {1.0f};
-        const unsigned int starts = pdf_numbers(document, pdf_key(document, function, "C0"), from, PDF_COMPONENTS);
-        const unsigned int ends = pdf_numbers(document, pdf_key(document, function, "C1"), to, PDF_COMPONENTS);
-        const float power = pdf_number(pdf_key(document, function, "N"), 1.0f);
-        const float share = (power == 1.0f) ? inside[0] : ((inside[0] > 0.0f) ? arith_pow_f32(inside[0], power) : 0.0f);
-        count = (starts > ends) ? starts : ends;
-        count = (count == 0u) ? 1u : count;
-        count = (count > capacity) ? capacity : count;
-        for (unsigned int output = 0u; output < count; output += 1u)
-        {
-            out[output] = from[output] + (share * (to[output] - from[output]));
-        }
-        break;
-    }
-    case 3LL:
-        count = function_joined(document, function, inside[0], domain, out, capacity);
-        break;
-    case 4LL:
-        count = function_program(document, function, inside, inputs, ranges, out);
-        break;
-    default:
-        break;
-    }
-    for (unsigned int output = 0u; (output < count) && (output < ranges); output += 1u)
-    {
-        out[output] = arith_clamp_f32(out[output], range[2u * output], range[(2u * output) + 1u]);
+        out[at] = one[0];
     }
     return count;
 }
@@ -591,89 +848,100 @@ static PdfSpace space_indexed(PdfDocument *document, PdfValue array, const PdfSp
     return space;
 }
 
-PdfSpace pdf_space(PdfDocument *document, PdfValue resources, PdfValue value)
+// the components of the device space or the calibrated space that `name` names, or 0 for another name
+static unsigned int space_components(PdfValue name)
 {
-    PdfValue array = value;
-    if (pdf_kind(value) == PDF_TOKEN_NAME)
+    const int gray = pdf_named(name, "DeviceGray") || pdf_named(name, "G") || pdf_named(name, "CalGray");
+    const int rgb = pdf_named(name, "DeviceRGB") || pdf_named(name, "RGB") || pdf_named(name, "CalRGB");
+    const int cmyk = pdf_named(name, "DeviceCMYK") || pdf_named(name, "CMYK");
+    return gray ? 1u : (rgb ? 3u : (cmyk ? 4u : 0u));
+}
+
+// the space that `value` stands for: itself, or the space among the resources that the name names
+static PdfValue space_value(PdfDocument *document, PdfValue resources, PdfValue value)
+{
+    if ((pdf_kind(value) != PDF_TOKEN_NAME) || (space_components(value) != 0u) || pdf_named(value, "Pattern"))
     {
-        if (pdf_named(value, "DeviceGray") || pdf_named(value, "G") || pdf_named(value, "CalGray"))
+        return value;
+    }
+    PdfValue cursor = pdf_walk(pdf_key(document, resources, "ColorSpace"));
+    PdfValue key;
+    PdfValue found;
+    while (pdf_pair_next(&cursor, &key, &found))
+    {
+        const unsigned long long length = value.end - value.at;
+        if (((key.end - key.at) == length) &&
+            (memor.cmp(&(MemoriaCfg){.src = key.bytes + key.at, .other = value.bytes + value.at, .bytes = length}) ==
+             0))
         {
-            return space_device(1u);
-        }
-        if (pdf_named(value, "DeviceRGB") || pdf_named(value, "RGB") || pdf_named(value, "CalRGB"))
-        {
-            return space_device(3u);
-        }
-        if (pdf_named(value, "DeviceCMYK") || pdf_named(value, "CMYK"))
-        {
-            return space_device(4u);
-        }
-        if (pdf_named(value, "Pattern"))
-        {
-            return (PdfSpace){.kind = PDF_SPACE_PATTERN};
-        }
-        // the name stands for a space among the resources
-        PdfValue cursor = pdf_walk(pdf_key(document, resources, "ColorSpace"));
-        PdfValue key;
-        PdfValue found;
-        array = (PdfValue){0};
-        while ((array.bytes == EMBED_NULL) && pdf_pair_next(&cursor, &key, &found))
-        {
-            const unsigned long long length = value.end - value.at;
-            if (((key.end - key.at) == length) &&
-                (memor.cmp(
-                     &(MemoriaCfg){.src = key.bytes + key.at, .other = value.bytes + value.at, .bytes = length}) == 0))
-            {
-                array = pdf_resolved(document, found);
-            }
-        }
-        if (pdf_kind(array) == PDF_TOKEN_NAME)
-        {
-            return pdf_space(document, (PdfValue){0}, array);
+            return pdf_resolved(document, found);
         }
     }
-    if (pdf_kind(array) != PDF_TOKEN_ARRAY)
+    return (PdfValue){0};
+}
+
+// a device space or a space of the CIE. Any other value gives the gray of the device
+static PdfSpace space_basic(PdfDocument *document, PdfValue value)
+{
+    const int listed = pdf_kind(value) == PDF_TOKEN_ARRAY;
+    const PdfValue name = listed ? pdf_item(document, value, 0u) : value;
+    if (listed && pdf_named(name, "ICCBased"))
     {
-        return space_device(1u);
-    }
-    const PdfValue name = pdf_item(document, array, 0u);
-    if (pdf_named(name, "ICCBased"))
-    {
-        const long long count = pdf_whole(pdf_key(document, pdf_item(document, array, 1u), "N"), 3LL);
+        const long long count = pdf_whole(pdf_key(document, pdf_item(document, value, 1u), "N"), 3LL);
         return space_device((count == 4LL) ? 4u : ((count == 3LL) ? 3u : 1u));
     }
-    if (pdf_named(name, "Lab"))
+    if (listed && pdf_named(name, "Lab"))
     {
         PdfSpace space = {.kind = PDF_SPACE_LAB,
                           .components = 3u,
                           .range = {-100.0f, 100.0f, -100.0f, 100.0f},
                           .white = {0.9505f, 1.0f, 1.089f}};
-        const PdfValue options = pdf_item(document, array, 1u);
+        const PdfValue options = pdf_item(document, value, 1u);
         (void)pdf_numbers(document, pdf_key(document, options, "Range"), space.range, 4u);
         (void)pdf_numbers(document, pdf_key(document, options, "WhitePoint"), space.white, 3u);
         return space;
     }
+    // an array that holds a device space alone, and the calibrated spaces, take the device space of their count
+    const unsigned int components = space_components(name);
+    return space_device((components != 0u) ? components : 1u);
+}
+
+// A space of inks, or a space that space_basic gives. The space under inks is a device space or a space of the CIE, and
+// no special space (ISO 32000-1, 8.6.6.4 and 8.6.6.5)
+static PdfSpace space_inked(PdfDocument *document, PdfValue resources, PdfValue value)
+{
+    const PdfValue name = (pdf_kind(value) == PDF_TOKEN_ARRAY) ? pdf_item(document, value, 0u) : (PdfValue){0};
+    const int many = pdf_named(name, "DeviceN");
+    if (!many && !pdf_named(name, "Separation"))
+    {
+        return space_basic(document, value);
+    }
+    const PdfSpace base = space_basic(document, space_value(document, resources, pdf_item(document, value, 2u)));
+    const unsigned int inks = many ? pdf_count(pdf_item(document, value, 1u)) : 1u;
+    return (PdfSpace){.kind = PDF_SPACE_TINT,
+                      .components = (inks > PDF_COMPONENTS) ? PDF_COMPONENTS : inks,
+                      .base = base.kind,
+                      .base_components = base.components,
+                      .function = pdf_item(document, value, 3u)};
+}
+
+PdfSpace pdf_space(PdfDocument *document, PdfValue resources, PdfValue value)
+{
+    const PdfValue space = space_value(document, resources, value);
+    const PdfValue name = (pdf_kind(space) == PDF_TOKEN_ARRAY) ? pdf_item(document, space, 0u) : (PdfValue){0};
+    if (pdf_named(space, "Pattern") || pdf_named(name, "Pattern"))
+    {
+        return (PdfSpace){.kind = PDF_SPACE_PATTERN,
+                          .function = pdf_named(name, "Pattern") ? pdf_item(document, space, 1u) : (PdfValue){0}};
+    }
     if (pdf_named(name, "Indexed") || pdf_named(name, "I"))
     {
-        const PdfSpace base = pdf_space(document, resources, pdf_item(document, array, 1u));
-        return space_indexed(document, array, &base);
+        // the space under a table of colors is no Pattern space and no other table (ISO 32000-1, 8.6.6.3)
+        const PdfSpace base =
+            space_inked(document, resources, space_value(document, resources, pdf_item(document, space, 1u)));
+        return space_indexed(document, space, &base);
     }
-    if (pdf_named(name, "Separation") || pdf_named(name, "DeviceN"))
-    {
-        const PdfSpace base = pdf_space(document, resources, pdf_item(document, array, 2u));
-        const unsigned int inks = pdf_named(name, "DeviceN") ? pdf_count(pdf_item(document, array, 1u)) : 1u;
-        return (PdfSpace){.kind = PDF_SPACE_TINT,
-                          .components = (inks > PDF_COMPONENTS) ? PDF_COMPONENTS : inks,
-                          .base = base.kind,
-                          .base_components = base.components,
-                          .function = pdf_item(document, array, 3u)};
-    }
-    if (pdf_named(name, "Pattern"))
-    {
-        return (PdfSpace){.kind = PDF_SPACE_PATTERN, .function = pdf_item(document, array, 1u)};
-    }
-    // an array that holds a device space alone, and the calibrated spaces, which take the device space of their count
-    return pdf_space(document, (PdfValue){0}, name);
+    return space_inked(document, resources, space);
 }
 
 void pdf_space_begun(const PdfSpace *space, float *value)

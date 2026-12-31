@@ -197,6 +197,26 @@ static unsigned long long cff_local(const PdfCff *cff, unsigned long long from, 
     return (local != 0ULL) ? start + local : 0ULL;
 }
 
+// The table CFF of an OpenType file taken as the bytes of `cff`. 1, or 0 where the file has none
+static int cff_unwrapped(PdfCff *cff)
+{
+    const unsigned int tables = cff_half(cff, 4ULL);
+    for (unsigned int table = 0u; table < tables; table += 1u)
+    {
+        const unsigned long long row = 12ULL + (16ULL * table);
+        const unsigned long long start =
+            ((unsigned long long)cff_half(cff, row + 8ULL) << 16u) | cff_half(cff, row + 10ULL);
+        if (((row + 16ULL) <= cff->size) && (start < cff->size) &&
+            (memor.cmp(&(MemoriaCfg){.src = cff->bytes + row, .other = "CFF ", .bytes = 4u}) == 0))
+        {
+            cff->bytes += start;
+            cff->size -= start;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int pdf_cff_read(const unsigned char *bytes, unsigned long long size, PdfCff *cff)
 {
     memor.set(&(MemoriaCfg){.dst = cff, .val = 0, .bytes = EMBED_SIZEOF(*cff)});
@@ -204,28 +224,18 @@ int pdf_cff_read(const unsigned char *bytes, unsigned long long size, PdfCff *cf
     cff->size = size;
     unsigned long long from = 0ULL;
     unsigned long long to = 0ULL;
-    // an OpenType file holds the font in its table CFF
-    if ((size > 12ULL) && (memor.cmp(&(MemoriaCfg){.src = bytes, .other = "OTTO", .bytes = 4u}) == 0))
-    {
-        const unsigned int tables = cff_half(cff, 4ULL);
-        for (unsigned int table = 0u; table < tables; table += 1u)
-        {
-            const unsigned long long row = 12ULL + (16ULL * table);
-            const unsigned long long start =
-                ((unsigned long long)cff_half(cff, row + 8ULL) << 16u) | cff_half(cff, row + 10ULL);
-            if (((row + 16ULL) <= size) && (start < size) &&
-                (memor.cmp(&(MemoriaCfg){.src = bytes + row, .other = "CFF ", .bytes = 4u}) == 0))
-            {
-                return pdf_cff_read(bytes + start, size - start, cff);
-            }
-        }
-        return 0;
-    }
-    if ((size < 4ULL) || (bytes[0] != 1u))
+    // An OpenType file holds the font in its table CFF, and that table is the font itself. Its first byte is 1, which
+    // no OpenType file has there
+    if ((size > 12ULL) && (memor.cmp(&(MemoriaCfg){.src = bytes, .other = "OTTO", .bytes = 4u}) == 0) &&
+        !cff_unwrapped(cff))
     {
         return 0;
     }
-    const unsigned long long names = bytes[2];
+    if ((cff->size < 4ULL) || (cff->bytes[0] != 1u))
+    {
+        return 0;
+    }
+    const unsigned long long names = cff->bytes[2];
     const unsigned long long tops = cff_index_end(cff, names);
     cff->names_index = cff_index_end(cff, tops);
     cff->global_index = cff_index_end(cff, cff->names_index);
