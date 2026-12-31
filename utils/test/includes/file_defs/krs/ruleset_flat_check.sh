@@ -34,4 +34,17 @@ for at in 2 3; do
     cc -std=c11 "${SYSTEM_WORDS[@]}" -o "$OUT/$program" "${OBJECTS[$at]}" "${OBJECTS[@]:0:2}" "${SHARED_OBJECTS[@]}" \
         "${EXACT_TYPES_LIBRARIES[@]}" || { echo "  build failed: $program did not link"; exit 1; }
 done
-"$OUT/ruleset_flat_check" "$OUT/files" && "$OUT/ruleset_relation_check" "$OUT/files"
+"$OUT/ruleset_flat_check" "$OUT/files" || exit 1
+# Each ruleset of the tree holds no relation that is a verdict. A ruleset that names a part goes with the .krs of it, and
+# the .krs of a part goes with no other
+TABLES="$TOP/includes/file_defs/table"
+for table in "$TABLES"/*.krs; do
+    name="$(basename "$table" .krs)"
+    grep -q "^part $name\b" "$TABLES"/*.krs && continue
+    files=("$table")
+    part="$(sed -n 's/^part \([^ ]*\).*/\1/p' "$table")"
+    [ -n "$part" ] && files+=("$TABLES/$part.krs")
+    "$OUT/ruleset_relation_check" "$OUT/files" "${files[@]}" > "$OUT/$name.txt" ||
+        { echo "  FAILED: $name.krs holds a verdict"; grep '^verdict' "$OUT/$name.txt"; exit 1; }
+done
+"$OUT/ruleset_relation_check" "$OUT/files"

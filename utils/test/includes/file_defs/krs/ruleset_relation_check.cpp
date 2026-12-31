@@ -9,7 +9,8 @@
 // the relation holds, or `-` for none.
 //
 //     ruleset_relation_check <folder>
-//     ruleset_relation_check <folder> <file>...    the relations of the files alone, written out
+//     ruleset_relation_check <folder> <file>...    the relations of the files alone, written out. A verdict among them
+//                                                  is an exit of 1
 #include "file_defs/krs/ruleset_flat.h"
 
 #include "cellularum_laboro/cellularum_laboro.h"
@@ -308,7 +309,7 @@ static void check_texts(void)
                "each type of relation has its text, and no other number has one", "");
 }
 
-// the relations of the files at `words`, each on a line of its own
+// the relations of the files at `words`, each on a line of its own: 0, or 1 where one of them is a verdict
 static int files_said(int count, char **words)
 {
     static char s_given[8][PLATFORM_PATH_BYTES];
@@ -327,10 +328,12 @@ static int files_said(int count, char **words)
     {
         return 1;
     }
+    int verdicts = 0;
     for (unsigned int at = 0u; at < read.relation_count; at += 1u)
     {
         const RulesetCoreRelation *const one = &read.relations[at];
         const RulesetCoreEntry *const entry = &read.entries[one->entry];
+        verdicts = verdicts || RULESET_CORE_RELATION_VERDICT(one->type);
         VerbaLinea *const line = platform_line_out();
         mmgr_line_put(line, RULESET_CORE_RELATION_VERDICT(one->type) ? "verdict " : "relation ");
         mmgr_line_put(line, memory.labels[entry->file]);
@@ -350,7 +353,7 @@ static int files_said(int count, char **words)
         platform_line_out_ended();
     }
     ruleset_relation_memory_ended(&memory);
-    return 0;
+    return verdicts;
 }
 
 int program_main(int count, char **words)

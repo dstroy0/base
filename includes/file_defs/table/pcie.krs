@@ -32,7 +32,7 @@ fixed secondary_at = 19
 fixed subordinate_at = 1a
 
 # the opening of a run: the root puts nothing, and listens
-form pcie_open =
+nop pcie_open
 
 # listen, the common run: read the identity of an address at offset 00. A part at work answers with its own vendor and
 # device word. An address that reads ffffffff had no part that answered. A part that is still at its start answers
@@ -45,7 +45,7 @@ form silent identity = no part answered where {identity} reads ffffffff
 # probe, the fallback for a silent address: write a word to it and read what comes back. A part that is there answers
 # the write where it did not answer a read. A part at work never needs this
 form probe_write bus device function = write a5a5a5a5 to bus {bus} device {device} function {function} offset 00
-form probed present read = a part is here, found by probe, where {read} is a word the part decided and not ffffffff
+form probed _present read = a part is here, found by probe, where {read} is a word the part decided and not ffffffff
 
 # what a part is: the header type at offset 0e. Bit 7 set means more than one function; the low seven bits name an
 # endpoint (0) or a bridge (1)
