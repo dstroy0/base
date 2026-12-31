@@ -43,4 +43,33 @@ unsigned int krep_crystal_roots(const unsigned long long *base);
 int krep_crystal_head_from(const void *subject, KrepFileRead *crystal, const unsigned long long *base,
                            EngineStream *stream, unsigned long long head[KREP_CRYSTAL_HEAD_WORDS], EngineError *error);
 
+// the most bytes of a path that a write beside its place takes, with the end of the text
+#define KREP_BESIDE_PATH_BYTES 4096u
+
+// A k-file in its write beside its place, with no seal:
+//   - the handle of the file beside the place, -1 where no file is open.
+//   - the place of the file, and the place of its write: the place with KREP_BESIDE_SUFFIX after it.
+typedef struct
+{
+    long long file;
+    char path[KREP_BESIDE_PATH_BYTES];
+    char part[KREP_BESIDE_PATH_BYTES];
+} KrepBeside;
+
+// the end of the name of a k-file in its write. A run that stops leaves this file, and the next write of the same
+// place makes it anew. No read takes it as a k-file
+#define KREP_BESIDE_SUFFIX ".writing"
+
+// The write of the file `path` begun beside its place. The result is 1, or 0 where the path does not fit or the system
+// does not make the file
+int krep_beside_begun(KrepBeside *beside, const char *path);
+
+// `count` bytes at `bytes` written after those before: 1, or 0 where they did not go
+int krep_beside_put(KrepBeside *beside, const void *bytes, unsigned long long count);
+
+// The write ended. Where `whole` is 1, the file goes to the storage device, then into its place, and the names of
+// its folder go to the device too. Else the file beside the place goes away. The result is 1 where the file is in its
+// place on the device, else 0
+int krep_beside_ended(KrepBeside *beside, int whole);
+
 #endif

@@ -29,14 +29,20 @@ extern "C"
         VerbaLinea line;          // The line that the writes go through.
     } KrepFileWrite;
 
+// The kinds of the bytes of a read of a k-file. The store holds them, or a map of the disk's file does. Or a cell of
+// the pool holds a read past the cache of the system
+#define KREP_READ_STORE 0
+#define KREP_READ_MAPPED 1
+#define KREP_READ_CELL 2
+
     // The read of a k-file: its bytes, their count, and the place of the next read. In a run, the bytes are as the run
-    // stores them. With no run, they are the disk's file mapped, as kdecode.c reads a file
+    // stores them. With no run, the store's body maps the disk's file, or reads it past the cache into a cell
     typedef struct
     {
         const unsigned char *bytes; // The bytes of the file [BORROWS].
         unsigned long long size;    // The bytes at bytes.
         unsigned long long at;      // The place of the next read.
-        int mapped;                 // 1 where the bytes are the disk's file mapped.
+        int mapped;                 // KREP_READ_STORE, KREP_READ_MAPPED or KREP_READ_CELL.
     } KrepFileRead;
 
     // The write of a k-file of `bytes` bytes begun. The result is 1, or 0 where the pool cannot meet its cell
@@ -51,7 +57,7 @@ extern "C"
     // neither the run's nor the disk's
     int krep_file_taken(KrepFileRead *read, const char *path);
 
-    // the bytes of a k-file let go, and the map of the disk's file ended where the read mapped it
+    // the bytes of a k-file let go: the map of the disk's file ended, or the cell of the read given back
     void krep_file_given(KrepFileRead *read);
 
     // `count` bytes at `bytes` written after those before: 1, or 0 where they did not go

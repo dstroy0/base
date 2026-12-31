@@ -218,7 +218,8 @@ static void check_refusals(const char *path)
           krep_shard_begun(path, 1u, &error) && !krep_shard_appended(path, &none, &error) &&
               !krep_shard_appended(path, &past, &error) && !krep_shard_appended(path, &empty, &error));
     check("a shard of no part walks to its head, and the strict index refuses it",
-          check_walk(path, 0u, CHECK_HEAD, KREP_SHARD_WHOLE) && !check_strict(path));
+          krep_shard_ended(path, 1, &error) && check_walk(path, 0u, CHECK_HEAD, KREP_SHARD_WHOLE) &&
+              !check_strict(path));
     check("a room smaller than the parts is refused",
           check_begun(path, 2u) && !krep_shard_walked(path, EMBED_NULL, one, 1ULL, &count, &end, &error) &&
               (count == 2ULL));
@@ -239,6 +240,12 @@ static void check_closed(const char *path, const char *folder)
     (void)mmgr_line_finish(&line);
     EngineError error = check_error();
     check("a shard that ended takes no part more", check_begun(path, 2u) && !check_pushed(path, 2u));
+    // the file at the place stays whole until the end of a new shard, and an end that is not whole leaves it there
+    const unsigned long long two = check_size(path);
+    int kept =
+        krep_shard_begun(path, 1u, &error) && check_pushed(path, 0u) && check_walk(path, 2u, two, KREP_SHARD_WHOLE);
+    kept = kept && !krep_shard_ended(path, 0, &error) && check_walk(path, 2u, two, KREP_SHARD_WHOLE);
+    check("a new shard leaves the file at its place alone until its end", kept);
     check("a shard whose write failed takes no part and has no end",
           !krep_shard_begun(gone, 1u, &error) && !check_pushed(gone, 0u) && !krep_shard_ended(gone, 1, &error));
 }
@@ -329,8 +336,8 @@ static void check_writes(const char *path, const char *cut)
     int given = check_resumed(path, 3u) && check_pushed(path, 3u) && !krep_shard_ended(EMBED_NULL, 1, &error);
     given = given && platform_file_locked(path, &lock);
     platform_file_unlocked(lock);
-    check("an end with no path gives the lock back, and the shard opens again",
-          given && check_resumed(path, 4u) && krep_shard_popped(path, &error) && krep_shard_popped(path, &error) &&
+    check("an end with no path keeps the bytes to the last sync and gives the lock back",
+          given && check_same(path, ends[3]) && check_resumed(path, 3u) && krep_shard_popped(path, &error) &&
               !krep_shard_ended(path, 0, &error) && check_same(path, ends[2]));
     krep_disk_sealing(1);
     const int sealed = !check_resumed(path, 2u);
