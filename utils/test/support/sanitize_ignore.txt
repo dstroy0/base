@@ -1,0 +1,15 @@
+# base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
+# sanitize_ignore.txt: what the address sanitizer does not instrument (sanitized_library.sh). The scans and the compares
+# of MMgr read whole aligned words. The word that holds the last byte of a text can pass that byte, inside one aligned
+# word and one page.
+#
+# The list names the two sources of the string scans, and the word loads that the compares call. Nothing else goes in it.
+# The copies of MMgr (memoria_operor) and each store must stay out, since a write past the end of an object shows in them
+# alone.
+src:*cellularum_laboro*
+src:*verbum_scrutor*
+fun:mmgr_proxim_load
+fun:mmgr_aequus_load
+fun:proxim_load
+fun:aequus_load

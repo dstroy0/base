@@ -159,8 +159,8 @@ void test_a_quotient_gives_its_floor_and_its_ceiling(void)
         const EdoubleRecord b = double_of(bottom, -1LL, known);
         const EdoubleRecordInterval out = edouble_record_quotient(&s_program, a, b, 6u, 12u);
         ran();
-        TEST_ASSERT_TRUE(s_lane[out.down] == lane_floor((LaneValue)top << 18u, bottom));
-        TEST_ASSERT_TRUE(s_lane[out.up] == lane_ceiling((LaneValue)top << 18u, bottom));
+        TEST_ASSERT_TRUE(s_lane[out.down] == lane_floor((LaneValue)top * lane_two_to(18u), bottom));
+        TEST_ASSERT_TRUE(s_lane[out.up] == lane_ceiling((LaneValue)top * lane_two_to(18u), bottom));
         TEST_ASSERT_TRUE(s_lane[out.exponent] == (5 + 1 - 18));
     }
 }

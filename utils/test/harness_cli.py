@@ -231,12 +231,17 @@ def library_archive(folder):
 def suite_library_built(target, env):
     """The library of the suites of a repository with no command line, built through the support of export. Its path, or None
     where the build failed."""
+    sanitize = env.get("ORIOR_SANITIZE", "") if target.endswith("-linux-gnu") else ""
     script = os.path.join(harness_unity.support_folder(ROOT), "suite_library.sh").replace("\\", "/")
+    if sanitize:
+        # the runtime of a sanitizer needs the C library of Linux, and so its suites have a library and an entry of their own
+        script = "utils/test/support/sanitized_library.sh"
     code = streamed([bash(), script, "."], env=env)
     if code != 0:
         print("the build of the suites' library ended with %d" % code, flush=True)
         return None
-    return os.path.join(ROOT, "build", "suites", target + (harness_unity.COVERAGE if env.get("ORIOR_COVERAGE") else ""), "libsuites.a")
+    kind = harness_unity.COVERAGE if env.get("ORIOR_COVERAGE") else (("-" + sanitize) if sanitize else "")
+    return os.path.join(ROOT, "build", "suites", target + kind, "libsuites.a")
 
 
 def cmd_cli_test(a):

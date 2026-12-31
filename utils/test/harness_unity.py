@@ -534,7 +534,7 @@ def run_suites(root, names, library_built, sanitize=""):
     lowered_priority()
     target, suffix, libraries = host_target()
     # A sanitized suite of Linux links the C library that the sanitizer's runtime needs. It takes the entry that
-    # ui/cli/build.sh compiles for its sanitized programs, ahead of the library, so that its thread calls come first.
+    # sanitized_library.sh compiles, or ui/cli/build.sh, ahead of the library, so that its thread calls come first.
     # The plain and coverage links stay as they are
     hosted = bool(sanitize) and (target.endswith("-linux-gnu") or target.endswith("-linux-musl"))
     if hosted:

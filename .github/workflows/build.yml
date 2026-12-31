@@ -66,3 +66,26 @@ jobs:
           # the suite of the clipboard fails on Linux where Xvfb or xclip is not there
           ORIOR_X11_REQUIRED: "1"
         run: python utils/test/harness.py cli test --own
+
+  # the same suites on Linux, each access to memory and each operation checked. A report of the sanitizer fails its suite
+  sanitizers:
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, undefined]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang lld llvm cmake ninja-build ruby xvfb xclip
+      - name: The suites under the sanitizer
+        env:
+          ORIOR_X11_REQUIRED: "1"
+        run: python utils/test/harness.py cli test --own --sanitize ${{ matrix.sanitizer }}
