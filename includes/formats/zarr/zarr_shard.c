@@ -1,14 +1,15 @@
 // base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
 // zarr_shard.c: a store's shard. It gives the construction set, and the writer of the store from its images
+#include "../../base/error_frame/error_note.h"
 #include "../../codecs/blosc/blosc.h"
+#include "cellularum_laboro/cellularum_laboro.h"
 #include "codecs/deflate/deflate.h"
 #include "codecs/inflate/inflate.h"
 #include "codecs/zip/zip.h"
 #include "codecs/zstd/zstd_libzstd.h"
-#include "platform/platform.h"
-#include "cellularum_laboro/cellularum_laboro.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 #include "zarr_internal.h"
 
 // the most elements of one chunk, far past any chunk of a store and below the overflow of its bytes
@@ -190,7 +191,8 @@ static int zarr_shard_recorded(const ZarrShardArray *array, const unsigned long 
     zarr_shard_word_put(record, 0ULL, kind);
     zarr_shard_word_put(record, 1ULL, (unsigned long long)(long long)layout->chain.zstd_level);
     zarr_shard_word_put(record, 2ULL,
-                        layout->chain.zstd_checksum | ((layout->format == ZARR_FORMAT_N5) ? ZARR_SHARD_FLAG_N5 : 0ULL));
+                        layout->chain.zstd_checksum | ((layout->format == ZARR_FORMAT_N5) ? ZARR_SHARD_FLAG_N5 : 0ULL) |
+                            (ZARR_SHARD_VERSION << ZARR_SHARD_VERSION_AT));
     zarr_shard_word_put(record, 3ULL, layout->big_endian);
     zarr_shard_word_put(record, 4ULL, array->image + ((ok && (channel >= 0)) ? places[channel] : 0ULL));
     zarr_shard_word_put(record, 5ULL, layout->extent.element_bytes);
@@ -821,7 +823,7 @@ static int zarr_shard_chunk_words(const EngineSideBytes *side, unsigned long lon
     chunk->level = (long long)zarr_shard_word(record, 1ULL);
     const unsigned long long flags = zarr_shard_word(record, 2ULL);
     chunk->checksum = flags & 1ULL;
-    chunk->release = (flags & ~(ZARR_SHARD_FLAG_N5 | ZARR_SHARD_FLAG_N5_WHOLE)) >> 1u;
+    chunk->release = (flags & ~(ZARR_SHARD_FLAG_N5 | ZARR_SHARD_FLAG_N5_WHOLE | ZARR_SHARD_VERSION_MASK)) >> 1u;
     chunk->n5 = ((flags & ZARR_SHARD_FLAG_N5) != 0ULL) ? 1ULL : 0ULL;
     chunk->n5_whole = ((flags & ZARR_SHARD_FLAG_N5_WHOLE) != 0ULL) ? 1ULL : 0ULL;
     chunk->big_endian = zarr_shard_word(record, 3ULL);
@@ -833,7 +835,8 @@ static int zarr_shard_chunk_words(const EngineSideBytes *side, unsigned long lon
     const unsigned long long bytes = chunk->element_bytes;
     // a blosc, zlib or gzip chunk's record alone holds a parse after its words
     const int parsed = (chunk->kind == ZARR_SHARD_BLOSC) || (chunk->kind == ZARR_SHARD_DEFLATE);
-    int ok = ((chunk->kind == ZARR_SHARD_RAW) || (chunk->kind == ZARR_SHARD_ZSTD) || parsed) &&
+    int ok = (((flags & ZARR_SHARD_VERSION_MASK) >> ZARR_SHARD_VERSION_AT) == ZARR_SHARD_VERSION) &&
+             ((chunk->kind == ZARR_SHARD_RAW) || (chunk->kind == ZARR_SHARD_ZSTD) || parsed) &&
              (parsed == (chunk->parse_bytes != 0ULL)) && (chunk->release < ZSTD_LIBZSTD_RELEASES) &&
              (chunk->big_endian <= 1ULL) &&
              ((bytes == 1ULL) || (bytes == 2ULL) || (bytes == 4ULL) || (bytes == 8ULL)) && (channel <= rank) &&
@@ -1182,6 +1185,28 @@ static void zarr_shard_image_next(ZarrShardWriter *writer)
     zarr_shard_image_at(writer, next);
 }
 
+// the version of the record of member `member` in a note, where it is not the writer's own
+static void zarr_shard_version_noted(const EngineSideBytes *side, unsigned long long member)
+{
+    const unsigned long long length = side->byte_start[member + 1ULL] - side->byte_start[member];
+    const unsigned long long flags = (length >= zarr_shard_record_bytes(0ULL))
+                                         ? zarr_shard_word(&side->bytes[side->byte_start[member]], 2ULL)
+                                         : 0ULL;
+    const unsigned long long version = (flags & ZARR_SHARD_VERSION_MASK) >> ZARR_SHARD_VERSION_AT;
+    if ((length < zarr_shard_record_bytes(0ULL)) || (version == ZARR_SHARD_VERSION))
+    {
+        return;
+    }
+    EngineNote engine_note;
+    engine_note_begun(&engine_note);
+    mmgr_line_put(&engine_note.line, "  zarr: the chunks of the shard have version ");
+    mmgr_line_decimal(&engine_note.line, version, 1u);
+    mmgr_line_put(&engine_note.line, ", and this program reads version ");
+    mmgr_line_decimal(&engine_note.line, ZARR_SHARD_VERSION, 1u);
+    mmgr_line_put(&engine_note.line, " alone\n");
+    engine_note_written(&engine_note);
+}
+
 // The table of the crystals of the writer's side: the tiles that each chunk meets, sorted once, each kept once. The
 // writer's owner takes cells of its own under it until the writer ends, and so it goes on the persistent tier. 1, or 0
 // with the error set
@@ -1200,9 +1225,13 @@ static int zarr_shard_crystals_tabled(ZarrShardWriter *writer, EngineError *erro
         {
             continue;
         }
+        const int read = zarr_shard_chunk_read(side, member, &chunk);
+        if (!read)
+        {
+            zarr_shard_version_noted(side, member);
+        }
         // the largest word is the image of a writer past its last crystal, and no store has as many images
-        ok = ZARR_CHECK(zarr_shard_chunk_read(side, member, &chunk) && (chunk.image != ~0ULL),
-                        &side->byte_start[member], error, ENGINE_ERROR_LOGIC);
+        ok = ZARR_CHECK(read && (chunk.image != ~0ULL), &side->byte_start[member], error, ENGINE_ERROR_LOGIC);
         const unsigned long long met = ok ? zarr_shard_chunk_met(&chunk, first, last) : 0ULL;
         ok = ok && ZARR_CHECK(met <= (room - count), &side->byte_start[member], error, ENGINE_ERROR_RESOURCE);
         count += ok ? met : 0ULL;

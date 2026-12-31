@@ -108,6 +108,9 @@ extern "C"
     // The checksum flag follows, with the release of libzstd that wrote the chunks in its bit 1 (zstd.h). Its bit 8
     // marks the block of an N5 dataset, whose file starts with a header.
     //
+    // The word's bits 16 to 31 hold the version of the records of a shard, ZARR_SHARD_VERSION. A writer takes its own
+    // version alone, since each version cuts an image into crystals by its own rule.
+    //
     // The block holds the elements inside the array alone (N5, "Chunk storage"). Its bit 9 marks a block that holds
     // the whole chunk, as zarr-python writes one at the array's edge. Then come the big-endian flag, the image and the
     // bytes of an element. The fill value's bits, the rank and the c axis come last, or the rank where the array has no
@@ -128,6 +131,9 @@ extern "C"
 #define ZARR_SHARD_DEFLATE 4ULL
 #define ZARR_SHARD_FLAG_N5 (1ULL << 8u)
 #define ZARR_SHARD_FLAG_N5_WHOLE (1ULL << 9u)
+#define ZARR_SHARD_VERSION 1ULL
+#define ZARR_SHARD_VERSION_AT 16u
+#define ZARR_SHARD_VERSION_MASK (0xFFFFULL << ZARR_SHARD_VERSION_AT)
 #define ZARR_SHARD_HEAD_WORDS 9u
 #define ZARR_SHARD_AXIS_WORDS 4u
 
@@ -251,7 +257,8 @@ extern "C"
 
     // The writer begun over `side` with `sink` and its `context`, or EMBED_NULL where the writer only checks. The
     // writer's image is the first that has a chunk, and each next image is the next that has one. 0, or -1 with the
-    // error set. A chunk whose record does not read is an error. A begin that failed holds no table
+    // error set. A chunk whose record does not read is an error, and a note names the version of a record that is
+    // not of the writer's. A begin that failed holds no table
     long zarr_shard_begun(ZarrShardWriter *writer, const EngineSideBytes *side, ZarrShardSink sink, void *context,
                           EngineError *error);
 

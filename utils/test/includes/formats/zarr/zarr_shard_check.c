@@ -367,7 +367,7 @@ static void check_open(void)
         // size, its chunk, the chunk's first place and its tile
         const unsigned long long words[CHECK_RECORD_WORDS] = {ZARR_SHARD_RAW,
                                                               0ULL,
-                                                              0ULL,
+                                                              (ZARR_SHARD_VERSION << ZARR_SHARD_VERSION_AT),
                                                               0ULL,
                                                               0ULL,
                                                               2ULL,
@@ -573,8 +573,9 @@ static void check_grids(void)
         {
             const unsigned long long place[3] = {member / (across[1] * across[2]), (member / across[2]) % across[1],
                                                  member % across[2]};
-            unsigned long long words[CHECK_GRID_WORDS] = {ZARR_SHARD_RAW, 0ULL, 0ULL, 0ULL, 0ULL,
-                                                          1ULL,           0ULL, 3ULL, 3ULL};
+            unsigned long long words[CHECK_GRID_WORDS] = {
+                ZARR_SHARD_RAW, 0ULL, (ZARR_SHARD_VERSION << ZARR_SHARD_VERSION_AT), 0ULL, 0ULL, 1ULL, 0ULL,
+                3ULL,           3ULL};
             for (unsigned int axis = 0u; axis < 3u; axis += 1u)
             {
                 words[9u + (4u * axis)] = size[axis];
@@ -732,8 +733,9 @@ static EngineSideBytes check_sparse_side(const CheckChunk *chunks, unsigned int 
     for (unsigned int member = 0u; member < count; member += 1u)
     {
         const CheckChunk *const one = &chunks[member];
-        unsigned long long words[CHECK_GRID_WORDS] = {ZARR_SHARD_RAW, 0ULL, 0ULL, 0ULL, one->image,
-                                                      1ULL,           0ULL, 3ULL, 0ULL};
+        unsigned long long words[CHECK_GRID_WORDS] = {
+            ZARR_SHARD_RAW, 0ULL, (ZARR_SHARD_VERSION << ZARR_SHARD_VERSION_AT), 0ULL, one->image, 1ULL, 0ULL,
+            3ULL,           0ULL};
         unsigned long long elements = 1ULL;
         for (unsigned int axis = 0u; axis < 3u; axis += 1u)
         {
@@ -815,6 +817,19 @@ static void check_sparse(void)
                ok && (zarr_shard_image(&writer, s_sparse_zeros, 16ULL, &error) != 0L) &&
                    (zarr_shard_ended(&writer, &error) == 32LL));
     zarr_shard_released(&writer);
+
+    // the record of each other version, the one before the first among them, and then the writer's own again
+    int refused = 1;
+    for (unsigned long long version = 0ULL; version < 0x10000ULL; version += (version < 4ULL) ? 1ULL : 0xFFFBULL)
+    {
+        side = check_sparse_side(&far[2], 1u);
+        s_sparse_bytes[18] = (unsigned char)(version & 0xFFULL);
+        s_sparse_bytes[19] = (unsigned char)(version >> 8u);
+        const int begun = zarr_shard_begun(&writer, &side, EMBED_NULL, EMBED_NULL, &error) == 0L;
+        refused = refused && (begun == (version == ZARR_SHARD_VERSION));
+        zarr_shard_released(&writer);
+    }
+    check_line("version", "a writer takes the records of its own version alone", refused);
 
     // two records of one image that name tiles of two sizes
     CheckChunk mixed[2] = {far[1], far[2]};
