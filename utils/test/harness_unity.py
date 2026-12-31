@@ -582,7 +582,7 @@ def coverage_folders(root, target):
     """The folders that hold a coverage build's objects and programs, where each writes its .gcno and .gcda. They are
     the CLI's, its suites' and the window's checks' (utils/test/src/ui/gui/gui_test.sh). The library of the suites of a
     repository with no command line has a folder of its own."""
-    return [os.path.join(root, "build", "cli", target + COVERAGE), run_folder(root, COVERAGE), os.path.join(root, "build", "suites", target), os.path.join(root, "build", "gui_test" + COVERAGE)]
+    return [os.path.join(root, "build", "cli", target + COVERAGE), run_folder(root, COVERAGE), os.path.join(root, "build", "suites", target + COVERAGE), os.path.join(root, "build", "gui_test" + COVERAGE)]
 
 
 def coverage_built(root, names, library_built):

@@ -236,7 +236,7 @@ def suite_library_built(target, env):
     if code != 0:
         print("the build of the suites' library ended with %d" % code, flush=True)
         return None
-    return os.path.join(ROOT, "build", "suites", target, "libsuites.a")
+    return os.path.join(ROOT, "build", "suites", target + (harness_unity.COVERAGE if env.get("ORIOR_COVERAGE") else ""), "libsuites.a")
 
 
 def cmd_cli_test(a):

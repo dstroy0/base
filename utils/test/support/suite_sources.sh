@@ -3,13 +3,8 @@
 # suite_sources.sh: sourced by suite_library.sh of export, with TOP set. It holds what base adds to the library of its
 # suites.
 #
-# ORIOR_COVERAGE=1 gives the library of Linux the counters of clang's --coverage. A program there links no C library,
-# and linux_gcov.c is the runtime of the counters. That file has no counters of its own, since it writes them. The deps
-# have none, because their own scans measure them. Each line keeps its own count at -O0, and an object that gcov reads
-# has no LTO.
-if [[ -n "${ORIOR_COVERAGE:-}" ]] && [ "$(uname -s)" = Linux ]; then
+# A coverage build has no LTO, in MMgr's objects too. The link of a suite with counters goes through the linker of the
+# system, which does not read bitcode.
+if [[ -n "${ORIOR_COVERAGE:-}" ]]; then
     LTO_WORDS=()
-    MMGR_LIBRARY_WORDS+=(-O0 --coverage -fprofile-update=atomic
-        "-fprofile-exclude-files=.*/deps/.*;.*/linux_gcov\\.c")
-    SOURCES+=("$TOP/includes/platform/posix/linux/linux_gcov.c")
 fi
