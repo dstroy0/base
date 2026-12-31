@@ -19,8 +19,7 @@ on:
     paths:
       - "includes/**"
       - "deps/**"
-      - "utils/test/includes/**"
-      - "utils/test/harness_coverage.py"
+      - "utils/test/**"
       - "utils/maint/engine/clangd_database.py"
       - "sonar-project.properties"
       - ".github/workflows/sonarcloud.yml"
@@ -28,8 +27,7 @@ on:
     paths:
       - "includes/**"
       - "deps/**"
-      - "utils/test/includes/**"
-      - "utils/test/harness_coverage.py"
+      - "utils/test/**"
       - "utils/maint/engine/clangd_database.py"
       - "sonar-project.properties"
       - ".github/workflows/sonarcloud.yml"
