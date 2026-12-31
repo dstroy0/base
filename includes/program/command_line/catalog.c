@@ -437,16 +437,16 @@ void command_line_values_append(const CatalogKeyValuesCfg *args)
         at += 1u;
     }
     const unsigned long long size = cellul.len(&(CatenaFinitaCfg){.src = args->value, .cap = POOL_BYTES}) + 1ULL;
-    if (((at == args->values_out->keys) && (args->values_out->keys >= VALUES_KEYS)) ||
+    const unsigned long long key_size = cellul.len(&(CatenaFinitaCfg){.src = args->key, .cap = POOL_BYTES}) + 1ULL;
+    if (((at == args->values_out->keys) &&
+         ((args->values_out->keys >= VALUES_KEYS) || (key_size > EMBED_SIZEOF(args->values_out->key[0])))) ||
         (args->values_out->items >= VALUES_ITEMS) || ((args->values_out->used + size) > VALUES_TEXT))
     {
         return;
     }
     if (at == args->values_out->keys)
     {
-        memor.cpy(&(MemoriaCfg){.dst = args->values_out->key[at],
-                                .src = args->key,
-                                .bytes = cellul.len(&(CatenaFinitaCfg){.src = args->key, .cap = POOL_BYTES}) + 1u});
+        memor.cpy(&(MemoriaCfg){.dst = args->values_out->key[at], .src = args->key, .bytes = key_size});
         args->values_out->first[at] = args->values_out->items;
         args->values_out->count[at] = 0u;
         args->values_out->keys += 1u;

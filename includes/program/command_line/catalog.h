@@ -14,8 +14,8 @@
 // nothing
 #ifndef CATALOG_H
 #define CATALOG_H
-#include "base/system_calls/command_line_base.h"
 #include "../catalog/catalog_calls.h"
+#include "base/system_calls/command_line_base.h"
 #include "embed_dispatch_layout.h"
 
 typedef struct CatalogJobsMaxCfg CatalogJobsMaxCfg;
@@ -159,7 +159,8 @@ typedef struct
 void catalog_job_extent(const CatalogFromIndexCfg *args);
 // the values made empty (catalog.c)
 void command_line_values_begin(const CatalogKeyValuesCfg *args);
-// the `value` put after the values of `key` (catalog.c)
+// The `value` put after the values of `key` (catalog.c). A key of NAME_MAX_LEN bytes or more goes nowhere, and neither
+// does a value past the room of the values
 void command_line_values_append(const CatalogKeyValuesCfg *args);
 // the values of `key`, with their count into `count`, EMBED_NULL where it has none (catalog.c)
 const unsigned int *command_line_values_get(const CatalogKeyCfg *args);
