@@ -6,6 +6,7 @@
 // of its numbers takes each claim in turn. A reader refuses the file, or it reads inside the room that it has.
 #include "codecs/inflate/inflate.h"
 #include "codecs/zip/zip.h"
+#include "codecs/zstd/zstd.h"
 #include "endian/endian.h"
 #include "formats/dicom/dicom.h"
 #include "formats/fits/fits.h"
@@ -13,6 +14,7 @@
 #include "formats/npy/npy.h"
 #include "formats/nrrd/nrrd.h"
 #include "formats/tiff/tiff.h"
+#include "formats/zarr/zarr.h"
 #include "utils/test/support/suite.h"
 
 // the bytes of a made file at max, the room of a read, and the bytes past it that must stay
@@ -534,4 +536,70 @@ void test_dicom_sequences_have_a_most_depth(void)
     dicom_made(7000u);
     TEST_ASSERT_FALSE(dicom_taken("far"));
     TEST_ASSERT_EQUAL_INT(ENGINE_ERROR_REQUEST, s_error.type);
+}
+
+// The one chunk of a zarr array of 8 bytes at `path`: a zstd frame of one raw block. Its head names `content` bytes, in
+// 8 bytes (RFC 8878, 3.1.1.1)
+static void zarr_chunk_made(const char *path, unsigned long long content)
+{
+    s_file_bytes = 0ULL;
+    put(0xFD2FB528ULL, 4u);
+    put(0xE0ULL, 1u);
+    put(content, 8u);
+    put((8ULL << 3u) | 1ULL, 3u);
+    put(0x0807060504030201ULL, 8u);
+    TEST_ASSERT_TRUE(platform_file_written(path, s_file, s_file_bytes));
+}
+
+// the box of the whole array through a cursor. The bytes past the room must stay
+static long long zarr_chunk_taken(const char *root, int *open)
+{
+    static const unsigned long long s_low[1] = {0ULL};
+    static const unsigned long long s_high[1] = {8ULL};
+    ZarrLayout layout;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &layout, .bytes = EMBED_SIZEOF(layout), .val = 0);
+    layout.format = ZARR_FORMAT_V2;
+    layout.extent.rank = 1u;
+    layout.extent.sizes[0] = 8ULL;
+    layout.extent.element_bytes = 1u;
+    layout.chunk[0] = 8ULL;
+    layout.separator = '.';
+    layout.chain.count = 1u;
+    layout.chain.codec[0] = ENGINE_CODEC_ZSTD;
+    s_tools.decode[ENGINE_CODEC_ZSTD] = zstd_decode;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = s_out, .bytes = EMBED_SIZEOF(s_out), .val = GUARD_BYTE);
+    const ZarrReadRequest request = {root, &layout, &s_tools, 0ULL, 8ULL, s_out, 8ULL, s_low, s_high};
+    static ZarrCursor s_cursor;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &s_cursor, .bytes = EMBED_SIZEOF(s_cursor), .val = 0);
+    zarr_cursor_opened(&s_cursor, &request);
+    *open = s_cursor.open;
+    const long long taken = zarr_cursor_read(&s_cursor, &request);
+    zarr_cursor_released(&s_cursor);
+    for (unsigned int at = 8u; at < EMBED_SIZEOF(s_out); at += 1u)
+    {
+        TEST_ASSERT_EQUAL_HEX8(GUARD_BYTE, s_out[at]);
+    }
+    return taken;
+}
+
+void test_a_zstd_frame_of_no_real_content_opens_no_stream(void)
+{
+    // the most bytes of a block (RFC 8878, 3.1.1.2.4), which a stream adds to the content that a frame names
+    static const unsigned long long s_block = 131072ULL;
+    const unsigned long long contents[] = {~0ULL,       ~0ULL - 1ULL,        ~0ULL - s_block, ~0ULL - s_block + 1ULL,
+                                           1ULL << 63u, (1ULL << 63u) - 1ULL};
+    char root[PATH_MAX_LEN];
+    char path[PATH_MAX_LEN];
+    int open = 0;
+    cli_unity_folder("claimed_sizes", root);
+    EMBED_CALL(root_internal.full, JupyterRootCtx, .root = root, .relative = "0", .joined = path);
+    zarr_chunk_made(path, 8ULL);
+    TEST_ASSERT_EQUAL_INT64(8LL, zarr_chunk_taken(root, &open));
+    TEST_ASSERT_TRUE(open);
+    for (unsigned int at = 0u; at < (EMBED_SIZEOF(contents) / EMBED_SIZEOF(contents[0])); at += 1u)
+    {
+        zarr_chunk_made(path, contents[at]);
+        TEST_ASSERT_EQUAL_INT64(ZARR_ERROR, zarr_chunk_taken(root, &open));
+        TEST_ASSERT_FALSE(open);
+    }
 }

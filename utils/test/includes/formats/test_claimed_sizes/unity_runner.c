@@ -4,6 +4,7 @@
 #include "unity.h"
 #include "codecs/inflate/inflate.h"
 #include "codecs/zip/zip.h"
+#include "codecs/zstd/zstd.h"
 #include "endian/endian.h"
 #include "formats/dicom/dicom.h"
 #include "formats/fits/fits.h"
@@ -11,6 +12,7 @@
 #include "formats/npy/npy.h"
 #include "formats/nrrd/nrrd.h"
 #include "formats/tiff/tiff.h"
+#include "formats/zarr/zarr.h"
 #include "utils/test/support/suite.h"
 
 /*=======External Functions This Runner Calls=====*/
@@ -25,6 +27,7 @@ extern void test_a_fits_column_with_no_descriptor_gives_no_tiled_image(void);
 extern void test_a_zip_entry_past_a_signed_count_is_refused(void);
 extern void test_no_claim_of_a_member_reaches_the_decoder(void);
 extern void test_dicom_sequences_have_a_most_depth(void);
+extern void test_a_zstd_frame_of_no_real_content_opens_no_stream(void);
 
 
 /*=======Mock Management=====*/
@@ -112,21 +115,24 @@ static void run_test(UnityTestFunction func, const char* name, UNITY_LINE_TYPE l
       UNITY_PRINT_EOL();
       UnityPrint("  test_dicom_sequences_have_a_most_depth");
       UNITY_PRINT_EOL();
+      UnityPrint("  test_a_zstd_frame_of_no_real_content_opens_no_stream");
+      UNITY_PRINT_EOL();
       return 0;
     }
     return parse_status;
   }
 #endif
   UnityBegin("utils/test/includes/formats/test_claimed_sizes/test_claimed_sizes.c");
-  run_test(test_nifti_numbers, "test_nifti_numbers", 156);
-  run_test(test_tiff_numbers, "test_tiff_numbers", 176);
-  run_test(test_npy_numbers, "test_npy_numbers", 224);
-  run_test(test_nrrd_numbers, "test_nrrd_numbers", 256);
-  run_test(test_fits_numbers, "test_fits_numbers", 320);
-  run_test(test_a_fits_column_with_no_descriptor_gives_no_tiled_image, "test_a_fits_column_with_no_descriptor_gives_no_tiled_image", 365);
-  run_test(test_a_zip_entry_past_a_signed_count_is_refused, "test_a_zip_entry_past_a_signed_count_is_refused", 431);
-  run_test(test_no_claim_of_a_member_reaches_the_decoder, "test_no_claim_of_a_member_reaches_the_decoder", 446);
-  run_test(test_dicom_sequences_have_a_most_depth, "test_dicom_sequences_have_a_most_depth", 525);
+  run_test(test_nifti_numbers, "test_nifti_numbers", 158);
+  run_test(test_tiff_numbers, "test_tiff_numbers", 178);
+  run_test(test_npy_numbers, "test_npy_numbers", 226);
+  run_test(test_nrrd_numbers, "test_nrrd_numbers", 258);
+  run_test(test_fits_numbers, "test_fits_numbers", 322);
+  run_test(test_a_fits_column_with_no_descriptor_gives_no_tiled_image, "test_a_fits_column_with_no_descriptor_gives_no_tiled_image", 367);
+  run_test(test_a_zip_entry_past_a_signed_count_is_refused, "test_a_zip_entry_past_a_signed_count_is_refused", 433);
+  run_test(test_no_claim_of_a_member_reaches_the_decoder, "test_no_claim_of_a_member_reaches_the_decoder", 448);
+  run_test(test_dicom_sequences_have_a_most_depth, "test_dicom_sequences_have_a_most_depth", 527);
+  run_test(test_a_zstd_frame_of_no_real_content_opens_no_stream, "test_a_zstd_frame_of_no_real_content_opens_no_stream", 585);
 
   return UNITY_END();
 }
