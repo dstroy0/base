@@ -43,6 +43,8 @@ tessera_run, which admits it on the device's daemon, and the daemon decides what
 
     `harness.py coverage run | report`    the check scripts of includes run with GCC's counters, and the report of what
                                           they reach (harness_coverage.py).
+    `harness.py verify [--module M]`      each module built by every toolchain here: its suites, its IR and its
+                                          disassembly compared (harness_verify.py).
     `harness.py sonarqube ...`            the server's project, scan and duplications (harness_sonarqube.py).
     `harness.py wsl ...`                  the ext4 test volume under WSL, the tree copied onto it, commands run there (harness_wsl.py).
 
@@ -114,6 +116,7 @@ import harness_seal  # noqa: E402
 import harness_unity  # noqa: E402
 import harness_coverage  # noqa: E402
 import harness_sonarqube  # noqa: E402
+import harness_verify  # noqa: E402
 
 ROOT = findroot.root()
 TABLE = findroot.at("utils", "test", "test_matrix.json")
@@ -932,7 +935,7 @@ def build_parser():
     place.add_argument("--host", action="store_true", help="run each job on the host; a suite that measures the device is left out")
     place.add_argument("--device", action="store_true", help="run each job on the device, which the machine must have")
     p.set_defaults(fn=cmd_run)
-    for module in (harness_arith, harness_build, harness_cli, harness_coverage, harness_cu, harness_docs, harness_exact_types, harness_mirror, harness_push, harness_seal, harness_sonarqube, harness_wsl):
+    for module in (harness_arith, harness_build, harness_cli, harness_coverage, harness_cu, harness_docs, harness_exact_types, harness_mirror, harness_push, harness_seal, harness_sonarqube, harness_verify, harness_wsl):
         module.register(sub)
     return ap
 

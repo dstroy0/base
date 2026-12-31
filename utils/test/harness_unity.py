@@ -481,10 +481,11 @@ def sanitizer_reports(name, run):
     return len(reports)
 
 
-def program_ran(name, program, run, env, limit=SUITE_LIMIT_S):
+def program_ran(name, program, run, env, limit=SUITE_LIMIT_S, emulator=()):
     """A suite's program run in `run`, with a line for it: its tests, its failures, and whether the suite failed. A
     sanitizer's report fails it, and the call prints the pool's and owners' lines that it prints under
-    ORIOR_CELLS_OWNERS. The harness stops a suite that runs past `limit` seconds.
+    ORIOR_CELLS_OWNERS. The harness stops a suite that runs past `limit` seconds. The words `emulator` run a program of
+    another processor.
 
     The program writes into files and never into pipes. A process that a suite starts and leaves behind inherits the
     suite's output handles. A pipe stays open while that process lives, which a read of the pipe would wait out. A
@@ -494,7 +495,7 @@ def program_ran(name, program, run, env, limit=SUITE_LIMIT_S):
     began = time.monotonic()
     with open(out_path, "w", encoding="utf-8") as out, open(err_path, "w", encoding="utf-8") as err:
         try:
-            ran = subprocess.run([program], cwd=run, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=limit, check=False)
+            ran = subprocess.run([*emulator, program], cwd=run, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=limit, check=False)
         except subprocess.TimeoutExpired:
             print("  %s: stopped after %d s" % (name, limit), flush=True)
             return 0, 0, True
