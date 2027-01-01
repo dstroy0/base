@@ -122,6 +122,13 @@ extern "C"
     // A zlib or gzip chunk's record holds a parse too: its form, 1 for zlib and 2 for gzip, then zlib's four settings
     // (deflate.h). A gzip chunk's parse ends with the bytes of its header, and the writer reckons its trailer.
     //
+    // A chunk that no coder here writes again keeps its file as a part of the shard (KSH_PART_FILE in ksh.h). Its
+    // record is of version 2. Its level is 0, and so are its checksum, its release and its N5 bits.
+    //
+    // ZARR_SHARD_WHOLE_WORDS words follow those of its axes. The first is the number of the file among the files of the
+    // shard, from 0 in the order of the members. Four words hold the signum of the file's bytes. The last holds the
+    // kind that the chunk decodes by, 1 to 4, with the N5 bits of its block.
+    //
     // The tile is 0 on every axis where the image goes whole. Else each axis but the c axis has a tile. The image
     // then goes as the tiles of its grid that a chunk meets, in the array's order, the last axis the fastest. A tile
     // that no chunk meets has no crystal, and an image with no chunk has none
@@ -129,9 +136,12 @@ extern "C"
 #define ZARR_SHARD_ZSTD 2ULL
 #define ZARR_SHARD_BLOSC 3ULL
 #define ZARR_SHARD_DEFLATE 4ULL
+#define ZARR_SHARD_WHOLE 5ULL
 #define ZARR_SHARD_FLAG_N5 (1ULL << 8u)
 #define ZARR_SHARD_FLAG_N5_WHOLE (1ULL << 9u)
 #define ZARR_SHARD_VERSION 1ULL
+#define ZARR_SHARD_VERSION_WHOLE 2ULL
+#define ZARR_SHARD_WHOLE_WORDS 6u
 #define ZARR_SHARD_VERSION_AT 16u
 #define ZARR_SHARD_VERSION_MASK (0xFFFFULL << ZARR_SHARD_VERSION_AT)
 #define ZARR_SHARD_HEAD_WORDS 9u
@@ -165,7 +175,8 @@ extern "C"
 
     // The construction set of the store at `root` into `side`: each file under the root a member, in the order of the
     // bytes of their names. A file whose name is the key of a chunk of an array takes a record, and every other file
-    // its bytes. 0, or -1 with the error set
+    // its bytes. A chunk that does not decode is an error, and a note names it. A note also counts the chunks of each
+    // array that go whole. 0, or -1 with the error set
     long zarr_shard_side(const ZarrShardRequest *request);
 
     // The bytes of member `member` of the store, whole, as a writer gives them: 1 to go on, 0 to stop with the error
@@ -173,12 +184,52 @@ extern "C"
     typedef int (*ZarrShardSink)(void *context, unsigned long long member, const unsigned char *bytes,
                                  unsigned long long count);
 
+    // The files that a shard of `side` holds as parts of their own: the chunks whose records are of ZARR_SHARD_WHOLE
+    unsigned long long zarr_shard_files(const EngineSideBytes *side);
+
+    // One file of a shard: its member, its number among the files, its bytes and its path. `next` is the member where
+    // the search for the file after it starts
+    typedef struct
+    {
+        unsigned long long next;
+        unsigned long long member;
+        unsigned long long number;
+        unsigned long long bytes;
+        char path[ENGINE_PATH_CAPACITY];
+    } ZarrShardFile;
+
+    // The next file of the shard of `side` into `file`, its path under `root`. A caller clears `file` before the first
+    // call. 1, or 0 past the last file or where a path does not fit
+    int zarr_shard_file_next(const EngineSideBytes *side, const char *root, ZarrShardFile *file);
+
+    // 1 where the `count` bytes at `bytes` are the file that the record of member `member` names. Its count, its CRC-32
+    // and its signum must agree. Else 0 with the error set, and a note names the file
+    int zarr_shard_file_same(const EngineSideBytes *side, unsigned long long member, const unsigned char *bytes,
+                             unsigned long long count, EngineError *error);
+
+    // The `count` bytes of the file `number` of the shard, that of member `member`, into `into`: 1, or 0 where they do
+    // not come
+    typedef int (*ZarrShardFetch)(void *context, unsigned long long member, unsigned long long number,
+                                  unsigned char *into, unsigned long long count);
+
+    // The files that a writer gets its whole chunks from: their fetch with its context, and their count in the shard
+    typedef struct
+    {
+        ZarrShardFetch fetch;
+        void *context;
+        unsigned long long count;
+    } ZarrShardFiles;
+
     // The tile size of each array of `arrays` put in the records of its chunks in `side`. 0, or -1 with the error set
     long zarr_shard_tiled(EngineSideBytes *side, const ZarrShardArray *arrays, unsigned int count, EngineError *error);
 
     // The most bytes that the streamed chunks of a tiled image hold at one time. Each chunk holds its frame, its
     // coder's stream and the stream of its read. A slab's row meets each chunk across the axes after its cut. Each
-    // of those chunks thus streams at one time. 0 where no chunk of the side streams
+    // of those chunks thus streams at one time.
+    //
+    // A side with whole chunks counts more. It counts the elements of the chunks that wait for their last tile. Then it
+    // adds the file and the content of one whole chunk, as the writer compares one at a time. 0 where no chunk of the
+    // side streams and none goes whole
     unsigned long long zarr_shard_working(const EngineSideBytes *side);
 
     // The chunks that the tiles of one image keep open at one time: their count, and the bytes of their elements or of
@@ -193,7 +244,8 @@ extern "C"
     } ZarrShardHeld;
 
     // The most that the open chunks of a tiled image hold. Each count is 0 where every image goes whole. A chunk that
-    // streams holds what zarr_shard_working counts, and each other chunk its elements
+    // streams holds its frame and its streams, and each other chunk its elements. `bytes` also has the file and the
+    // content of one whole chunk, where the side has one
     ZarrShardHeld zarr_shard_open_held(const EngineSideBytes *side);
 
     // A chunk that the writer fills from the tiles of its image: its member, and the count of its elements that the
@@ -242,6 +294,7 @@ extern "C"
         const EngineSideBytes *side;
         ZarrShardSink sink;
         void *context;
+        ZarrShardFiles files;
         unsigned long long image;
         unsigned long long chunks;
         unsigned long long bytes;
@@ -258,13 +311,17 @@ extern "C"
     // The writer begun over `side` with `sink` and its `context`, or EMBED_NULL where the writer only checks. The
     // writer's image is the first that has a chunk, and each next image is the next that has one. 0, or -1 with the
     // error set. A chunk whose record does not read is an error, and a note names the version of a record that is
-    // not of the writer's. A begin that failed holds no table
+    // not of the writer's. A begin that failed holds no table.
+    //
+    // `files` gives the files of the shard, or is EMBED_NULL for a shard with none. The records must name each file of
+    // its count once, in the order of the members
     long zarr_shard_begun(ZarrShardWriter *writer, const EngineSideBytes *side, ZarrShardSink sink, void *context,
-                          EngineError *error);
+                          const ZarrShardFiles *files, EngineError *error);
 
     // The next image from its elements, the `count` bytes of its array at its channel. They lie in the array's order
     // with the c axis 1 long, each element least byte first. The writer codes each chunk of the image again. It checks
-    // the chunk against its member's CRC-32 and bytes before the sink takes it. 0, or -1 with the error set
+    // the chunk against its member's CRC-32 and bytes before the sink takes it. A whole chunk comes from its file,
+    // whose content must be the elements of the image. 0, or -1 with the error set
     long zarr_shard_image(ZarrShardWriter *writer, const unsigned char *elements, unsigned long long count,
                           EngineError *error);
 
