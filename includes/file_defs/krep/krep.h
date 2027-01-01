@@ -70,18 +70,18 @@ extern "C"
     // the head of a k-file of the type `type` written: 1, or 0 where it did not go
     int krep_head_write(VerbaLinea *line, const char *type);
 
-    // The head of a k-file read: 1 where it is a k-file of the type `type`, and its number of layout is one that this
-    // reader takes (krep_head.h). 0 otherwise
+    // The head of a k-file read. 1 where it is a k-file of the type `type` whose number of layout this reader takes
+    // (krep_head.h), else 0
     int krep_head_read(KrepFileRead *read, const char *type);
 
     // The head read as krep_head_read reads it. A head that does not pass sets a fault of the form in `error`: type
     // ENGINE_ERROR_LOGIC of module ENGINE_MODULE_KREP. 1, or 0 with the error set
     int krep_head_checked(KrepFileRead *read, const char *type, EngineError *error);
 
-    // The refusal of the k-file at `path`, named from its head alone, put on `line`. The name tells a number of a later
-    // layout, a number that this reader does not know, a number below the written one, and a damaged file of the
-    // written number. It ends with the number of the file and the numbers that this reader takes. 1, or 0 with
-    // nothing put where the file holds no k-file head of a type of krep_head.h
+    // The refusal of the k-file at `path`, named from its head alone, put on `line`. The name tells a later layout from
+    // one that this reader does not know. It also tells a number below the written one from a damaged file. It ends
+    // with the number of the file and the numbers that this reader takes. 1, or 0 with nothing put where the file holds
+    // no k-file head of a type of krep_head.h
     int krep_layout_said(const char *path, VerbaLinea *line);
 
     // The refusal of the k-file at `path` as krep_layout_said names it, where `error` is a fault of the form that krep
@@ -187,9 +187,10 @@ extern "C"
         unsigned long long at; // where the part's bytes start in the file, on an index.
     } KrepShardPart;
 
-    // A shard begun at `path`: its head, its format and its parent's format (KrepParent), with no part yet. The call
-    // refuses while a shard that krep_shard_resumed opened has no end. 1, or 0 with the error set
-    int krep_shard_begun(const char *path, unsigned int parent, EngineError *error);
+    // A shard begun at `path`: its head, its format and its parent's format (KrepParent), with no part yet. Where
+    // `files` is 1, the shard can hold files of its parent, and it has the format and the number of such a shard
+    // (ksh.h). The call refuses while a shard that krep_shard_resumed opened has no end. 1, or 0 with the error set
+    int krep_shard_begun(const char *path, unsigned int parent, int files, EngineError *error);
 
     // `part` pushed after the parts before it: its tag, its bytes and its tag again (ksh.h). After a push that failed
     // the shard takes no part more. 1, or 0 with the error set
@@ -246,6 +247,8 @@ extern "C"
         unsigned long long at;
         unsigned long long size;
         KrepShardState state;
+        // 1 where the head is that of a shard that can hold files of its parent
+        int files;
     } KrepShardEnd;
 
     // The same parts of the shard at `path` up to the first place that holds no whole part, which `*end` takes. A

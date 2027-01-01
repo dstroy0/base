@@ -422,7 +422,7 @@ void test_a_shard_has_its_fixed_bytes(void)
     KrepShardPart parts[2];
     layout_parts(parts);
     EngineError error = layout_error();
-    TEST_ASSERT_TRUE(krep_shard_begun(path, 1u, &error));
+    TEST_ASSERT_TRUE(krep_shard_begun(path, 1u, 0, &error));
     TEST_ASSERT_TRUE(krep_shard_appended(path, &parts[0], &error));
     TEST_ASSERT_TRUE(krep_shard_appended(path, &parts[1], &error));
     TEST_ASSERT_TRUE(krep_shard_ended(path, 1, &error));
@@ -547,7 +547,7 @@ void test_a_refusal_names_a_file_below_the_written_number_and_one_of_it(void)
                  "head holds 1, and this reader takes 1 to 2)");
     layout_named("named_one.ksh", s_layout_shard_one, EMBED_SIZEOF(s_layout_shard_one),
                  "a shard of version 1 in a layout that this reader does not know, or a damaged one (its head holds 1, "
-                 "and this reader takes 1 to 2)");
+                 "and this reader takes 1 to 3)");
     layout_named("named.knf", s_layout_floor, EMBED_SIZEOF(s_layout_floor),
                  "a damaged noise floor (its head holds 1, and this reader takes 1)");
 }

@@ -1,7 +1,7 @@
 where	who	type	form	gloss
 head 0	krep_head_write	magic	8 bytes	KREP and four zero bytes
 head 1	krep_head_write	type	4 bytes	the file's type
-head 2	krep_head_write	version	1 limb	2, the written number of KSH in KREP_LAYOUTS (krep_head.h); a reader takes 1 and 2 in the layout of today, and a file of another number errors on read
+head 2	krep_head_write	version	1 limb	2, the written number of KSH in KREP_LAYOUTS (krep_head.h), or KSH_LAYOUT_FILES, 3, for a shard that can hold files of its parent; a reader takes 1 and 2 with KSH_FORMAT_PARTS and 3 with KSH_FORMAT_FILES, and a file of another number errors on read
 head 3	flatten_write_iapx	format	1 limb	FLATTEN_FORMAT; a file of any other format errors on read
 head 4	flatten_write_iapx	fields	1 limb	MAX_TREE_FIELDS
 head 5	flatten_write_iapx	total_bits	1 limb	the layout's total bits
@@ -15,10 +15,10 @@ sample 2	flatten_write_iapx	smooth	ENGINE_AXES limbs	the sample's smooth order
 sample 3	flatten_write_iapx	background	ENGINE_AXES limbs	the sample's background order
 tail 0	flatten_write_iapx	bodies	1 word	the bodies
 tail 1	flatten_write_iapx	magnitudes	words limbs	the magnitudes
-parts 0	krep_shard_begun	format	1 limb	KSH_FORMAT_PARTS, where a flattened file has FLATTEN_FORMAT; each reader refuses the other's format
-parts 1	krep_shard_appended	kind	1 word, the low byte first	the part's first tag: KSH_PART_CRYSTAL, KSH_PART_CONSTRUCTION, KSH_PART_NOISE_FLOOR or KSH_PART_CHANGE
+parts 0	krep_shard_begun	format	1 limb	KSH_FORMAT_PARTS, or KSH_FORMAT_FILES for a shard that can hold files of its parent, where a flattened file has FLATTEN_FORMAT; each reader refuses the other's format
+parts 1	krep_shard_appended	kind	1 word, the low byte first	the part's first tag: KSH_PART_CRYSTAL, KSH_PART_CONSTRUCTION, KSH_PART_NOISE_FLOOR, KSH_PART_CHANGE or KSH_PART_FILE
 parts 2	krep_shard_appended	bytes	1 word, the low byte first	the part's bytes, at least 1
 parts 3	krep_shard_appended	place	1 word, the low byte first	the place of this tag in the file
 parts 4	krep_shard_appended	crc	1 word, the low byte first	the CRC-64 of the three words before it (crc.h)
-parts 5	krep_shard_appended	part	bytes bytes	the part whole, a crystal or a construction set as its own file holds it; a crystal for each image in the parent's order, then the construction set; a zarr store's images are its arrays in the order of their paths, each channel in turn
+parts 5	krep_shard_appended	part	bytes bytes	the part whole, a crystal or a construction set as its own file holds it, or one file of the parent as it is; a crystal for each image in the parent's order, then the construction set; a zarr store's images are its arrays in the order of their paths, each channel in turn
 parts 6	krep_shard_appended	last	4 words, the low byte first	the first tag again; the last part ends the file

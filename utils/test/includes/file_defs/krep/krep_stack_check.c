@@ -25,6 +25,15 @@ static unsigned char s_body[CHECK_BODY];
 static unsigned char s_file[1u << 18u];
 static unsigned char s_back[1u << 18u];
 
+// 1 while the checks write shards that can hold files of their parent, else 0
+static int s_files;
+
+// the kinds of part of the shards that the checks write now
+static unsigned int check_kinds(void)
+{
+    return s_files ? KSH_PART_FILE : KSH_PART_CHANGE;
+}
+
 static void check(const char *what, int passed)
 {
     s_passed += passed ? 1u : 0u;
@@ -57,14 +66,14 @@ static unsigned long long check_body(unsigned int number)
 static int check_pushed(const char *path, unsigned int number)
 {
     EngineError error = check_error();
-    const KrepShardPart part = {1ULL + (number % KSH_PART_LAST), s_body, check_body(number), 0ULL};
+    const KrepShardPart part = {1ULL + (number % check_kinds()), s_body, check_body(number), 0ULL};
     return krep_shard_appended(path, &part, &error);
 }
 
 static int check_begun(const char *path, unsigned int parts)
 {
     EngineError error = check_error();
-    int ok = krep_shard_begun(path, 1u, &error);
+    int ok = krep_shard_begun(path, 1u, s_files, &error);
     for (unsigned int part = 0u; ok && (part < parts); part += 1u)
     {
         ok = check_pushed(path, part);
@@ -93,11 +102,12 @@ static int check_walk(const char *path, unsigned int parts, unsigned long long e
     unsigned long long count = 0ULL;
     KrepShardEnd stopped;
     int ok = krep_shard_walked(path, &parent, found, CHECK_PARTS + 1u, &count, &stopped, &error) && (parent == 1u) &&
-             (count == parts) && (stopped.at == end) && (stopped.size == check_size(path)) && (stopped.state == state);
+             (stopped.files == s_files) && (count == parts) && (stopped.at == end) &&
+             (stopped.size == check_size(path)) && (stopped.state == state);
     for (unsigned int part = 0u; ok && (part < parts); part += 1u)
     {
         const unsigned long long bytes = check_body(part);
-        ok = (found[part].kind == (1ULL + (part % KSH_PART_LAST))) && (found[part].count == bytes) &&
+        ok = (found[part].kind == (1ULL + (part % check_kinds()))) && (found[part].count == bytes) &&
              krep_shard_part_read(path, &found[part], s_back, &error) &&
              (EMBED_CALL(memor.cmp, MemoriaCfg, .src = s_back, .other = s_body, .bytes = bytes) == 0);
     }
@@ -218,7 +228,7 @@ static void check_refusals(const char *path)
     const KrepShardPart empty = {KSH_PART_CRYSTAL, s_body, 0ULL, 0ULL};
     KrepShardPart one[1];
     check("a part of no kind, of an unknown kind or of no byte is refused",
-          krep_shard_begun(path, 1u, &error) && !krep_shard_appended(path, &none, &error) &&
+          krep_shard_begun(path, 1u, s_files, &error) && !krep_shard_appended(path, &none, &error) &&
               !krep_shard_appended(path, &past, &error) && !krep_shard_appended(path, &empty, &error));
     check("a shard of no part walks to its head, and the strict index refuses it",
           krep_shard_ended(path, 1, &error) && check_walk(path, 0u, CHECK_HEAD, KREP_SHARD_WHOLE) &&
@@ -233,6 +243,62 @@ static void check_refusals(const char *path)
               !krep_shard_walked(path, EMBED_NULL, EMBED_NULL, 0ULL, &count, &end, EMBED_NULL));
 }
 
+static int check_resumed(const char *path, unsigned int parts);
+
+// 1 where the walk takes the shard at `path` with `number` in its head and `format` after it, in the place of its own
+static int check_paired(const char *path, const char *cut, unsigned int number, unsigned int format)
+{
+    EngineError error = check_error();
+    unsigned long long count = 0ULL;
+    KrepShardEnd end;
+    const unsigned long long size = check_size(path);
+    int ok = check_read(path, s_file, size);
+    s_file[12] = (unsigned char)number;
+    s_file[16] = (unsigned char)format;
+    ok = ok && platform_file_written(cut, s_file, size);
+    return ok && krep_shard_walked(cut, EMBED_NULL, EMBED_NULL, 0ULL, &count, &end, &error) && (count == 3ULL) &&
+           (end.state == KREP_SHARD_WHOLE);
+}
+
+// The two kinds of shard: what each one's head holds, and the part that one of them alone takes
+static void check_formats(const char *path, const char *cut)
+{
+    EngineError error = check_error();
+    const KrepShardPart file = {KSH_PART_FILE, s_body, 9ULL, 0ULL};
+    s_files = 0;
+    check("a shard with no files has the written number and the format of the parts",
+          check_begun(path, 3u) && check_read(path, s_back, CHECK_HEAD) &&
+              (s_back[12] == KREP_LAYOUT_WRITTEN(KREP_TYPE_WORD_OF(KREP_TYPE_SHARD))) &&
+              (s_back[16] == KSH_FORMAT_PARTS));
+    check("its number goes with its format alone",
+          check_paired(path, cut, 2u, 7u) && check_paired(path, cut, 1u, 7u) && !check_paired(path, cut, 2u, 8u) &&
+              !check_paired(path, cut, 1u, 8u) && !check_paired(path, cut, 3u, 7u));
+    check("it takes no file of its parent", krep_shard_begun(path, 1u, 0, &error) &&
+                                                !krep_shard_appended(path, &file, &error) &&
+                                                !krep_shard_ended(path, 0, &error));
+    // a file under the other format is damage, as a reader of that format knows no such part
+    s_files = 1;
+    int ok = check_begun(path, 3u) && check_resumed(path, 3u) && krep_shard_appended(path, &file, &error) &&
+             krep_shard_ended(path, 1, &error);
+    const unsigned long long size = check_size(path);
+    ok = ok && check_read(path, s_file, size) && (s_file[12] == KSH_LAYOUT_FILES) && (s_file[16] == KSH_FORMAT_FILES);
+    check("a shard with files has a number and a format of its own, and a resume keeps both", ok);
+    unsigned long long count = 0ULL;
+    KrepShardEnd end;
+    ok = krep_shard_walked(path, EMBED_NULL, EMBED_NULL, 0ULL, &count, &end, &error) && (count == 4ULL) && end.files;
+    s_file[12] = 2u;
+    s_file[16] = KSH_FORMAT_PARTS;
+    ok = ok && platform_file_written(cut, s_file, size) &&
+         krep_shard_walked(cut, EMBED_NULL, EMBED_NULL, 0ULL, &count, &end, &error) && (count == 3ULL) && !end.files &&
+         (end.state == KREP_SHARD_DAMAGED);
+    check("the same file part under the format of the parts is damage", ok);
+    ok = check_begun(path, 3u);
+    check("the number of a shard with files goes with its format alone", ok && check_paired(path, cut, 3u, 8u) &&
+                                                                             !check_paired(path, cut, 4u, 8u) &&
+                                                                             !check_paired(path, cut, 3u, 9u));
+    s_files = 0;
+}
+
 // A shard that ended takes no part more, and neither does one whose folder is not there
 static void check_closed(const char *path, const char *folder)
 {
@@ -245,21 +311,22 @@ static void check_closed(const char *path, const char *folder)
     check("a shard that ended takes no part more", check_begun(path, 2u) && !check_pushed(path, 2u));
     // the file at the place stays whole until the end of a new shard, and an end that is not whole leaves it there
     const unsigned long long two = check_size(path);
-    int kept =
-        krep_shard_begun(path, 1u, &error) && check_pushed(path, 0u) && check_walk(path, 2u, two, KREP_SHARD_WHOLE);
+    int kept = krep_shard_begun(path, 1u, s_files, &error) && check_pushed(path, 0u) &&
+               check_walk(path, 2u, two, KREP_SHARD_WHOLE);
     kept = kept && !krep_shard_ended(path, 0, &error) && check_walk(path, 2u, two, KREP_SHARD_WHOLE);
     check("a new shard leaves the file at its place alone until its end", kept);
     // The system refuses to write from an address that the process does not have, and the push thus fails in its middle
     const KrepShardPart nowhere = {KSH_PART_CRYSTAL, (const unsigned char *)(embed_address)16u, 100ULL, 0ULL};
     unsigned long long count = 0ULL;
-    int stopped = krep_shard_begun(path, 1u, &error) && !krep_shard_appended(path, &nowhere, &error);
+    int stopped = krep_shard_begun(path, 1u, s_files, &error) && !krep_shard_appended(path, &nowhere, &error);
     stopped = stopped && !krep_shard_resumed(path, EMBED_NULL, EMBED_NULL, 0ULL, &count, &error);
     stopped = stopped && !krep_shard_ended(path, 1, &error) && check_walk(path, 2u, two, KREP_SHARD_WHOLE);
     stopped = stopped && krep_shard_resumed(path, EMBED_NULL, EMBED_NULL, 0ULL, &count, &error) && (count == 2ULL);
     check("a new shard whose push failed holds its place in the write until its end",
           stopped && krep_shard_ended(path, 1, &error) && check_walk(path, 2u, two, KREP_SHARD_WHOLE));
-    check("a shard whose write failed takes no part and has no end",
-          !krep_shard_begun(gone, 1u, &error) && !check_pushed(gone, 0u) && !krep_shard_ended(gone, 1, &error));
+    check("a shard whose write failed takes no part and has no end", !krep_shard_begun(gone, 1u, s_files, &error) &&
+                                                                         !check_pushed(gone, 0u) &&
+                                                                         !krep_shard_ended(gone, 1, &error));
 }
 
 // the shard at `path` opened for more parts, with `parts` parts in it now
@@ -341,8 +408,8 @@ static void check_writes(const char *path, const char *cut)
     (void)platform_file_removed(cut);
     int apart =
         check_resumed(path, 2u) && check_pushed(path, 2u) && krep_shard_synced(path, &error) && check_pushed(path, 3u);
-    apart =
-        apart && !krep_shard_begun(cut, 1u, &error) && (check_size(cut) == 0ULL) && !platform_file_locked(path, &lock);
+    apart = apart && !krep_shard_begun(cut, 1u, s_files, &error) && (check_size(cut) == 0ULL) &&
+            !platform_file_locked(path, &lock);
     apart = apart && !krep_shard_ended(path, 0, &error) && check_same(path, ends[3]) && check_begun(cut, 1u);
     check("no shard starts while a resumed one has no end", apart);
     int given = check_resumed(path, 3u) && check_pushed(path, 3u) && !krep_shard_ended(EMBED_NULL, 1, &error);
@@ -408,7 +475,8 @@ static void check_seals(const char *folder)
     mmgr_line_put(&line, folder);
     mmgr_line_put(&line, names[0]);
     (void)mmgr_line_finish(&line);
-    const int left = krep_shard_begun(path, 1u, &error) && check_pushed(path, 0u) && !krep_shard_ended(path, 0, &error);
+    const int left =
+        krep_shard_begun(path, 1u, s_files, &error) && check_pushed(path, 0u) && !krep_shard_ended(path, 0, &error);
     krep_disk_sealing(0);
     check("a sealed shard whose end is not whole leaves no file and no seal",
           left && check_pair(folder, names[0], 0, 0));
@@ -447,7 +515,8 @@ static void check_unsealed(const char *folder)
     const unsigned long long before = check_size(path);
     const unsigned long long sealed = check_size(seal);
     krep_disk_sealing(0);
-    ok = ok && krep_shard_begun(path, 1u, &error) && check_pushed(path, 0u) && !krep_shard_ended(path, 0, &error);
+    ok = ok && krep_shard_begun(path, 1u, s_files, &error) && check_pushed(path, 0u) &&
+         !krep_shard_ended(path, 0, &error);
     check("a write with no seal that does not end whole leaves the old shard and its seal",
           ok && (check_size(path) == before) && (check_size(seal) == sealed));
     error = check_error();
@@ -579,12 +648,17 @@ int program_main(int argc, char **argv)
         check_timed(argv[2], "the next open");
         return 0;
     }
-    check_pushes(path);
-    check_torn(path, cut);
-    check_forged(path, cut);
-    check_refusals(path);
-    check_closed(path, argv[1]);
-    check_writes(path, cut);
+    // the stack is one rule, for a shard with files and for one with none
+    for (s_files = 0; s_files < 2; s_files += 1)
+    {
+        check_pushes(path);
+        check_torn(path, cut);
+        check_forged(path, cut);
+        check_refusals(path);
+        check_closed(path, argv[1]);
+        check_writes(path, cut);
+    }
+    check_formats(path, cut);
     check_seals(argv[1]);
     check_unsealed(argv[1]);
     check_crystal(path);

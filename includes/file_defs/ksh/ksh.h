@@ -42,16 +42,26 @@
 // part before it checks the sample root, which seals them. Thus the shard holds no copy of them
 #define KSH_FORMAT_PARTS 7u
 
+// The format and the number in the k-file's head of a shard that can hold files of its parent (KSH_PART_FILE). Every
+// other shard has KSH_FORMAT_PARTS and the written number of its type (krep_head.h). The two go together, and a reader
+// refuses one of them with the other's. A reader that knows no file part thus names a later version, and no damage
+#define KSH_FORMAT_FILES 8u
+#define KSH_LAYOUT_FILES 3u
+
 // the limbs of the head after the k-file's: the format word and the parent's format (KrepParent)
 #define KSH_HEAD_LIMBS 2u
 
 // The kinds of a shard's parts. The noise floor is the stochastic noise of the crystals. A change is one write to a
-// file of the parent
+// file of the parent.
+//
+// A file is one file of the parent, its bytes as they are, where no coder here writes it again from the crystals. The
+// files lie after the crystals and before the construction set, whose records name them by their order
 #define KSH_PART_CRYSTAL 1u
 #define KSH_PART_CONSTRUCTION 2u
 #define KSH_PART_NOISE_FLOOR 3u
 #define KSH_PART_CHANGE 4u
-#define KSH_PART_LAST KSH_PART_CHANGE
+#define KSH_PART_FILE 5u
+#define KSH_PART_LAST KSH_PART_FILE
 
 // the words of a tag and its bytes: the part's kind, the count of its bytes, its place in the file, and their CRC-64
 #define KSH_TAG_WORDS 4u
