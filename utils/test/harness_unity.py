@@ -70,10 +70,16 @@ WINDOW_WORDS = ["-DBLOCK_PARTS_OWN(part_)=part_(THEME_IMAGE,1u)part_(DIALOG,1u)p
 SUITE_LIMIT_S = 300
 SANITIZED_LIMIT_S = 4 * SUITE_LIMIT_S
 
+# The builds that run at once while the suites run. Two processors stay free for the suite that runs, since its limit counts
+# the time of the clock. A suite can start a program at a low priority, and builds on each processor would leave it none
+BUILDS_BESIDE_A_SUITE = max(1, (os.cpu_count() or 1) - 2)
+
 # What Unity's generate_test_runner.rb collects, and the shape that a case has to have, which the generator collects.
 UNITY_CASE = re.compile(r"^[ \t]*void[ \t]+(test_\w+)[ \t]*\([ \t]*(?:void)?[ \t]*\)", re.M)
 NEAR_MISS = re.compile(r"^[ \t]*void[ \t]+(\w+)[ \t]*\([ \t]*(?:void)?[ \t]*\)[ \t]*\r?\n[ \t]*\{", re.M)
 NOT_A_CASE = ("setUp", "tearDown", "main", "suiteSetUp", "suiteTearDown")
+# The include of a source, as a suite that has the body of a platform in it names one
+SOURCE_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+"([^"]+\.c)"', re.M)
 # Unity's last line of a run: "3 Tests 0 Failures 0 Ignored"
 RESULT = re.compile(r"^(\d+) Tests (\d+) Failures (\d+) Ignored", re.M)
 
@@ -177,10 +183,25 @@ def host_target():
     if sys.platform == "darwin":
         return machine + "-apple-darwin", "", ["-lpthread", "-lm", "-framework", "CoreServices", "-framework", "Security"]
     # a program of Linux is static with no C library, as ui/cli/build.sh links it: linux_runtime.c gives its entry
+    if os.environ.get("ORIOR_SUITES_TARGET"):
+        return os.environ["ORIOR_SUITES_TARGET"], "", ["-nostdlib", "-static"]
     ldd = subprocess.run(["ldd", "--version"], capture_output=True, text=True, check=False)
     if "musl" in (ldd.stdout + ldd.stderr).lower():
         return machine + "-alpine-linux-musl", "", ["-nostdlib", "-static"]
     return machine + "-unknown-linux-gnu", "", ["-nostdlib", "-static"]
+
+
+def target_words():
+    """The words of a suite for another processor, which ORIOR_SUITES_TARGET names (suite_library.sh). The host has none."""
+    target = os.environ.get("ORIOR_SUITES_TARGET", "")
+    headers = os.environ.get("ORIOR_SUITES_HEADERS", "")
+    return (["-mabi=elfv2"] if target.startswith("powerpc64-") else []) + (["-isystem", headers] if target and headers else [])
+
+
+def emulated(program):
+    """The words that run `program`: alone, or under the emulator that ORIOR_SUITES_EMULATOR names for another processor"""
+    emulator = os.environ.get("ORIOR_SUITES_EMULATOR", "") if os.environ.get("ORIOR_SUITES_TARGET") else ""
+    return [emulator, program] if emulator else [program]
 
 
 def window_libraries(target):
@@ -212,19 +233,20 @@ def window_suite(root, suite_dir):
 
 
 def link_words(root):
-    """The thin LTO link flags matching deps/export/includes/program/build_parts/lto_words.sh. The library is bitcode, and a suite links it through lld."""
+    """The thin LTO link flags matching deps/export/includes/program/build_parts/lto_words.sh. The library is bitcode, and a
+    suite links it through lld. Each link of lld takes one thread, as the harness runs one build to a processor."""
     cache = os.path.join(root, "build", "lto_cache").replace("\\", "/")
     os.makedirs(cache, exist_ok=True)
     words = ["-flto=thin"]
     if sys.platform == "win32":
-        return words + ["-fuse-ld=lld", "-Wl,/lldltocache:" + cache, "-Wl,/lldltocachepolicy:cache_size_bytes=8g"]
+        return words + ["-fuse-ld=lld", "-Wl,/lldltocache:" + cache, "-Wl,/lldltocachepolicy:cache_size_bytes=8g", "-Wl,/opt:lldltojobs=1", "-Wl,/threads:1"]
     if sys.platform == "darwin":
         return words + ["-Wl,-cache_path_lto," + cache]
     # the linker of LLVM, beside its clang, under the name a system gives it with its version or without
     for name in ("ld.lld", "ld.lld-21", "ld.lld-20", "ld.lld-19", "ld.lld-18", "ld.lld-17"):
         found = toolchain_where.where("llvm", name, quiet=True)
         if found:
-            return words + ["-fuse-ld=" + found, "-Wl,--thinlto-cache-dir=" + cache, "-Wl,--thinlto-cache-policy=cache_size_bytes=8g"]
+            return words + ["-fuse-ld=" + found, "-Wl,--thinlto-cache-dir=" + cache, "-Wl,--thinlto-cache-policy=cache_size_bytes=8g", "-Wl,--thinlto-jobs=1", "-Wl,--threads=1"]
     return words
 
 
@@ -246,7 +268,7 @@ def compile_words(root):
              "-I", os.path.join(root, os.path.dirname(os.path.dirname(os.path.dirname(support_folder(root))))), *program_words(root)]
     # the atomics of AArch64 on Linux inline, as atomic_words_of in ui/cli/build.sh writes them: the outline helpers
     # need the C library
-    if sys.platform.startswith("linux") and os.uname().machine == "aarch64":
+    if sys.platform.startswith("linux") and os.environ.get("ORIOR_SUITES_TARGET", os.uname().machine).startswith("aarch64"):
         words.append("-mno-outline-atomics")
     # No math call sets errno with no C library, as words_of in ui/cli/build.sh says
     if sys.platform.startswith("linux"):
@@ -280,6 +302,8 @@ def suite_dirs(root, names, suites=None, extension=".c"):
 def plain_words(root):
     """The compile and link flags of a suite, as the library is bitcode that a suite links through LTO. The check of the
     calls of MMgr is off there, as lto_words.sh has it."""
+    if os.environ.get("ORIOR_SUITES_TARGET"):
+        return ["-O1", "-g", *target_words(), *(word for word in link_words(root) if word.startswith("-fuse-ld="))]
     return ["-O1", "-g", "-flto=thin", "-DMMGR_CALL_CHECKS=0", *link_words(root)]
 
 
@@ -308,10 +332,12 @@ def sanitize_env(sanitize, report_path, env):
     return env
 
 
-def coverage_words():
-    """The compile and link flags of a suite built for coverage, matching ORIOR_COVERAGE in ui/cli/build.sh."""
-    words = ["-O0", "-g", "--coverage", "-fprofile-update=atomic"]
-    return words + ["-fuse-ld=lld"] if sys.platform == "win32" else words
+def coverage_words(root):
+    """The compile and link flags of a suite built for coverage, matching ORIOR_COVERAGE in ui/cli/build.sh. The objects
+    of MMgr are bitcode in each build, and the linker of link_words reads them. At -O0 an inline call that no path
+    makes stays, and its function is in no library."""
+    linker = [word for word in link_words(root) if not word.startswith("-flto")]
+    return ["-O1", "-g", "--coverage", "-fprofile-update=atomic", *linker]
 
 
 def run_folder(root, build_suffix):
@@ -322,6 +348,8 @@ def run_folder(root, build_suffix):
 
 # The folders under the top of the tree whose files a suite's build reads, which git's object ids key
 KEYED_TOPS = ("ui", "includes", "deps", "src", SUITES_FOUND.replace("\\", "/"))
+# the mode that git lists a dep with, as one entry of the index
+GITLINK = "160000 "
 
 
 def file_opens(path):
@@ -334,27 +362,41 @@ def file_opens(path):
         return False
 
 
-def tree_ids(root):
-    """Every file under KEYED_TOPS by its path from the top of the tree, with its git object id. A file that the working
-    tree leaves as the index holds it has the id of the index. A file that the working tree changed, or that git does not
-    track, has the id that git hash-object gives it as it stands. The ids leave out a file that the working tree
-    removed, and a file that does not open."""
+def checkout_ids(top, tops):
+    """Every file of the checkout at `top` under the folders `tops`, or every file where `tops` is empty, by its path from
+    `top`, with its git object id. A file that the working tree leaves as the index holds it has the id of the index. A
+    file that the working tree changed, or that git does not track, has the id that git hash-object gives it as it stands.
+    The ids leave out a file that the working tree removed, and a file that does not open. They leave out each dep of the
+    checkout, which git lists as one entry with no files."""
     def listed(*words):
-        out = subprocess.run(["git", *words, "-z", "--", *KEYED_TOPS], cwd=root, capture_output=True, check=True).stdout
+        out = subprocess.run(["git", *words, "-z", "--", *tops], cwd=top, capture_output=True, check=True).stdout
         return [path for path in out.decode("utf-8", "surrogateescape").split("\0") if path]
 
     ids = {}
     for entry in listed("ls-files", "-s"):
         described, path = entry.split("\t", 1)
-        ids[path] = described.split()[1]
+        if not described.startswith(GITLINK):
+            ids[path] = described.split()[1]
     changed = sorted(set(listed("diff", "--name-only") + listed("ls-files", "--others", "--exclude-standard")))
-    present = [path for path in changed if file_opens(os.path.join(root, path))]
+    present = [path for path in changed if file_opens(os.path.join(top, path))]
     for path in changed:
         ids.pop(path, None)
     if present:
-        hashed = subprocess.run(["git", "hash-object", "--stdin-paths"], cwd=root, input="\n".join(present).encode("utf-8", "surrogateescape"),
+        hashed = subprocess.run(["git", "hash-object", "--stdin-paths"], cwd=top, input="\n".join(present).encode("utf-8", "surrogateescape"),
                                 capture_output=True, check=True).stdout.decode().split()
         ids.update(zip(present, hashed))
+    return ids
+
+
+def tree_ids(root):
+    """The ids of checkout_ids for `root` under KEYED_TOPS, and for each dep that has a checkout, by the path of each file
+    from `root`. A suite of a dep and a header of a dep then change the key as those of `root` do."""
+    ids = checkout_ids(root, KEYED_TOPS)
+    deps = os.path.join(root, "deps")
+    for dep in sorted(os.listdir(deps)) if os.path.isdir(deps) else []:
+        # a dep with no checkout has no .git, and git in its folder gives the files of `root`
+        if os.path.exists(os.path.join(deps, dep, ".git")):
+            ids.update(("deps/%s/%s" % (dep, path), id_) for path, id_ in checkout_ids(os.path.join(deps, dep), ()).items())
     return ids
 
 
@@ -378,14 +420,33 @@ def suite_keys(root, library):
         shared.update(("%s %s\n" % (path, ids[path])).encode("utf-8", "surrogateescape"))
     shared.update(UNITY_TAG.encode())
     shared.update(archive_digest(library).encode())
-    window = archive_digest(window_archive(root, library)) if os.path.isdir(os.path.join(root, "ui")) else ""
+    window = archive_digest(window_archive(root, library)) if os.path.isdir(os.path.join(root, "ui", "gui")) else ""
     return ids, shared.hexdigest(), window
+
+
+def included_sources(paths, folders):
+    """The sources that the files at `paths` include, and those that these include. A name is one from the folder of its
+    file, or else from the first of `folders` that has it, as the compiler reads it."""
+    found = set()
+    left = [path for path in paths if path.endswith((".c", ".h")) and os.path.isfile(path)]
+    while left:
+        path = left.pop()
+        with open(path, encoding="utf-8", errors="replace") as source:
+            names = SOURCE_INCLUDE.findall(source.read())
+        for name in names:
+            places = (os.path.normpath(os.path.join(folder, name)) for folder in [os.path.dirname(path), *folders])
+            one = next((place for place in places if os.path.isfile(place)), None)
+            if one and one not in found:
+                found.add(one)
+                left.append(one)
+    return sorted(found)
 
 
 def suite_key(root, suite_dir, keys, command):
     """The key of one suite's build. It holds the shared key, the ids of the suite's files, the support file and the
-    runner's options, and the command's words. A suite of the window's also holds its archive's bytes. The generated
-    runner comes from the source, the options and Unity, and those stand for it."""
+    runner's options, and the command's words. It also holds the bytes of the sources that the suite includes, which can
+    be in no library. A suite of the window's also holds its archive's bytes. The generated runner comes from the source,
+    the options and Unity, and those stand for it."""
     ids, shared, window = keys
     key = hashlib.sha1(shared.encode())
     if window_suite(root, suite_dir):
@@ -395,23 +456,28 @@ def suite_key(root, suite_dir, keys, command):
     support = support_sources(root) + [os.path.join(support_folder(root), "unity_runner.yml")]
     for path in sorted(named) + [one.replace("\\", "/") for one in support]:
         key.update(("%s %s\n" % (path, ids.get(path, ""))).encode("utf-8", "surrogateescape"))
+    folders = [command[at + 1] for at, word in enumerate(command[:-1]) if word == "-I"]
+    for path in included_sources([os.path.join(root, one) for one in sorted(named)], folders):
+        key.update(("%s %s\n" % (os.path.relpath(path, root).replace("\\", "/"), archive_digest(path))).encode("utf-8", "surrogateescape"))
     key.update("\0".join(command).encode("utf-8", "surrogateescape"))
     return key.hexdigest()[:16]
 
 
-def suite_built(root, suite_dir, unity, library, target, suffix, libraries, run, flags, keys=None):
+def suite_built(root, suite_dir, unity, library, target, suffix, libraries, run, flags, keys=None, source=None):
     """The suite's program built in `run` with `flags`: its path and None, or None and the report of why it did not build.
     Where `keys` come from suite_keys, the program's name carries the key of its build. A program of the same key stays,
-    and the programs of the suite's other keys go."""
+    and the programs of the suite's other keys go. A caller that wrote the runner already gives the `source` that
+    generate_runner answered."""
     name = os.path.basename(suite_dir)
-    source = generate_runner(root, suite_dir, unity)
+    source = source or generate_runner(root, suite_dir, unity)
     _, missed = runner_cases(source)
     if missed:
         return None, "  %s: the generator skips %s; rename each to test_<name>" % (name, ", ".join(missed))
     runner = os.path.join(suite_dir, GENERATED_RUNNER)
-    # Each line of the report goes to the system as Unity ends it, through the line of the platform. The buffer of a C
-    # library keeps the report to the end of the process, and an end before its flush leaves none
-    unity_words = ["-DUNITY_OUTPUT_CHAR(a)=cli_unity_output_char(a)", "-DUNITY_OUTPUT_CHAR_HEADER_DECLARATION=cli_unity_output_char(int)"]
+    # The report goes through the line of the platform, which keeps it to the end of the process where it goes to a file.
+    # Unity flushes that line as each case ends. Thus the report of a suite that the harness stops names each case that ended
+    unity_words = ["-DUNITY_OUTPUT_CHAR(a)=cli_unity_output_char(a)", "-DUNITY_OUTPUT_CHAR_HEADER_DECLARATION=cli_unity_output_char(int)",
+                   "-DUNITY_OUTPUT_FLUSH()=platform_line_flushed()", "-DUNITY_OUTPUT_FLUSH_HEADER_DECLARATION=platform_line_flushed(void)"]
     # Unity on Linux, with no C library, has no math of the system. Its jump out of a failed or ignored test goes through
     # the support code's own setjmp (suite_jump.h), not <setjmp.h>. Windows and macOS keep their C library's
     if target.endswith("-linux-gnu") or target.endswith("-linux-musl"):
@@ -495,9 +561,11 @@ def program_ran(name, program, run, env, limit=SUITE_LIMIT_S, emulator=()):
     began = time.monotonic()
     with open(out_path, "w", encoding="utf-8") as out, open(err_path, "w", encoding="utf-8") as err:
         try:
-            ran = subprocess.run([*emulator, program], cwd=run, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=limit, check=False)
+            ran = subprocess.run([*emulator, *emulated(program)], cwd=run, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=limit, check=False)
         except subprocess.TimeoutExpired:
-            print("  %s: stopped after %d s" % (name, limit), flush=True)
+            with open(out_path, encoding="utf-8", errors="replace") as written:
+                ended = [line.split(":")[2] for line in written if line.count(":") > 2]
+            print("  %s: stopped after %d s, %s" % (name, limit, ("past " + ended[-1]) if ended else "in its first case"), flush=True)
             return 0, 0, True
     seconds = time.monotonic() - began
     with open(out_path, encoding="utf-8", errors="replace") as out:
@@ -560,9 +628,9 @@ def run_suites(root, names, library_built, sanitize=""):
     # A tree that is no checkout of git, as a container's copy, has no ids to key a suite with: each suite builds again
     checkout = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=root, capture_output=True, check=False).returncode == 0
     keys = suite_keys(root, library) if checkout else None
-    # The suites build at once, one build to a processor, and each runs in its order as soon as its build ends. The
-    # runs go one at a time, as suites share the fixtures of the tree
-    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+    # The suites build at once, and each runs in its order as soon as its build ends. The runs go one at a time, as suites
+    # share the fixtures of the tree
+    with concurrent.futures.ThreadPoolExecutor(max_workers=BUILDS_BESIDE_A_SUITE) as pool:
         builds = [pool.submit(suite_built, root, suite_dir, unity, library, target, suffix, libraries, run, flags, keys) for suite_dir in suites]
         for suite_dir, build in zip(suites, builds):
             name = os.path.basename(suite_dir)
@@ -582,9 +650,9 @@ def run_suites(root, names, library_built, sanitize=""):
 
 def coverage_folders(root, target):
     """The folders that hold a coverage build's objects and programs, where each writes its .gcno and .gcda. They are
-    the CLI's, its suites' and the window's checks' (utils/test/src/ui/gui/gui_test.sh). The library of the suites of a
-    repository with no command line has a folder of its own."""
-    return [os.path.join(root, "build", "cli", target + COVERAGE), run_folder(root, COVERAGE), os.path.join(root, "build", "suites", target + COVERAGE), os.path.join(root, "build", "gui_test" + COVERAGE)]
+    the CLI's, that of the library of a repository with no command line (suite_library.sh), its suites' and the window's
+    checks' (utils/test/src/ui/gui/gui_test.sh)."""
+    return [os.path.join(root, "build", "cli", target + COVERAGE), os.path.join(root, "build", "suites", target + COVERAGE), run_folder(root, COVERAGE), os.path.join(root, "build", "gui_test" + COVERAGE)]
 
 
 def coverage_built(root, names, library_built):
@@ -600,7 +668,7 @@ def coverage_built(root, names, library_built):
     unity = unity_folder(root)
     run = run_folder(root, COVERAGE)
     os.makedirs(run, exist_ok=True)
-    flags = coverage_words()
+    flags = coverage_words(root)
     # coverage_ran finds each program by the suite's name alone, and a coverage build carries no key
     keys = None
     failing = []
@@ -751,10 +819,14 @@ def coverage_report(root):
     sonar = os.path.join("build", "sonarqube")
     os.makedirs(os.path.join(root, sonar), exist_ok=True)
     gcovr = [sys.executable, "-m", "gcovr", "--root", "."]
+    # A suite can include a source with other words than the library has, as the seals of whole_file.c are. One static
+    # function then starts at two lines, and one line is in two functions. The passes keep each function apart, and the
+    # report gives each line one time, as SonarQube refuses a line that comes again
+    apart = ["--merge-mode-functions", "separate"]
     # gcovr calls a count past 2**32 suspicious, for the counts that GCC's bug 68080 garbles. Threads that update one
     # counter with no atomics garble it. Each coverage build here updates 64-bit counters with atomics. A nested walk
     # of chain_build.c counts 4865724864 for one line. The threshold 0 thus turns the guard off, as gcovr's manual says
-    filters = ["--exclude", "utils/test/", "--exclude", "build/", "--exclude", "deps/",
+    filters = [*apart, "--exclude", "utils/test/", "--exclude", "build/", "--exclude", "deps/",
                "--gcov-suspicious-hits-threshold", "0", "-j", str(os.cpu_count() or 1)]
     # a folder with no .gcda is that of a plain build, whose notes would count every line as missed
     clang = [folder for folder in coverage_folders(root, target)
@@ -778,7 +850,7 @@ def coverage_report(root):
     if not traces:
         print("coverage: no counts under build/, `cli coverage test` or `run --coverage` writes them", flush=True)
         return 1
-    return subprocess.run([*gcovr, *traces, "--sonarqube", os.path.join(sonar, "coverage.xml"), "--print-summary"], cwd=root, check=False).returncode
+    return subprocess.run([*gcovr, *traces, *apart, "--merge-lines", "--sonarqube", os.path.join(sonar, "coverage.xml"), "--print-summary"], cwd=root, check=False).returncode
 
 
 def show_cases(root, name):
