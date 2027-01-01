@@ -48,7 +48,8 @@ SUITES = os.path.join("utils", "test", "src", "ui", "cli", "unit")
 # its source
 SUITES_FOUND = os.path.join("utils", "test")
 TREE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# the deps whose suites link the library of the programs. LStar is a dep that a checkout can leave out
+# The deps whose suites link the library of the programs. LStar is a dep that a checkout can leave out. This line is the
+# repository's own, and each other line of this file is the same in each repository that takes it
 SUITE_DEPS = ("export", "base", "window", "LStar")
 # the support of the suites of the command line, over the support of export that each suite links
 SUPPORT = os.path.join(SUITES, "support", "cli_unity.c")
@@ -59,7 +60,7 @@ COVERAGE = "-coverage"
 WINDOW_SUITES = os.path.join(SUITES_FOUND, "ui", "gui")
 # the includes of orior and of each dep, from which an include names a header
 INCLUDES_TOPS = ("includes", "deps/export/includes", "deps/base/includes", "deps/window/includes", "deps/tessera/includes",
-                 "deps/LStar/includes")
+                 "deps/LStar/includes", "deps/arto/includes")
 # The window block's parts of the program's own, as WINDOW_WORDS in ui/cli/build.sh gives them. Every suite takes them,
 # as the library does. Thus a suite sees the block that the library has
 WINDOW_WORDS = ["-DBLOCK_PARTS_OWN(part_)=part_(THEME_IMAGE,1u)part_(DIALOG,1u)part_(DIALOG_GROUND,2u)part_(FLOATED,1u)part_(WORDMARK_UNDER,1u)part_(WORDMARK_NAME,2u)part_(WORDMARK_FLIGHT,2u)part_(WORDMARK_WORK,1u)"]
@@ -648,6 +649,15 @@ def run_suites(root, names, library_built, sanitize=""):
     return totals_printed(len(suites), tests, failures, failing)
 
 
+def child_count_words(library):
+    """The link flags that wrap the calls that start and end a child, where the runtime of the counters in `library` has
+    them (linux_gcov.c). The counts of a child then go to its parent."""
+    calls = ("kernel_fork", "kernel_execve", "kernel_exit")
+    with open(library, "rb") as archive:
+        held = archive.read()
+    return ["-Wl,--wrap=" + call for call in calls] if all(b"__wrap_" + call.encode() in held for call in calls) else []
+
+
 def coverage_folders(root, target):
     """The folders that hold a coverage build's objects and programs, where each writes its .gcno and .gcda. They are
     the CLI's, that of the library of a repository with no command line (suite_library.sh), its suites' and the window's
@@ -668,7 +678,7 @@ def coverage_built(root, names, library_built):
     unity = unity_folder(root)
     run = run_folder(root, COVERAGE)
     os.makedirs(run, exist_ok=True)
-    flags = coverage_words(root)
+    flags = coverage_words(root) + child_count_words(library)
     # coverage_ran finds each program by the suite's name alone, and a coverage build carries no key
     keys = None
     failing = []
