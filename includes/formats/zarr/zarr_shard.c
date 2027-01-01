@@ -506,6 +506,18 @@ int zarr_shard_deflate_tested(const ZarrLayout *layout, const char *array_root)
     return found;
 }
 
+// The chunk `name`, `length` bytes of it, in a note with the reason `reason` that the store does not go into a shard
+static void zarr_shard_chunk_noted(const char *name, embed_word length, const char *reason)
+{
+    EngineNote engine_note;
+    engine_note_begun(&engine_note);
+    mmgr_line_put(&engine_note.line, "  zarr: the chunk ");
+    mmgr_line_put_max(&engine_note.line, name, length);
+    mmgr_line_put(&engine_note.line, reason);
+    mmgr_line_ch(&engine_note.line, '\n');
+    engine_note_written(&engine_note);
+}
+
 // The members put in the side in the order of `sorted`: names, sizes, records and the whole files' bytes. The file of
 // a chunk goes into `scratch` for its CRC-32 and its parse, and a zlib or gzip chunk decodes into `raw`, which holds
 // `raw_room` bytes. The answer is 1, or 0 with the error set
@@ -564,6 +576,11 @@ static int zarr_shard_members(const ZarrShardRequest *request, const char *const
             (ok && chunk) ? zarr_shard_parse(request->arrays[array].layout, &side->bytes[byte_at], scratch, size, raw,
                                              raw_bytes, &side->bytes[parse_at], side_bytes - parse_at)
                           : 0LL;
+        if (ok && (parsed < 0LL))
+        {
+            zarr_shard_chunk_noted(name, (embed_word)length,
+                                   " has a stream that the coder of its kind here does not write again");
+        }
         ok = ok && ZARR_CHECK(parsed >= 0LL, name, error, ENGINE_ERROR_REQUEST);
         byte_at += chunk ? (words + (ok ? (unsigned long long)parsed : 0ULL)) : size;
     }
@@ -973,9 +990,16 @@ static int zarr_shard_frame_given(ZarrShardWriter *writer, unsigned long long me
 {
     const EngineSideBytes *const side = writer->side;
     const unsigned long long frame_bytes = side->member_bytes[member];
-    const int ok = ZARR_CHECK((written >= 0LL) && ((unsigned long long)written == frame_bytes) &&
-                                  (zip_crc32(bytes, frame_bytes) == side->member_crc[member]),
-                              &side->member_crc[member], error, ENGINE_ERROR_LOGIC) &&
+    const int same = (written >= 0LL) && ((unsigned long long)written == frame_bytes) &&
+                     (zip_crc32(bytes, frame_bytes) == side->member_crc[member]);
+    if (!same)
+    {
+        const unsigned long long name_at = side->name_start[member];
+        zarr_shard_chunk_noted(&side->names[name_at], (embed_word)(side->name_start[member + 1ULL] - name_at),
+                               " does not come back byte for byte from its elements. Another program than the coders "
+                               "here wrote it, or the shard is damaged");
+    }
+    const int ok = ZARR_CHECK(same, &side->member_crc[member], error, ENGINE_ERROR_LOGIC) &&
                    ((writer->sink == EMBED_NULL) || writer->sink(writer->context, member, bytes, frame_bytes));
     writer->chunks += ok ? 1ULL : 0ULL;
     writer->bytes += ok ? frame_bytes : 0ULL;

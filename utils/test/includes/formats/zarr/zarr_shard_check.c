@@ -14,6 +14,7 @@
 //     utils/test/includes/formats/zarr/zarr_shard_check.sh
 #include "codecs/zip/zip.h"
 #include "codecs/zstd/zstd_libzstd.h"
+#include "endian/endian.h"
 #include "formats/zarr/zarr.h"
 #include "memoria_operor/memoria_operor.h"
 #include "platform/platform.h"
@@ -699,6 +700,30 @@ static void check_n5(const char *root)
 #define CHECK_RELEASE_COLUMNS 64u
 #define CHECK_RELEASE_BYTES (CHECK_RELEASE_ROWS * CHECK_RELEASE_COLUMNS)
 
+// The layout of the store of check_release: one zstd chunk at `level`, in zarr v3, or in N5 where `n5` is 1
+static ZarrLayout check_release_layout(int level, unsigned int checksum, int n5)
+{
+    ZarrLayout layout;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &layout, .bytes = EMBED_SIZEOF(layout), .val = 0);
+    layout.format = n5 ? ZARR_FORMAT_N5 : ZARR_FORMAT_V3;
+    layout.extent.rank = 2u;
+    layout.extent.sizes[0] = CHECK_RELEASE_ROWS;
+    layout.extent.sizes[1] = CHECK_RELEASE_COLUMNS;
+    layout.extent.element_bytes = 1u;
+    layout.extent.axes[0] = 'y';
+    layout.extent.axes[1] = 'x';
+    layout.chunk[0] = CHECK_RELEASE_ROWS;
+    layout.chunk[1] = CHECK_RELEASE_COLUMNS;
+    layout.separator = '/';
+    layout.prefixed = n5 ? 0u : 1u;
+    layout.chain.count = 1u;
+    layout.chain.codec[0] = ENGINE_CODEC_ZSTD;
+    layout.chain.zstd_level = level;
+    layout.chain.zstd_checksum = checksum;
+    layout.order[1] = 1u;
+    return layout;
+}
+
 // A store of one zstd chunk that the release `release` wrote at `level`, with a checksum or none, compared with what
 // its shard writes back. The record must name a release that writes the frame, and the image must give the file again.
 // `*apart` counts the frames that the first release does not write. The store is of zarr v3, or an N5 dataset where
@@ -722,24 +747,7 @@ static int check_release(const char *root, const unsigned char *image, int level
         (zstd_libzstd_encode(&encode) == size) &&
         (EMBED_CALL(memor.cmp, MemoriaCfg, .src = s_frame, .other = s_other, .bytes = (embed_word)size) == 0);
     *apart += same ? 0u : 1u;
-    ZarrLayout layout;
-    EMBED_CALL(memor.set, MemoriaCfg, .dst = &layout, .bytes = EMBED_SIZEOF(layout), .val = 0);
-    layout.format = n5 ? ZARR_FORMAT_N5 : ZARR_FORMAT_V3;
-    layout.extent.rank = 2u;
-    layout.extent.sizes[0] = CHECK_RELEASE_ROWS;
-    layout.extent.sizes[1] = CHECK_RELEASE_COLUMNS;
-    layout.extent.element_bytes = 1u;
-    layout.extent.axes[0] = 'y';
-    layout.extent.axes[1] = 'x';
-    layout.chunk[0] = CHECK_RELEASE_ROWS;
-    layout.chunk[1] = CHECK_RELEASE_COLUMNS;
-    layout.separator = '/';
-    layout.prefixed = n5 ? 0u : 1u;
-    layout.chain.count = 1u;
-    layout.chain.codec[0] = ENGINE_CODEC_ZSTD;
-    layout.chain.zstd_level = level;
-    layout.chain.zstd_checksum = checksum;
-    layout.order[1] = 1u;
+    const ZarrLayout layout = check_release_layout(level, checksum, n5);
     ZarrShardArray array = {"r", &layout, 0ULL, -1, {0ULL}};
     array.tile[0] = (tiles == 2u) ? (CHECK_RELEASE_ROWS / 2u) : 0ULL;
     array.tile[1] = (tiles == 2u) ? CHECK_RELEASE_COLUMNS : 0ULL;
@@ -773,6 +781,43 @@ static int check_release(const char *root, const unsigned char *image, int level
     zarr_shard_released(&writer);
     check_side_release(&side);
     return ok;
+}
+
+// A chunk that decodes and that no release of libzstd writes: its frame names its content in 8 bytes, and its one block
+// is raw. The pack of it gives an error, and no byte goes to the sink
+static void check_foreign(const char *root)
+{
+    static unsigned char s_image[CHECK_RELEASE_BYTES];
+    static unsigned char s_file[CHECK_RELEASE_BYTES + 16u];
+    static const unsigned char head[5] = {0x28u, 0xB5u, 0x2Fu, 0xFDu, 0xE0u};
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = s_file, .src = head, .bytes = EMBED_SIZEOF(head));
+    (void)EMBED_CALL(parva_extremitas.wr, EndianCfg, .dst = &s_file[5], .val = CHECK_RELEASE_BYTES,
+                     .width = MMGR_ENDIAN_64);
+    // the last block of the frame, raw, with its count of bytes above 3 bits (RFC 8878, 3.1.1.2)
+    (void)EMBED_CALL(parva_extremitas.wr, EndianCfg, .dst = &s_file[13], .val = (CHECK_RELEASE_BYTES << 3u) | 1u,
+                     .width = MMGR_ENDIAN_24);
+    for (unsigned int at = 0u; at < CHECK_RELEASE_BYTES; at += 1u)
+    {
+        s_image[at] = (unsigned char)((at * 7u) & 0xFFu);
+        s_file[16u + at] = s_image[at];
+    }
+    const ZarrLayout layout = check_release_layout(3, 0u, 0);
+    const ZarrShardArray array = {"r", &layout, 0ULL, -1, {0ULL}};
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    EngineSideBytes side;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &side, .bytes = EMBED_SIZEOF(side), .val = 0);
+    const ZarrShardRequest request = {root, &array, 1u, &side, &error};
+    ZarrShardWriter writer;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &writer, .bytes = EMBED_SIZEOF(writer), .val = 0);
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &s_sink, .bytes = EMBED_SIZEOF(s_sink), .val = 0);
+    const int begun = check_file(root, "r/c/0/0", s_file, EMBED_SIZEOF(s_file)) && (zarr_shard_side(&request) == 0L) &&
+                      (zarr_shard_begun(&writer, &side, check_sunk, EMBED_NULL, &error) == 0L);
+    const int refused = begun && (zarr_shard_image(&writer, s_image, CHECK_RELEASE_BYTES, &error) != 0L) &&
+                        (error.type == ENGINE_ERROR_LOGIC) && (s_sink.given[0] == 0u);
+    check_line("foreign", "a chunk that no release of libzstd writes gives an error and no file", refused);
+    zarr_shard_released(&writer);
+    check_side_release(&side);
 }
 
 // The stores that each release of libzstd writes, at a level of each search
@@ -1048,6 +1093,7 @@ int program_main(int count, char **words)
     char n5_releases[CHECK_PATH];
     check_path(n5_releases, words[1], "n5_releases");
     check_releases(releases, n5_releases);
+    check_foreign(releases);
     check_grids();
     check_sparse();
 
