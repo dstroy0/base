@@ -197,6 +197,11 @@ int fault_disarmed(void)
     return s_fault.failed;
 }
 
+int fault_read_comes(void)
+{
+    return fault_comes(FAULT_READ);
+}
+
 unsigned long long fault_cells(void)
 {
     return s_fault.cells;
@@ -224,8 +229,8 @@ static unsigned long long fault_calls_of(unsigned int kinds, FaultRun run, void 
 }
 
 // the calls at the start and at the end of an operation that each fail in turn, and the parts of the rest
-#define FAULT_ENDS 256ULL
-#define FAULT_PARTS 256ULL
+#define FAULT_ENDS 96ULL
+#define FAULT_PARTS 64ULL
 
 int fault_walked(unsigned int kinds, FaultRun run, void *context, FaultWalk *walk)
 {

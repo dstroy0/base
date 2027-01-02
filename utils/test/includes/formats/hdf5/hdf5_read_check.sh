@@ -22,6 +22,7 @@ mkdir -p "$OUT/files"
 "$1" -I "$HERE/hdf5_read_files.py" "$OUT/files" || { echo "  files failed: hdf5_read_files.py wrote none"; exit 2; }
 source "$TOP/utils/tools/toolchain_where.sh"
 source "$TOP/includes/build_sources.sh"
+source "$TOP/utils/test/support/fault_calls.sh"
 cc -std=c11 "${FILE_DEFS_LTO_CC[@]}" "${PLATFORM_LINUX_WORDS[@]+"${PLATFORM_LINUX_WORDS[@]}"}" -O2 -Wall -Wextra \
     "${EXACT_TYPES_FLAGS[@]}" -o "$OUT/hdf5_read_check" "$HERE/hdf5_read_check.c" \
     "$TOP/includes/formats/hdf5"/hdf5_*.c "$TOP/includes/formats/splice/splice.c" \
@@ -29,7 +30,7 @@ cc -std=c11 "${FILE_DEFS_LTO_CC[@]}" "${PLATFORM_LINUX_WORDS[@]+"${PLATFORM_LINU
     "$TOP/deps/export/includes/codecs/zip/zip_crc.c" "$TOP/deps/export/includes/codecs/deflate/deflate_zlib.c" \
     "$TOP/deps/export/includes/codecs/inflate"/inflate_*.c \
     "$TOP"/includes/codecs/zstd/zstd_*.c "$TOP"/deps/export/includes/codecs/zstd/zstd_*.c \
-    "${EXACT_TYPES_PLATFORM_PROGRAM[@]}" ||
+    "${EXACT_TYPES_PLATFORM_PROGRAM[@]}" "${FAULT_WORDS[@]}" ||
     { echo "  build failed: hdf5_read_check did not compile"; exit 2; }
 words=()
 damaged=()
@@ -39,5 +40,9 @@ while read -r name member outcome damage; do
 done < "$OUT/files/cases.txt"
 status=0
 "$OUT/hdf5_read_check" cases "$OUT/files" "${words[@]}" 2> "$OUT/files/notes.txt" || status=1
+# the two walks share no file that they write, and so they run at the same time
+"$OUT/hdf5_read_check" faults "$OUT/files" "${words[@]}" 2> "$OUT/files/faults.txt" &
+faults=$!
 "$OUT/hdf5_read_check" damage "$OUT/files" "${damaged[@]}" 2>> "$OUT/files/notes.txt" || status=1
+wait "$faults" || status=1
 exit "$status"

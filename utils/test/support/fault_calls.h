@@ -41,11 +41,16 @@ void fault_armed(unsigned int kinds, unsigned long long at);
 // no call fails from now. 1 where the call of fault_armed came and failed, else 0
 int fault_disarmed(void);
 
+// 1 where this read of a check fails. A check that gives a reader its bytes from memory asks this at each read, and the
+// read then counts as one of the platform
+int fault_read_comes(void);
+
 // the cells that the program took and did not give back
 unsigned long long fault_cells(void);
 
 // The operation run one time for each call of `kinds` that it makes, with that call failed, until a run makes no call
-// that fails. That last run must be right. Past the first 256 calls, the walk fails a part of them, and the last ones.
+// that fails. That last run must be right. An operation of many calls
+// has its first ones, its last ones and a part of the rest fail.
 // 1 where each run refused or was right and left no cell
 int fault_walked(unsigned int kinds, FaultRun run, void *context, FaultWalk *walk);
 

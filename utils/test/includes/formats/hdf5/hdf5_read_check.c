@@ -16,12 +16,16 @@
 #include "codecs/lz4/lz4.h"
 #include "codecs/zstd/zstd.h"
 #include "endian/endian.h"
+#include "fault_calls.h"
 #include "formats/hdf5/hdf5.h"
 #include "formats/side_cells.h"
 #include "memoria_operor/memoria_operor.h"
 #include "platform/platform.h"
 
 #include "cellularum_laboro/cellularum_laboro.h"
+
+// the places of a record that change in a walk, at most
+#define CHECK_RECORD_PLACES 128u
 
 static unsigned int s_passed;
 static unsigned int s_failed;
@@ -48,7 +52,7 @@ static unsigned long long s_file_bytes;
 
 static long long check_read(const EngineFileRange *range)
 {
-    if ((range->offset > s_file_bytes) || (range->bytes > (s_file_bytes - range->offset)))
+    if (fault_read_comes() || (range->offset > s_file_bytes) || (range->bytes > (s_file_bytes - range->offset)))
     {
         return -1LL;
     }
@@ -60,7 +64,7 @@ static long long check_read(const EngineFileRange *range)
 static long long check_size(const char *path)
 {
     (void)path;
-    return (long long)s_file_bytes;
+    return fault_read_comes() ? -1LL : (long long)s_file_bytes;
 }
 
 // a chunk of Blosc, whose streams go to the decoders of the tree
@@ -295,12 +299,118 @@ static void check_damage(const char *folder, const char *name)
     s_file = EMBED_NULL;
 }
 
+// One case of the walks: its dataset, its samples, and the cells that a run reads and writes into. `bridged` is 1 where
+// the file comes back from its samples
+typedef struct
+{
+    const char *member;
+    const unsigned char *raw;
+    unsigned long long raw_bytes;
+    unsigned char *out;
+    unsigned char *rebuilt;
+    const EngineSideBytes *side;
+    int bridged;
+} CheckRun;
+
+// the file written from the samples by `side`, against the file
+static int check_rebuilt(const CheckRun *one, const EngineSideBytes *side)
+{
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    const long long written =
+        hdf5_member_write(side, 0ULL, one->raw, one->raw_bytes, one->rebuilt, s_file_bytes, &error);
+    if (written < 0LL)
+    {
+        return FAULT_REFUSED;
+    }
+    return ((written == (long long)s_file_bytes) && check_same(one->rebuilt, s_file, s_file_bytes)) ? FAULT_RIGHT
+                                                                                                    : FAULT_WRONG;
+}
+
+// the read of a case with its side, and then its bridge
+static int check_run(void *context)
+{
+    const CheckRun *const one = (const CheckRun *)context;
+    EngineArrayExtent extent;
+    EngineSideBytes side;
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    const long long got = check_whole(one->member, &extent, one->out, one->raw_bytes, &side, &error);
+    int result = FAULT_REFUSED;
+    if (got >= 0LL)
+    {
+        result = ((got == (long long)one->raw_bytes) && check_same(one->out, one->raw, one->raw_bytes)) ? FAULT_RIGHT
+                                                                                                        : FAULT_WRONG;
+    }
+    if ((result == FAULT_RIGHT) && one->bridged && (side.leaves != 0ULL))
+    {
+        result = check_rebuilt(one, &side);
+    }
+    side_cells_released(&side);
+    return result;
+}
+
+// the bridge alone, from the side of the case as it is now
+static int check_record_run(void *context)
+{
+    const CheckRun *const one = (const CheckRun *)context;
+    return check_rebuilt(one, one->side);
+}
+
+// The walks of one case. Each cell and each read fails in turn. Then each byte of the side changes in turn, and the
+// bridge refuses it or comes back
+static void check_faults(const char *folder, const char *name, const char *member, const char *outcome)
+{
+    unsigned long long raw_bytes = 0ULL;
+    if ((outcome[0] == 'r') && (outcome[2] == 'f'))
+    {
+        return;
+    }
+    s_file = check_file(folder, name, ".h5", &s_file_bytes);
+    unsigned char *const raw = check_file(folder, name, ".raw", &raw_bytes);
+    unsigned char *const out = (unsigned char *)platform_cell_taken(
+        (embed_word)raw_bytes + 1u, platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+    unsigned char *const rebuilt = (unsigned char *)platform_cell_taken(
+        (embed_word)s_file_bytes + 1u, platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY);
+    const int ready = (s_file != EMBED_NULL) && (raw != EMBED_NULL) && (out != EMBED_NULL) && (rebuilt != EMBED_NULL);
+    check_line(name, "the file and its samples are there", ready);
+    if (ready)
+    {
+        EngineArrayExtent extent;
+        EngineSideBytes side;
+        EngineError error;
+        EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+        CheckRun one = {
+            (member[0] == '-') ? EMBED_NULL : member, raw, raw_bytes, out, rebuilt, &side, outcome[0] == 'b'};
+        FaultWalk walk;
+        check_line(name, "each cell and each read that fails gives a refusal and leaves no cell",
+                   fault_walked(FAULT_EVERY, check_run, &one, &walk) && (walk.calls != 0ULL));
+        if (one.bridged && (check_whole(one.member, &extent, out, raw_bytes, &side, &error) >= 0LL))
+        {
+            check_line(name, "the bridge refuses a changed record or comes back from it",
+                       fault_altered(side.bytes, side.byte_start[1], EMBED_NULL, CHECK_RECORD_PLACES, 0,
+                                     check_record_run, &one, &walk));
+            side_cells_released(&side);
+        }
+    }
+    platform_cell_released(rebuilt, platform_place_g_program_owner);
+    platform_cell_released(out, platform_place_g_program_owner);
+    platform_cell_released(raw, platform_place_g_program_owner);
+    platform_cell_released(s_file, platform_place_g_program_owner);
+    s_file = EMBED_NULL;
+}
+
 int program_main(int count, char **words)
 {
-    const int cases = (count >= 3) && (words[1][0] == 'c');
-    if (cases)
+    const int faults = (count >= 3) && (words[1][0] == 'f');
+    const int cases = faults || ((count >= 3) && (words[1][0] == 'c'));
+    for (int at = 3; cases && ((at + 2) < count); at += 3)
     {
-        for (int at = 3; (at + 2) < count; at += 3)
+        if (faults)
+        {
+            check_faults(words[2], words[at], words[at + 1], words[at + 2]);
+        }
+        else
         {
             check_case(words[2], words[at], words[at + 1], words[at + 2]);
         }
