@@ -1,0 +1,137 @@
+# base - Copyright (C) 2026 Douglas Quigg (dstroy0) <dquigg123@gmail.com>
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial OR LicenseRef-Educational
+#
+# The checks and the suites with their counters, on each push to the branch coverage. The sonarcloud workflow runs the
+# same commands on main and sends the report. This one runs them in parts at the same time and sends nothing. It keeps
+# the report and the output of each check as artifacts.
+#
+# A check in no part fails the first job. Thus a new check goes in a part before it lands.
+
+name: coverage
+
+on:
+  push:
+    branches: [coverage]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PARTS: |
+    zstd_libzstd
+    hdf5_read deflate_zlib
+    deflate_libdeflate pbkdf2 ed25519 snappy
+    parquet_shard parquet_read
+    pdf_page tower_level kcr_bytes ljpeg
+    tiff_shard tiff_samples tiff_subfile tiff_values
+    array_read fits_read dicom_write zarr_read zarr_shard
+    blosc_replay lz4_fast krep_stack ksg ruleset_flat file_defs
+    driver_link library_link link_words mount mount_write
+
+jobs:
+  parts:
+    name: Parts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      parts: ${{ steps.parts.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: parts
+        name: Each check is in one part
+        run: |
+          found=$(git ls-files 'utils/test/includes/*_check.sh' 'utils/test/src/cu/types/file_defs/file_defs_check.sh' |
+            xargs -n 1 basename | sed 's/_check\.sh$//' | grep -vx tiff_bridge | sort)
+          named=$(printf '%s' "$PARTS" | tr ' ' '\n' | grep . | sort)
+          diff <(echo "$found") <(echo "$named") || { echo "a check is in no part, or in two"; exit 1; }
+          echo "parts=$(printf '%s' "$PARTS" | grep . | jq -R . | jq -sc '. + ["suites"]')" >> "$GITHUB_OUTPUT"
+
+  run:
+    name: ${{ matrix.part }}
+    needs: parts
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.parts.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev build-essential clang lld llvm ruby xvfb xclip fonts-dejavu-core \
+            fuse3 libblosc1 libdeflate0 liblz4-1 libzstd1
+          python -m pip install --require-hashes --only-binary :all: -r utils/test/requirements-coverage.txt
+
+      - name: The checks, with their counters
+        env:
+          # the suite of the clipboard fails here where Xvfb or xclip is not there
+          ORIOR_X11_REQUIRED: "1"
+          PART: ${{ matrix.part }}
+        run: |
+          if [ "$PART" = suites ]; then
+            python utils/test/harness.py coverage suites
+          else
+            read -r -a names <<< "$PART"
+            python utils/test/harness.py coverage run --all "${names[@]}"
+          fi
+
+      - name: The name of the artifact
+        if: always()
+        env:
+          PART: ${{ matrix.part }}
+        run: echo "ARTIFACT=part-${PART%% *}" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: |
+            build/sonarqube/coverage_clang.json
+            build/coverage_logs
+          if-no-files-found: warn
+
+  report:
+    name: Report
+    needs: run
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: build/parts
+
+      - name: The counts of the parts together
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r utils/test/requirements-coverage.txt
+          traces=()
+          while IFS= read -r trace; do traces+=(--add-tracefile "$trace"); done < <(find build/parts -name coverage_clang.json)
+          mkdir -p build/sonarqube
+          python -m gcovr --root . "${traces[@]}" --merge-mode-functions separate --merge-lines \
+            --sonarqube build/sonarqube/coverage.xml --print-summary | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: build/sonarqube/coverage.xml
