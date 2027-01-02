@@ -340,6 +340,7 @@ typedef struct
 
 // The data that the jobs of one code read. It holds the batch, the plane and the round of the jobs in the ring, the
 // parts of the merge, and the work. The grantor sets them before it pushes a job. The push releases them to the pop.
+//
 // Each plane has its model and its head's APM. A run of the byte form holds its blocks alone. An encode by rows holds
 // its window, and its coefficients are 0
 typedef struct
@@ -1789,7 +1790,7 @@ long compression_context_encode(const CompressionContextEncodeRequest *request)
                                       0,
                                       by_rows ? &window : 0};
             // The device's job writes into the bytes, and thus a count codes every floor on the host. The device
-            // reads the whole lattice, and so an encode by rows codes every floor on the host too
+            // reads the whole lattice. Thus the host codes every floor of an encode by rows too
             ok = compression_plan_run(&batch, threads, (counted || by_rows) ? 0 : request->floors, capacity, error);
             ok = ok && COMPRESSION_CHECK(window.failed == 0, &window.failed, error, ENGINE_ERROR_RESOURCE);
             coded = ok;
@@ -1851,7 +1852,9 @@ long compression_context_decode(const CompressionContextDecodeRequest *request)
         for (unsigned int segment = 0u; ok && ((segment + 1u) < plan.segment_count); segment += 1u)
         {
             ok = COMPRESSION_CHECK(compression_length_read(bytes, length, &at, &plan.segments[segment].length), &at,
-                                   error, ENGINE_ERROR_REQUEST);
+                                   error, ENGINE_ERROR_REQUEST) &&
+                 COMPRESSION_CHECK(plan.segments[segment].length <= (length - sum), &sum, error, ENGINE_ERROR_REQUEST);
+            // each length is at most the bytes of the stream that no length before it took
             sum += ok ? plan.segments[segment].length : 0ULL;
         }
         ok = ok && COMPRESSION_CHECK(sum <= (length - at), &sum, error, ENGINE_ERROR_REQUEST);
@@ -2201,7 +2204,9 @@ long compression_context_decode_begun(const CompressionContextDecodeRequest *req
         for (unsigned int segment = 0u; ok && ((segment + 1u) < own->segment_count); segment += 1u)
         {
             ok = COMPRESSION_CHECK(compression_length_read(bytes, length, &at, &own->segments[segment].length), &at,
-                                   error, ENGINE_ERROR_REQUEST);
+                                   error, ENGINE_ERROR_REQUEST) &&
+                 COMPRESSION_CHECK(own->segments[segment].length <= (length - sum), &sum, error, ENGINE_ERROR_REQUEST);
+            // each length is at most the bytes of the stream that no length before it took
             sum += ok ? own->segments[segment].length : 0ULL;
         }
         ok = ok && COMPRESSION_CHECK(sum <= (length - at), &sum, error, ENGINE_ERROR_REQUEST);
