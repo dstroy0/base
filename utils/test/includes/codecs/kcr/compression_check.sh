@@ -15,7 +15,7 @@ source "$TOP/includes/build_sources.sh"
 source "$TOP/utils/test/support/fault_calls.sh"
 cc -std=c11 "${FILE_DEFS_LTO_CC[@]}" "${PLATFORM_LINUX_WORDS[@]+"${PLATFORM_LINUX_WORDS[@]}"}" -O2 -Wall -Wextra \
     "${EXACT_TYPES_FLAGS[@]}" -I "$TOP/deps/embedded_types/include" -o "$OUT/compression_check" \
-    "$HERE/compression_check.c" "$TOP/includes/codecs/kcr"/{compression_context,kcr_bytes,kcr_context,kcr_plane,kcr_range,kcr_strip}.c \
+    "$HERE/compression_check.c" "$TOP/includes/codecs/kcr"/{compression_context,kcr_bytes,kcr_context,kcr_plane,kcr_range,kcr_strip}.c "$TOP/includes/codecs/tower/tower_host.c" \
     "${EXACT_TYPES_PLATFORM_PROGRAM[@]}" "${FAULT_WORDS[@]}" ||
     { echo "  build failed: compression_check did not compile"; exit 2; }
 status=0
