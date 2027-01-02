@@ -271,13 +271,34 @@ static unsigned int hdf5_blosc_acceleration(const Hdf5Filter *filter)
     return ((level >= 1u) && (level <= 9u)) ? (10u - level) : 0u;
 }
 
+// `count` bytes at `bytes` put at the place `*at` of `record`, which has `room` bytes, and `*at` moved past them. Where
+// `record` is EMBED_NULL, the place alone moves. 1, or 0 where the bytes do not fit
+static int hdf5_record_put(unsigned char *record, unsigned long long room, unsigned long long *at,
+                           const unsigned char *bytes, unsigned long long count)
+{
+    if (record != EMBED_NULL)
+    {
+        if (count > (room - *at))
+        {
+            return 0;
+        }
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = &record[*at], .src = bytes, .bytes = (embed_word)count);
+    }
+    *at += count;
+    return 1;
+}
+
 // The record of a frame of the LZ4 filter (filter 32004), into `record`, or its bytes alone where `record` is
 // EMBED_NULL. The frame is the input's bytes in 8 bytes and the block's in 4, both high byte first, then each block
 // behind its stored size in 4 bytes. The record is the block's size, then each block's kind. The kind is 0 for a block
 // kept raw, and 1 for a block that lz4_block_fast writes at acceleration 1. It is 2 for any other, and its LZ4 record
 // follows. -1 where the frame does not hold `data`
+//
+// `record` has `room` bytes, or is EMBED_NULL for the count of the bytes alone. The two calls can differ in their
+// forms, as the fast compressor takes a cell of its own. A record past the room is then a refusal
 static long long hdf5_lz4_record(const unsigned char *data, unsigned long long length, const unsigned char *stream,
-                                 unsigned long long stream_bytes, unsigned char *scratch, unsigned char *record)
+                                 unsigned long long stream_bytes, unsigned char *scratch, unsigned char *record,
+                                 unsigned long long room)
 {
     if (stream_bytes < 12ULL)
     {
@@ -292,7 +313,11 @@ static long long hdf5_lz4_record(const unsigned char *data, unsigned long long l
         return -1LL;
     }
     unsigned char number[HDF5_NUMBER_BYTES];
-    long long at_record = (long long)hdf5_number_put((record != EMBED_NULL) ? record : number, declared);
+    unsigned long long at_record = 0ULL;
+    if (!hdf5_record_put(record, room, &at_record, number, hdf5_number_put(number, declared)))
+    {
+        return -1LL;
+    }
     unsigned long long at = 12ULL;
     for (unsigned long long made = 0ULL; made < total;)
     {
@@ -326,38 +351,35 @@ static long long hdf5_lz4_record(const unsigned char *data, unsigned long long l
                        ? 1u
                        : 2u;
         }
-        if (kind == 3u)
+        const unsigned char kind_byte = (unsigned char)kind;
+        if ((kind == 3u) || !hdf5_record_put(record, room, &at_record, &kind_byte, 1ULL))
         {
             return -1LL;
         }
-        if (record != EMBED_NULL)
-        {
-            record[at_record] = (unsigned char)kind;
-        }
-        at_record += 1LL;
         if (kind == 2u)
         {
             const Lz4ParseRequest counted = {bytes, packed, piece, EMBED_NULL, 0ULL};
             const long long record_bytes = lz4_block_parse(&counted);
-            if (record_bytes < 0LL)
+            if ((record_bytes < 0LL) || !hdf5_record_put(record, room, &at_record, number,
+                                                         hdf5_number_put(number, (unsigned long long)record_bytes)))
             {
                 return -1LL;
             }
-            at_record += (long long)hdf5_number_put((record != EMBED_NULL) ? (record + at_record) : number,
-                                                    (unsigned long long)record_bytes);
-            const Lz4ParseRequest parse = {bytes, packed, piece,
-                                           (record != EMBED_NULL) ? (record + at_record) : EMBED_NULL,
-                                           (unsigned long long)record_bytes};
-            if ((record != EMBED_NULL) && (lz4_block_parse(&parse) != record_bytes))
+            if (record != EMBED_NULL)
             {
-                return -1LL;
+                // the parse refuses a record past the rest of the room
+                const Lz4ParseRequest parse = {bytes, packed, piece, record + at_record, room - at_record};
+                if (lz4_block_parse(&parse) != record_bytes)
+                {
+                    return -1LL;
+                }
             }
-            at_record += record_bytes;
+            at_record += (unsigned long long)record_bytes;
         }
         at += packed;
         made += piece;
     }
-    return (at == stream_bytes) ? at_record : -1LL;
+    return (at == stream_bytes) ? (long long)at_record : -1LL;
 }
 
 // A frame of the LZ4 filter written again into `out` from the data and its record. Returns its bytes, or -1
@@ -512,7 +534,7 @@ static long long hdf5_codec_found(const Hdf5Filter *filter, const unsigned char 
     }
     else
     {
-        held = hdf5_lz4_record(data, length, stream, stream_bytes, scratch, EMBED_NULL);
+        held = hdf5_lz4_record(data, length, stream, stream_bytes, scratch, EMBED_NULL, 0ULL);
     }
     *record = (held >= 0LL) ? (unsigned char *)platform_cell_taken(
                                   (embed_word)held + 1u, platform_place_g_program_owner, PLATFORM_TIER_TEMPORARY)
@@ -530,7 +552,7 @@ static long long hdf5_codec_found(const Hdf5Filter *filter, const unsigned char 
     }
     else
     {
-        filled = hdf5_lz4_record(data, length, stream, stream_bytes, scratch, *record);
+        filled = hdf5_lz4_record(data, length, stream, stream_bytes, scratch, *record, (unsigned long long)held);
     }
     // the record must write the stream again from the data, byte for byte
     const long long again = (filled == held) ? hdf5_codec_written(filter->identifier, data, length, 0ULL, *record,
