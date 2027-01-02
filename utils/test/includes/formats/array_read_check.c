@@ -3,7 +3,8 @@
 // array_read_check.c: the readers of NPY, NIfTI and NRRD on the files of array_read_files.py.
 //
 //     array_read_check cases <folder> (<file> <reader> <member> <read | unread | refused> <type> <bytes> <axes>
-//     <sizes>)... array_read_check damage <folder> (the same words)...
+//     <sizes>)... array_read_check damage <folder> (the same words)... array_read_check faults <folder> (the same
+//     words)...
 //
 // In `cases`, the describe gives the extent of the case. The read gives the elements of <file>.raw, all of them and
 // then the middle rows alone. A read into too little room fails, and so does a read with another extent. Where the
@@ -12,8 +13,12 @@
 //
 // In `damage`, each small file reads again with one byte changed, and with its end cut off. The reader can take such a
 // file or refuse it. It writes no byte past the room that it has.
+//
+// In `faults`, each file reads again with one cell or one read of the disk refused, each in turn (fault_calls.h). The
+// reader then refuses the file and gives back each cell that it took.
 #include "cellularum_laboro/cellularum_laboro.h"
 #include "codecs/inflate/inflate.h"
+#include "fault_calls.h"
 #include "formats/nifti/nifti.h"
 #include "formats/npy/npy.h"
 #include "formats/nrrd/nrrd.h"
@@ -335,12 +340,58 @@ static void case_damaged(const CheckCase *one)
     check_line(one->name, "a damaged copy reads inside its room or is refused", held);
 }
 
+// The describe of a case, its read with side bytes and its bridge. The elements of the case are in s_raw, and the bytes
+// of its file in s_file
+static int case_run(void *context)
+{
+    const CheckCase *const one = (const CheckCase *)context;
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    EngineArrayExtent extent;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &extent, .bytes = EMBED_SIZEOF(extent), .val = 0);
+    const EngineDescribeRequest describe = {one->path, one->member, &s_tools, &extent, &error};
+    if (one->reader->describe(&describe) != 0L)
+    {
+        return FAULT_REFUSED;
+    }
+    EngineSideBytes side;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &side, .bytes = EMBED_SIZEOF(side), .val = 0);
+    const long long got = case_rows(one, &extent, 0ULL, extent.sizes[0], CHECK_BYTES, &side);
+    int result =
+        (got < 0LL) ? FAULT_REFUSED : (same_bytes(s_out, s_raw, (unsigned long long)got) ? FAULT_RIGHT : FAULT_WRONG);
+    if ((result == FAULT_RIGHT) && (side.leaves != 0ULL))
+    {
+        const long long written =
+            splice_member_write(&side, 0ULL, s_out, (unsigned long long)got, s_rebuilt, CHECK_BYTES, &error);
+        result = (written < 0LL)
+                     ? FAULT_REFUSED
+                     : (same_bytes(s_rebuilt, s_file, (unsigned long long)written) ? FAULT_RIGHT : FAULT_WRONG);
+    }
+    splice_side_release(&side);
+    return result;
+}
+
+static void case_faults(CheckCase *one)
+{
+    unsigned long long bytes = 0ULL;
+    if (one->refused || one->unread || !platform_file_read(one->path, s_file, CHECK_BYTES, &bytes) ||
+        !platform_file_read(one->raw_path, s_raw, CHECK_BYTES, &bytes))
+    {
+        return;
+    }
+    FaultWalk walk;
+    const int held = fault_walked(FAULT_EVERY, case_run, one, &walk);
+    check_line(one->name, "each cell and each read that fails gives a refusal and leaves no cell", held);
+    // a file with no byte reads nothing of its elements, and its describe alone has a read
+    check_line(one->name, "the walk met a fault", walk.calls != 0ULL);
+}
+
 int program_main(int count, char **words)
 {
     if ((count < (3 + CASE_WORDS)) || (((count - 3) % CASE_WORDS) != 0))
     {
         VerbaLinea *const out = platform_line_out();
-        mmgr_line_put(out, "usage: array_read_check <cases | damage> <folder> (<the 8 words of a case>)...\n");
+        mmgr_line_put(out, "usage: array_read_check <cases | damage | faults> <folder> (<the 8 words of a case>)...\n");
         platform_line_out_ended();
         return 2;
     }
@@ -359,6 +410,10 @@ int program_main(int count, char **words)
         else if (text_is(words[1], "damage"))
         {
             case_damaged(&s_case);
+        }
+        else if (text_is(words[1], "faults"))
+        {
+            case_faults(&s_case);
         }
         else
         {

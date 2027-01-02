@@ -22,13 +22,14 @@ mkdir -p "$OUT/files"
 "$1" -I "$HERE/array_read_files.py" "$OUT/files" || { echo "  files failed: array_read_files.py wrote none"; exit 2; }
 source "$TOP/utils/tools/toolchain_where.sh"
 source "$TOP/includes/build_sources.sh"
+source "$TOP/utils/test/support/fault_calls.sh"
 cc -std=c11 "${FILE_DEFS_LTO_CC[@]}" "${PLATFORM_LINUX_WORDS[@]+"${PLATFORM_LINUX_WORDS[@]}"}" -O2 -Wall -Wextra \
     "${EXACT_TYPES_FLAGS[@]}" -o "$OUT/array_read_check" "$HERE/array_read_check.c" \
     "$TOP/includes/formats/npy"/npy_*.c "$TOP/includes/formats/nifti/nifti.c" "$TOP/includes/formats/nrrd"/nrrd_*.c \
     "$TOP/includes/formats/splice/splice.c" "$TOP/includes/codecs/zip"/zip_*.c \
     "$TOP/deps/export/includes/codecs/zip/zip_crc.c" "$TOP/deps/export/includes/codecs/inflate"/inflate_*.c \
     "$TOP/deps/export/includes/codecs/deflate/deflate_zlib.c" "$TOP/deps/export/includes/codecs/deflate/deflate_libdeflate.c" \
-    "${EXACT_TYPES_PLATFORM_PROGRAM[@]}" ||
+    "${EXACT_TYPES_PLATFORM_PROGRAM[@]}" "${FAULT_WORDS[@]}" ||
     { echo "  build failed: array_read_check did not compile"; exit 2; }
 words=()
 while read -r -a case_words; do
@@ -38,4 +39,5 @@ done < "$OUT/files/cases.txt"
 status=0
 "$OUT/array_read_check" cases "$OUT/files" "${words[@]}" 2> "$OUT/notes.txt" || status=1
 "$OUT/array_read_check" damage "$OUT/files" "${words[@]}" 2>> "$OUT/notes.txt" || status=1
+"$OUT/array_read_check" faults "$OUT/files" "${words[@]}" 2>> "$OUT/notes.txt" || status=1
 exit "$status"
