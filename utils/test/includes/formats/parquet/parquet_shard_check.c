@@ -18,7 +18,7 @@
 
 #define CHECK_PATH_BYTES 1024u
 // the places of a file or of a construction set that change in a walk, at most
-#define CHECK_PLACES 160u
+#define CHECK_PLACES 48u
 // the path of no file. A reader keeps the last file that it opened, and a call on this path puts that file out
 #define CHECK_GONE "-"
 

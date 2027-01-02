@@ -13,7 +13,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOP="$(cd "$HERE/../../../../.." && pwd)"
 OUT="$TOP/build/parquet_shard_check"
 PYTHON="${1:-python3}"
-rm -rf "$OUT/files"
+rm -rf "$OUT"
 mkdir -p "$OUT/files"
 "$PYTHON" -I "$HERE/parquet_shard_files.py" "$OUT/files" ||
     { echo "  files failed: parquet_shard_files.py wrote no files"; exit 2; }
@@ -26,10 +26,24 @@ cc -std=c11 "${FILE_DEFS_LTO_CC[@]}" "${PLATFORM_LINUX_WORDS[@]+"${PLATFORM_LINU
     "$TOP"/includes/codecs/zstd/zstd_*.c "$TOP"/deps/export/includes/codecs/zstd/zstd_*.c "$TOP/deps/export/includes/codecs/zip/zip_crc.c" \
     "${EXACT_TYPES_PLATFORM_PROGRAM[@]}" "${FAULT_WORDS[@]}" ||
     { echo "  build failed: parquet_shard_check did not compile"; exit 2; }
-names=()
-for file in "$OUT/files"/*.parquet; do
-    name="$(basename "$file" .parquet)"
-    names+=("$name")
+# Each processor takes files of its own, and the output goes out in the order of the parts. The writer notes each page
+# that it refuses, and the walks make many of them
+parts="$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 4)"
+running=()
+for ((part = 0; part < parts; part += 1)); do
+    names=()
+    at=0
+    for file in "$OUT/files"/*.parquet; do
+        [ $((at % parts)) -ne "$part" ] || names+=("$(basename "$file" .parquet)")
+        at=$((at + 1))
+    done
+    [ "${#names[@]}" -ne 0 ] || continue
+    "$OUT/parquet_shard_check" "$OUT/files" "${names[@]}" > "$OUT/part$part.txt" 2> "$OUT/notes$part.txt" &
+    running+=("$!")
 done
-# the writer notes each page that it refuses, and the walks make many of them
-"$OUT/parquet_shard_check" "$OUT/files" "${names[@]}" 2> "$OUT/notes.txt"
+status=0
+for one in "${running[@]}"; do
+    wait "$one" || status=1
+done
+cat "$OUT"/part*.txt
+exit "$status"

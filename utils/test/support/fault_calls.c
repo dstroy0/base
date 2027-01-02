@@ -218,6 +218,24 @@ static void fault_counted(FaultWalk *walk, int result, unsigned long long at, un
     walk->right += (result == FAULT_RIGHT) ? 1ULL : 0ULL;
 }
 
+// a walk that failed in a line of the output: what it walked, its counts, and the first place that went wrong
+static void fault_said(const char *what, const FaultWalk *walk)
+{
+    VerbaLinea *const out = platform_line_out();
+    mmgr_line_put(out, "        ");
+    mmgr_line_put(out, what);
+    mmgr_line_put(out, ": of ");
+    mmgr_line_decimal(out, walk->calls, 1u);
+    mmgr_line_put(out, " runs, ");
+    mmgr_line_decimal(out, walk->wrong, 1u);
+    mmgr_line_put(out, " gave a wrong answer and ");
+    mmgr_line_decimal(out, walk->lost, 1u);
+    mmgr_line_put(out, " left a cell, the first at ");
+    mmgr_line_decimal(out, walk->first, 1u);
+    mmgr_line_ch(out, '\n');
+    platform_line_out_ended();
+}
+
 // the calls of `kinds` that a run of the operation makes, and its result in `*result`
 static unsigned long long fault_calls_of(unsigned int kinds, FaultRun run, void *context, int *result)
 {
@@ -257,7 +275,17 @@ int fault_walked(unsigned int kinds, FaultRun run, void *context, FaultWalk *wal
         at += between ? step : 1ULL;
     }
     // the operation is right again after the last fault
+    const int first = ok;
     ok = ok && (run(context) == FAULT_RIGHT) && (s_fault.cells == cells);
+    if (!ok)
+    {
+        fault_said(first ? "the operation is not right after its faults" : "the operation is not right with no fault",
+                   walk);
+    }
+    else if ((walk->wrong != 0ULL) || (walk->lost != 0ULL))
+    {
+        fault_said("calls that fail", walk);
+    }
     return ok && (walk->wrong == 0ULL) && (walk->lost == 0ULL);
 }
 
@@ -291,5 +319,10 @@ int fault_altered(unsigned char *bytes, unsigned long long count, unsigned long 
     {
         *cut = count;
     }
-    return (!strict || (walk->wrong == 0ULL)) && (walk->lost == 0ULL);
+    const int held = (!strict || (walk->wrong == 0ULL)) && (walk->lost == 0ULL);
+    if (!held)
+    {
+        fault_said("changed bytes", walk);
+    }
+    return held;
 }
