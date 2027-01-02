@@ -6,7 +6,7 @@
 #
 #     utils/test/includes/formats/parquet/parquet_shard_check.sh [python]
 #
-# parquet_shard_files.py writes the files with the pyarrow of [python], python3 where none is given
+# parquet_shard_files.py writes the files with the pyarrow of [python], python3 where the call names none
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,15 +19,17 @@ mkdir -p "$OUT/files"
     { echo "  files failed: parquet_shard_files.py wrote no files"; exit 2; }
 source "$TOP/utils/tools/toolchain_where.sh"
 source "$TOP/includes/build_sources.sh"
+source "$TOP/utils/test/support/fault_calls.sh"
 cc -std=c11 "${FILE_DEFS_LTO_CC[@]}" "${PLATFORM_LINUX_WORDS[@]+"${PLATFORM_LINUX_WORDS[@]}"}" -O2 -Wall -Wextra \
     "${EXACT_TYPES_FLAGS[@]}" -o "$OUT/parquet_shard_check" "$HERE/parquet_shard_check.c" \
     "$TOP/includes/formats/parquet"/parquet_*.c "$TOP/includes/codecs/snappy/snappy.c" \
     "$TOP"/includes/codecs/zstd/zstd_*.c "$TOP"/deps/export/includes/codecs/zstd/zstd_*.c "$TOP/deps/export/includes/codecs/zip/zip_crc.c" \
-    "${EXACT_TYPES_PLATFORM_PROGRAM[@]}" ||
+    "${EXACT_TYPES_PLATFORM_PROGRAM[@]}" "${FAULT_WORDS[@]}" ||
     { echo "  build failed: parquet_shard_check did not compile"; exit 2; }
 names=()
 for file in "$OUT/files"/*.parquet; do
     name="$(basename "$file" .parquet)"
     names+=("$name")
 done
-"$OUT/parquet_shard_check" "$OUT/files" "${names[@]}"
+# the writer notes each page that it refuses, and the walks make many of them
+"$OUT/parquet_shard_check" "$OUT/files" "${names[@]}" 2> "$OUT/notes.txt"
