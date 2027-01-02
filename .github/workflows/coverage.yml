@@ -28,6 +28,7 @@ env:
     deflate_libdeflate pbkdf2 ed25519 snappy
     parquet_shard parquet_read
     pdf_page tower_level kcr_bytes ljpeg
+    compression
     tiff_shard tiff_samples tiff_subfile tiff_values
     array_read fits_read dicom_write zarr_read zarr_shard
     blosc_replay lz4_fast krep_stack ksg ruleset_flat file_defs
