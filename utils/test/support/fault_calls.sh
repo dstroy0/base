@@ -12,7 +12,8 @@ FAULT_TOP="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 FAULT_WORDS=(-fno-lto -I "$FAULT_TOP/utils/test/support" "$FAULT_TOP/utils/test/support/fault_calls.c")
 for fault_name in cell_taken cell_cleared cell_grown cell_released file_size file_read file_read_at file_sized_read \
     folder_listed file_written file_written_at file_appended file_put file_durable file_synced folder_synced file_cut \
-    file_relocated folder_made file_made file_closed; do
+    file_relocated folder_made file_made file_closed file_open file_seek file_tell file_read_items file_write_items \
+    file_close; do
     FAULT_WORDS+=(-Xlinker "--wrap=platform_$fault_name")
 done
 unset fault_name

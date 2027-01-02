@@ -31,7 +31,7 @@ env:
     tiff_shard tiff_samples tiff_subfile tiff_values
     array_read fits_read dicom_write zarr_read zarr_shard
     blosc_replay lz4_fast krep_stack ksg ruleset_flat file_defs
-    driver_link library_link link_words mount mount_write
+    driver_link device_host library_link link_words mount mount_write
 
 jobs:
   parts:

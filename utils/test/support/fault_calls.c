@@ -16,6 +16,7 @@ typedef struct
     unsigned long long left;
     int failed;
     unsigned long long cells;
+    void *large;
 } FaultState;
 
 static FaultState s_fault;
@@ -48,6 +49,7 @@ void *__wrap_platform_cell_taken(unsigned long long bytes, unsigned int place, i
 {
     void *const cell = fault_comes(FAULT_MEMORY) ? EMBED_NULL : __real_platform_cell_taken(bytes, place, ephemeral);
     s_fault.cells += (cell != EMBED_NULL) ? 1ULL : 0ULL;
+    s_fault.large = ((cell != EMBED_NULL) && (bytes >= FAULT_LARGE_BYTES)) ? cell : s_fault.large;
     return cell;
 }
 
@@ -72,6 +74,7 @@ void *__wrap_platform_cell_grown(void *cell, unsigned long long held, unsigned l
 void __wrap_platform_cell_released(void *cell, unsigned int place)
 {
     s_fault.cells -= (cell != EMBED_NULL) ? 1ULL : 0ULL;
+    s_fault.large = (cell == s_fault.large) ? EMBED_NULL : s_fault.large;
     __real_platform_cell_released(cell, place);
 }
 
@@ -106,6 +109,46 @@ unsigned long long __wrap_platform_file_sized_read(const char *path, void *out, 
 int __wrap_platform_folder_listed(const char *path, PlatformFolderEntry each, void *context)
 {
     return fault_comes(FAULT_READ) ? 0 : __real_platform_folder_listed(path, each, context);
+}
+
+PlatformFile *__real_platform_file_open(const char *path, const char *mode);
+int __real_platform_file_seek(PlatformFile *file, long long offset, int whence);
+long long __real_platform_file_tell(const PlatformFile *file);
+embed_word __real_platform_file_read_items(void *out, embed_word size, embed_word count, PlatformFile *file);
+embed_word __real_platform_file_write_items(const void *bytes, embed_word size, embed_word count, PlatformFile *file);
+int __real_platform_file_close(PlatformFile *file);
+
+PlatformFile *__wrap_platform_file_open(const char *path, const char *mode)
+{
+    return fault_comes((mode[0] == 'r') ? FAULT_READ : FAULT_WRITE) ? EMBED_NULL
+                                                                    : __real_platform_file_open(path, mode);
+}
+
+int __wrap_platform_file_seek(PlatformFile *file, long long offset, int whence)
+{
+    return fault_comes(FAULT_READ) ? -1 : __real_platform_file_seek(file, offset, whence);
+}
+
+long long __wrap_platform_file_tell(const PlatformFile *file)
+{
+    return fault_comes(FAULT_READ) ? -1LL : __real_platform_file_tell(file);
+}
+
+embed_word __wrap_platform_file_read_items(void *out, embed_word size, embed_word count, PlatformFile *file)
+{
+    return fault_comes(FAULT_READ) ? 0u : __real_platform_file_read_items(out, size, count, file);
+}
+
+embed_word __wrap_platform_file_write_items(const void *bytes, embed_word size, embed_word count, PlatformFile *file)
+{
+    return fault_comes(FAULT_WRITE) ? 0u : __real_platform_file_write_items(bytes, size, count, file);
+}
+
+int __wrap_platform_file_close(PlatformFile *file)
+{
+    // the file closes in each case, as platform_file_closed does
+    const int closed = __real_platform_file_close(file);
+    return fault_comes(FAULT_WRITE) ? PLATFORM_FILE_END : closed;
 }
 
 int __real_platform_file_written(const char *path, const void *data, unsigned long long count);
@@ -200,6 +243,11 @@ int fault_disarmed(void)
 int fault_read_comes(void)
 {
     return fault_comes(FAULT_READ);
+}
+
+void *fault_cell_large(void)
+{
+    return s_fault.large;
 }
 
 unsigned long long fault_cells(void)
