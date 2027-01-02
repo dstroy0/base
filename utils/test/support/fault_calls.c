@@ -308,6 +308,11 @@ int fault_altered(unsigned char *bytes, unsigned long long count, unsigned long 
             walk->calls += 1ULL;
         }
     }
+    const int changed = (!strict || (walk->wrong == 0ULL)) && (walk->lost == 0ULL);
+    if (!changed)
+    {
+        fault_said("changed bytes", walk);
+    }
     for (unsigned long long end = 0ULL; (cut != EMBED_NULL) && (end < count); end += step)
     {
         *cut = end;
@@ -320,9 +325,9 @@ int fault_altered(unsigned char *bytes, unsigned long long count, unsigned long 
         *cut = count;
     }
     const int held = (!strict || (walk->wrong == 0ULL)) && (walk->lost == 0ULL);
-    if (!held)
+    if (changed && !held)
     {
-        fault_said("changed bytes", walk);
+        fault_said("shorter files", walk);
     }
     return held;
 }

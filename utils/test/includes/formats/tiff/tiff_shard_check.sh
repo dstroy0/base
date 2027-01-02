@@ -12,7 +12,7 @@ TOP="$(cd "$HERE/../../../../.." && pwd)"
 OUT="$TOP/build/tiff_shard_check"
 mkdir -p "$OUT/files"
 bash "$HERE/tiff_bridge_check.sh" > "$OUT/bridge.txt" ||
-    { grep -A 1 -B 1 -E 'FAIL|failed' "$OUT/bridge.txt"; echo "  tiff_bridge_check failed, and its files are this check's cases"; exit 2; }
+    { grep -E 'FAIL|failed|runs,' "$OUT/bridge.txt"; echo "  tiff_bridge_check failed, and its files are this check's cases"; exit 2; }
 source "$TOP/utils/tools/toolchain_where.sh"
 source "$TOP/includes/build_sources.sh"
 source "$TOP/utils/test/support/fault_calls.sh"
