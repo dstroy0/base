@@ -132,6 +132,7 @@ static const CheckCase s_cases[] = {
     {"stack", 1u, 16u, 7u, 21u, 13u, 8u, 0u, 1u, 0u, 0u, 1u, 0u, 0u, 2u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u},
     {"packbits", 0u, 16u, 32773u, 9u, 7u, 0u, 3u, 1u, 0u, 0u, 1u, 0u, 0u, 1u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u},
     {"shared", 0u, 16u, 1u, 9u, 8u, 0u, 4u, 1u, 0u, 0u, 1u, 0u, 0u, 1u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u},
+    {"shared_stack", 0u, 16u, 1u, 9u, 8u, 0u, 4u, 1u, 0u, 0u, 1u, 0u, 0u, 2u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u},
     {"stack_mixed", 0u, 16u, 1u, 9u, 7u, 0u, 3u, 1u, 0u, 0u, 1u, 0u, 0u, 2u, 0u, 1u, 32773u, 0u, 0u, 0u, 0u, 0u, 0u},
     {"deflate_tiles", 1u, 16u, 8u, 21u, 13u, 8u, 0u, 2u, 0u, 0u, 1u, 0u, 0u, 1u, 0u, 1u, 0u, 1u, 0u, 0u, 0u, 0u, 0u},
     {"deflate_strips_32946",
