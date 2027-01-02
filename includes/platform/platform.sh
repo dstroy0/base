@@ -124,31 +124,38 @@ Linux)
     ;;
 *) ;;
 esac
-# ORIOR_COVERAGE=1 gives a program of Linux gcov's counters. GCC's manual gives them this way to a program with no C
-# library. Each object puts its gcov information in the section gcov_info and has no constructor of its counters. At
-# the end that exit gives, the runtime linux_gcc_gcov.c streams the information. Then the merge-stream of gcov-tool
-# adds each stream to the .gcda.
+# ORIOR_COVERAGE=1 gives a program of Linux gcov's counters, and the program has no C library. Each of the two compilers
+# has a runtime of its own here.
 #
-# The library libgcov comes after every object of the link, for the one call of it that the runtime makes. Each path
-# in a .gcno is absolute, and gcov thus finds each source from any folder. The words of the device pass of nvcc leave
-# these out (exact_types.sh). Clang's counters take another runtime (linux_gcov.c). A coverage build here
-# thus takes GCC alone.
+# Under clang, each object has a constructor that registers its writeout. The runtime linux_gcov.c runs each writeout at
+# the end that exit gives, and adds the counts to the .gcda. It carries no counters.
+#
+# GCC's manual gives the counters to such a program in another way. Each object puts its gcov information in the section
+# gcov_info and has no constructor of its counters. At the end, the runtime linux_gcc_gcov.c streams the information. Then
+# the merge-stream of gcov-tool adds each stream to the .gcda. The library libgcov comes after every object of the link,
+# for the one call of it that the runtime makes. Each path in a .gcno is absolute, and gcov thus finds each source from
+# any folder.
+#
+# The two compilers number the branches of a line in two ways. A report that reads both counts a branch two times, and a
+# run takes one of them alone. The words of the device pass of nvcc leave the words of both out (exact_types.sh).
 #
 # The functions of MMgr and embedded_types carry no counters: their own suites and scan measure
-# them, and the report leaves them out. Every check still runs their code. Their counters made a check of sha256 take
+# them, and the report leaves them out. Every check still runs their code. Their counters make a check of sha256 take
 # twelve times its plain time on the Pi 5, and two times without them. A build reaches their sources as
 # deps/mmgr and as includes/file_defs/../../deps/mmgr. The filter thus names the folders alone
 PLATFORM_COVERAGE_WORDS=()
 if [[ -n "${ORIOR_COVERAGE:-}" ]] && [ "$(uname -s)" = Linux ]; then
     if cc --version 2> /dev/null | grep -qi clang; then
-        echo "  build failed: a coverage build of Linux takes the counters of GCC, and cc is clang"
-        exit 1
+        PLATFORM_COVERAGE_WORDS=(--coverage -fprofile-update=atomic
+            "-fprofile-exclude-files=/mmgr/;/embedded_types/;/linux_gcov[.]c")
+        PLATFORM_LINUX_PROGRAM+=("$PLATFORM_TOP/posix/linux/linux_gcov.c")
+    else
+        PLATFORM_COVERAGE_WORDS=(--coverage -fprofile-update=atomic -fprofile-info-section=gcov_info -fprofile-abs-path
+            "-fprofile-exclude-files=/mmgr/;/embedded_types/")
+        PLATFORM_LINUX_PROGRAM+=("$PLATFORM_TOP/posix/linux/linux_gcc_gcov.c")
+        PLATFORM_LINUX_LINK+=(-lgcov)
     fi
-    PLATFORM_COVERAGE_WORDS=(--coverage -fprofile-update=atomic -fprofile-info-section=gcov_info -fprofile-abs-path
-        "-fprofile-exclude-files=/mmgr/;/embedded_types/")
     PLATFORM_LINUX_WORDS+=("${PLATFORM_COVERAGE_WORDS[@]}")
-    PLATFORM_LINUX_PROGRAM+=("$PLATFORM_TOP/posix/linux/linux_gcc_gcov.c")
-    PLATFORM_LINUX_LINK+=(-lgcov)
 fi
 # The same words for the host compiler that nvcc runs, each one passed to it through -Xcompiler. An nvcc line that
 # compiles host code takes them, and its atomics and its math call into no library. The program nvcc runs the host

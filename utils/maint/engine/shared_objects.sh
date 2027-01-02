@@ -83,9 +83,10 @@ shared_objects_compiled()
     local depend=-MMD
     [ "$(basename "$1")" = nvcc ] && depend=-MD
     # GCC names the .gcno and the .gcda of an object after its -o. Under gcov's counters (platform.sh), -dumpbase names
-    # them after the object's place, so that they keep its name when the partial object moves into that place
+    # them after the object's place, so that they keep its name when the partial object moves into that place. Clang has no
+    # such word. Its object holds the path of its .gcda, which lies beside the .gcno under the name of the partial object
     local counted=()
-    if [ -n "${PLATFORM_COVERAGE_WORDS[*]+set}" ] && [ "${#PLATFORM_COVERAGE_WORDS[@]}" -gt 0 ]; then
+    if [[ " ${PLATFORM_COVERAGE_WORDS[*]-} " == *" -fprofile-info-section="* ]]; then
         counted=(-dumpbase "$object")
         [ "$(basename "$1")" = nvcc ] && counted=(-Xcompiler -dumpbase -Xcompiler "$object")
     fi
