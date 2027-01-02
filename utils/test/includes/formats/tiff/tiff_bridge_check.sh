@@ -12,12 +12,14 @@ OUT="$TOP/build/tiff_bridge_check"
 mkdir -p "$OUT/files"
 source "$TOP/utils/tools/toolchain_where.sh"
 source "$TOP/includes/build_sources.sh"
+source "$TOP/utils/test/support/fault_calls.sh"
 cc -std=c11 "${FILE_DEFS_LTO_CC[@]}" "${PLATFORM_LINUX_WORDS[@]+"${PLATFORM_LINUX_WORDS[@]}"}" -O2 -Wall -Wextra \
     "${EXACT_TYPES_FLAGS[@]}" -o "$OUT/tiff_bridge_check" "$HERE/tiff_bridge_check.c" \
     "$TOP/includes/formats/tiff"/tiff_*.c "$TOP/includes/codecs/ljpeg/ljpeg.c" "$TOP/deps/export/includes/codecs/zip/zip_crc.c" \
     "$TOP/deps/export/includes/codecs/deflate/deflate_zlib.c" "$TOP/deps/export/includes/codecs/deflate/deflate_libdeflate.c" \
     "$TOP/deps/export/includes/codecs/inflate"/inflate_*.c \
     "$TOP"/includes/codecs/zstd/zstd_*.c "$TOP"/deps/export/includes/codecs/zstd/zstd_*.c \
-    "${EXACT_TYPES_PLATFORM_PROGRAM[@]}" ||
+    "${EXACT_TYPES_PLATFORM_PROGRAM[@]}" "${FAULT_WORDS[@]}" ||
     { echo "  build failed: tiff_bridge_check did not compile"; exit 2; }
-"$OUT/tiff_bridge_check" "$OUT/files"
+# the reader notes each file that it refuses, and the walks make many of them
+"$OUT/tiff_bridge_check" "$OUT/files" 2> "$OUT/notes.txt"

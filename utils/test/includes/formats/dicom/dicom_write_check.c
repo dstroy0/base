@@ -15,11 +15,12 @@
 // pixel data element states its length in place of the sequence delimiter of A.4.
 //
 //     utils/test/includes/formats/dicom/dicom_write_check.sh
-#include "codecs/zip/zip.h"
-#include "formats/dicom/dicom.h"
-#include "platform/platform.h"
 #include "cellularum_laboro/cellularum_laboro.h"
+#include "codecs/zip/zip.h"
+#include "fault_calls.h"
+#include "formats/dicom/dicom.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 
 #define CHECK_SLICES 3u
 #define CHECK_ROWS 3u
@@ -400,14 +401,38 @@ static unsigned long long check_zip(const char *series_name)
     return at + 22ULL;
 }
 
+// the places of a file or of a record that change in a walk, at most
+#define CHECK_PLACES 400u
+// the path of no file. A reader keeps the last file that it opened, and a call on this path puts that file out
+#define CHECK_GONE "-"
+// 1 while a walk runs. The reads then take their bytes from `s_changed`, the file that the walk changes in place
+static int s_walks;
+static unsigned char s_changed[CHECK_ZIP_BYTES];
+static unsigned long long s_changed_bytes;
+
 static long long check_read(const EngineFileRange *range)
 {
+    if (s_walks)
+    {
+        if (fault_read_comes() || (range->path[0] == '-') || (range->offset > s_changed_bytes) ||
+            (range->bytes > (s_changed_bytes - range->offset)))
+        {
+            return -1LL;
+        }
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = range->out, .src = s_changed + range->offset,
+                   .bytes = (embed_word)range->bytes);
+        return (long long)range->bytes;
+    }
     unsigned long long got = 0ULL;
     return platform_file_read_at(range->path, range->offset, range->out, range->bytes, &got) ? (long long)got : -1LL;
 }
 
 static long long check_size(const char *path)
 {
+    if (s_walks)
+    {
+        return ((path[0] == '-') || fault_read_comes()) ? -1LL : (long long)s_changed_bytes;
+    }
     unsigned long long bytes = 0ULL;
     return platform_file_size(path, &bytes) ? (long long)bytes : -1LL;
 }
@@ -439,6 +464,96 @@ static void check_side_released(EngineSideBytes *side)
     platform_cell_released(side->names, platform_place_g_program_owner);
     platform_cell_released(side->member_crc, platform_place_g_program_owner);
     platform_cell_released(side->member_bytes, platform_place_g_program_owner);
+}
+
+// One series of the walks: its path, its name, its pixels, and the side whose record a walk changes
+typedef struct
+{
+    const char *path;
+    const char *name;
+    const EngineIngestTools *tools;
+    const unsigned char *pixels;
+    unsigned long long pixel_bytes;
+    const EngineSideBytes *side;
+} CheckRun;
+
+// Every member of `side` written from `pixels`, each against the CRC-32 that the side has of it
+static int check_members_run(const EngineSideBytes *side, const unsigned char *pixels, unsigned long long pixel_bytes)
+{
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    const unsigned long long slice_bytes = pixel_bytes / side->leaves;
+    int result = FAULT_RIGHT;
+    for (unsigned long long leaf = 0ULL; (result == FAULT_RIGHT) && (leaf < side->leaves); leaf += 1ULL)
+    {
+        const long long written = dicom_member_write(side, leaf, pixels + (leaf * slice_bytes), slice_bytes, s_rebuilt,
+                                                     EMBED_SIZEOF(s_rebuilt), &error);
+        if (written < 0LL)
+        {
+            result = FAULT_REFUSED;
+        }
+        else if (zip_crc32(s_rebuilt, (unsigned long long)written) != side->member_crc[leaf])
+        {
+            result = FAULT_WRONG;
+        }
+    }
+    return result;
+}
+
+// the describe of the series, its read with its side and each of its members. The reader then lets the file go
+static int check_run(void *context)
+{
+    const CheckRun *const one = (const CheckRun *)context;
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    EngineArrayExtent extent;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &extent, .bytes = EMBED_SIZEOF(extent), .val = 0);
+    const EngineDescribeRequest describe = {one->path, one->name, one->tools, &extent, &error};
+    EngineSideBytes side;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &side, .bytes = EMBED_SIZEOF(side), .val = 0);
+    const EngineArrayRead read = {
+        one->path, one->name, one->tools, &extent, 0ULL, 1ULL, s_pixels, EMBED_SIZEOF(s_pixels), &side, &error};
+    const int there = dicom_zip_has_member(one->tools, one->path, one->name);
+    const long long got = (there && (dicom_describe(&describe) == 0L)) ? dicom_read(&read) : -1LL;
+    const int result = ((got > 0LL) && (side.leaves != 0ULL))
+                           ? check_members_run(&side, s_pixels, (unsigned long long)got)
+                           : FAULT_REFUSED;
+    check_side_released(&side);
+    const EngineDescribeRequest gone = {CHECK_GONE, one->name, one->tools, &extent, &error};
+    (void)dicom_describe(&gone);
+    return result;
+}
+
+// the members alone, by the side of the series as it is now
+static int check_record_run(void *context)
+{
+    const CheckRun *const one = (const CheckRun *)context;
+    return check_members_run(one->side, one->pixels, one->pixel_bytes);
+}
+
+// The walks of one series, whose pixels are in s_pixels. Each cell and each read fails in turn. Then each byte of the
+// zip changes in turn, and each byte of the side
+static void check_walks(const char *name, const char *path, const EngineIngestTools *tools, const EngineSideBytes *side,
+                        unsigned long long zip_bytes, unsigned long long pixel_bytes)
+{
+    static unsigned char s_drawn[EMBED_SIZEOF(s_pixels)];
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = s_drawn, .src = s_pixels, .bytes = (embed_word)pixel_bytes);
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = s_changed, .src = s_zip, .bytes = (embed_word)zip_bytes);
+    s_changed_bytes = zip_bytes;
+    CheckRun run = {path, name, tools, s_drawn, pixel_bytes, side};
+    FaultWalk walk;
+    s_walks = 1;
+    // the first run puts out the file that the check before it opened
+    (void)check_run(&run);
+    const int faults = fault_walked(FAULT_EVERY, check_run, &run, &walk) && (walk.calls != 0ULL);
+    const int files = fault_altered(s_changed, zip_bytes, &s_changed_bytes, CHECK_PLACES, 1, check_run, &run, &walk);
+    const int records = fault_altered(side->bytes, side->byte_start[side->leaves], EMBED_NULL, CHECK_PLACES, 0,
+                                      check_record_run, &run, &walk);
+    s_walks = 0;
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = s_pixels, .src = s_drawn, .bytes = (embed_word)pixel_bytes);
+    check_line(name, "each cell and each read that fails gives a refusal and leaves no cell", faults);
+    check_line(name, "a changed zip is refused, or its members come back with their CRC-32", files);
+    check_line(name, "the writer refuses a changed record or comes back from it", records);
 }
 
 static void check_series(const CheckSeries *series, const char *folder)
@@ -516,7 +631,8 @@ static void check_series(const CheckSeries *series, const char *folder)
                (series->foreign_high != 0u) ? "a changed pixel leaves a whole member as it was"
                                             : "a changed pixel does not pass as the member",
                (series->foreign_high != 0u) ? !caught : caught);
-    // a set that names a member shorter than its bytes before the pixels. The writer of a frame once laid them first
+    check_walks(series->name, path, &tools, &side, zip_bytes, (unsigned long long)pixel_total);
+    // a set that names a member shorter than its bytes before the pixels
     EMBED_CALL(memor.set, MemoriaCfg, .dst = s_rebuilt, .bytes = EMBED_SIZEOF(s_rebuilt), .val = 0xCC);
     side.member_bytes[0] = 1ULL;
     const long long shorter = dicom_member_write(&side, 0ULL, s_pixels, slice_bytes, s_rebuilt, 1ULL, &error);

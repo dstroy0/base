@@ -19,6 +19,8 @@
 #define CHECK_PATH_BYTES 1024u
 // the places of a file or of a construction set that change in a walk, at most
 #define CHECK_PLACES 160u
+// the path of no file. A reader keeps the last file that it opened, and a call on this path puts that file out
+#define CHECK_GONE "-"
 
 static unsigned int s_passed;
 static unsigned int s_failed;
@@ -51,7 +53,8 @@ static long long check_read(const EngineFileRange *range)
     unsigned long long got = 0ULL;
     if (s_walks)
     {
-        if (fault_read_comes() || (range->offset > s_file_bytes) || (range->bytes > (s_file_bytes - range->offset)))
+        if (fault_read_comes() || (range->path[0] == '-') || (range->offset > s_file_bytes) ||
+            (range->bytes > (s_file_bytes - range->offset)))
         {
             return -1LL;
         }
@@ -67,7 +70,7 @@ static long long check_size(const char *path)
     unsigned long long bytes = 0ULL;
     if (s_walks)
     {
-        return fault_read_comes() ? -1LL : (long long)s_file_bytes;
+        return ((path[0] == '-') || fault_read_comes()) ? -1LL : (long long)s_file_bytes;
     }
     return platform_file_size(path, &bytes) ? (long long)bytes : -1LL;
 }
@@ -213,6 +216,17 @@ static int check_side_run(const CheckRun *one, const EngineSideBytes *side)
                : FAULT_WRONG;
 }
 
+// the file that the reader keeps open, put out by a call on a path of no file
+static void check_resident_out(void)
+{
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    EngineArrayExtent extent;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &extent, .bytes = EMBED_SIZEOF(extent), .val = 0);
+    const EngineDescribeRequest gone = {CHECK_GONE, CHECK_GONE, &s_tools, &extent, &error};
+    (void)parquet_describe(&gone);
+}
+
 // the construction set of the file as it is now, and the writer over it
 static int check_run(void *context)
 {
@@ -228,6 +242,7 @@ static int check_run(void *context)
         result = check_side_run(one, &side);
     }
     check_side_released(&side);
+    check_resident_out();
     return result;
 }
 
@@ -235,7 +250,9 @@ static int check_run(void *context)
 static int check_set_run(void *context)
 {
     const CheckRun *const one = (const CheckRun *)context;
-    return check_side_run(one, one->side);
+    const int result = check_side_run(one, one->side);
+    check_resident_out();
+    return result;
 }
 
 // The walks of one file. Each cell and each read fails in turn. Then each byte of the file changes in turn, and each
@@ -245,6 +262,7 @@ static void check_walks(const char *name, CheckRun *one)
     FaultWalk walk;
     unsigned char *const bytes = s_file;
     s_walks = 1;
+    check_resident_out();
     const int faults = fault_walked(FAULT_EVERY, check_run, one, &walk) && (walk.calls != 0ULL);
     const int files = fault_altered(bytes, one->count, &s_file_bytes, CHECK_PLACES, 0, check_run, one, &walk);
     // the writer checks each page against its CRC-32. Thus a changed set never gives another file

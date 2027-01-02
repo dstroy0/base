@@ -30,6 +30,7 @@
 #include "codecs/inflate/inflate.h"
 #include "codecs/zip/zip.h"
 #include "codecs/zstd/zstd_libzstd.h"
+#include "fault_calls.h"
 #include "formats/tiff/tiff.h"
 #include "memoria_operor/memoria_operor.h"
 #include "platform/platform.h"
@@ -900,14 +901,36 @@ static unsigned long long put_raw(const CheckCase *one, unsigned int page, unsig
     return put_ifd(entries, count, ifd_at);
 }
 
+// the places of a file or of a record that change in a walk, at most
+#define CHECK_PLACES 128u
+// 1 while a walk runs. The reads then take their bytes from `s_changed`, the file that the walk changes in place
+static int s_walks;
+static unsigned char s_changed[CHECK_FILE_BYTES];
+static unsigned long long s_changed_bytes;
+
 static long long check_read(const EngineFileRange *range)
 {
+    if (s_walks)
+    {
+        if (fault_read_comes() || (range->offset > s_changed_bytes) ||
+            (range->bytes > (s_changed_bytes - range->offset)))
+        {
+            return -1LL;
+        }
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = range->out, .src = s_changed + range->offset,
+                   .bytes = (embed_word)range->bytes);
+        return (long long)range->bytes;
+    }
     unsigned long long got = 0ULL;
     return platform_file_read_at(range->path, range->offset, range->out, range->bytes, &got) ? (long long)got : -1LL;
 }
 
 static long long check_size(const char *path)
 {
+    if (s_walks)
+    {
+        return fault_read_comes() ? -1LL : (long long)s_changed_bytes;
+    }
     unsigned long long bytes = 0ULL;
     return platform_file_size(path, &bytes) ? (long long)bytes : -1LL;
 }
@@ -1019,6 +1042,99 @@ static void put_file(const CheckCase *one)
     }
 }
 
+// One case of the walks: its path, the samples of its file as it is, and the side whose record a walk changes.
+// `changes` is 1 where the walk changes the file, whose samples can then be others
+typedef struct
+{
+    const char *path;
+    const EngineIngestTools *tools;
+    const unsigned char *samples;
+    unsigned long long sample_bytes;
+    const EngineSideBytes *side;
+    int changes;
+} CheckRun;
+
+// the file as the reads give it now, written from `samples` by `side`
+static int check_bridge_run(const EngineSideBytes *side, const unsigned char *samples, unsigned long long bytes)
+{
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    const long long written = tiff_member_write(side, 0ULL, samples, bytes, s_rebuilt, EMBED_SIZEOF(s_rebuilt), &error);
+    if (written < 0LL)
+    {
+        return FAULT_REFUSED;
+    }
+    return ((written == (long long)s_changed_bytes) &&
+            (EMBED_CALL(memor.cmp, MemoriaCfg, .src = s_rebuilt, .other = s_changed, .bytes = s_changed_bytes) == 0))
+               ? FAULT_RIGHT
+               : FAULT_WRONG;
+}
+
+// the describe, the read with its side and the bridge
+static int check_run(void *context)
+{
+    const CheckRun *const one = (const CheckRun *)context;
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    EngineArrayExtent extent;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &extent, .bytes = EMBED_SIZEOF(extent), .val = 0);
+    const EngineDescribeRequest describe = {one->path, EMBED_NULL, one->tools, &extent, &error};
+    if (tiff_describe(&describe) != 0L)
+    {
+        return FAULT_REFUSED;
+    }
+    EngineSideBytes side;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &side, .bytes = EMBED_SIZEOF(side), .val = 0);
+    const EngineArrayRead read = {one->path,       EMBED_NULL, one->tools,          &extent, 0ULL,
+                                  extent.sizes[0], s_out,      EMBED_SIZEOF(s_out), &side,   &error};
+    const long long got = tiff_read(&read);
+    int result = (got < 0LL) ? FAULT_REFUSED : FAULT_RIGHT;
+    if ((result == FAULT_RIGHT) && !one->changes)
+    {
+        result = ((got == (long long)one->sample_bytes) &&
+                  (EMBED_CALL(memor.cmp, MemoriaCfg, .src = s_out, .other = one->samples,
+                              .bytes = (embed_word)one->sample_bytes) == 0))
+                     ? FAULT_RIGHT
+                     : FAULT_WRONG;
+    }
+    if ((result == FAULT_RIGHT) && (side.leaves != 0ULL))
+    {
+        result = check_bridge_run(&side, s_out, (unsigned long long)got);
+    }
+    check_side_release(&side);
+    return result;
+}
+
+// the bridge alone, from the side of the case as it is now
+static int check_record_run(void *context)
+{
+    const CheckRun *const one = (const CheckRun *)context;
+    return check_bridge_run(one->side, one->samples, one->sample_bytes);
+}
+
+// The walks of one case, whose samples are in s_out. Each cell and each read fails in turn. Then each byte of the file
+// changes in turn, and each byte of the record
+static void check_walks(const CheckCase *one, const char *path, const EngineIngestTools *tools,
+                        const EngineSideBytes *side, unsigned long long sample_bytes)
+{
+    static unsigned char s_samples[EMBED_SIZEOF(s_out)];
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = s_samples, .src = s_out, .bytes = (embed_word)sample_bytes);
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = s_changed, .src = s_file, .bytes = (embed_word)s_at);
+    s_changed_bytes = s_at;
+    CheckRun run = {path, tools, s_samples, sample_bytes, side, 0};
+    FaultWalk walk;
+    s_walks = 1;
+    const int faults = fault_walked(FAULT_EVERY, check_run, &run, &walk) && (walk.calls != 0ULL);
+    run.changes = 1;
+    const int files = fault_altered(s_changed, s_at, &s_changed_bytes, CHECK_PLACES, 1, check_run, &run, &walk);
+    const int records = (side->leaves == 0ULL) || fault_altered(side->bytes, side->byte_start[1], EMBED_NULL,
+                                                                CHECK_PLACES, 0, check_record_run, &run, &walk);
+    s_walks = 0;
+    check_line(one->name, "each cell and each read that fails gives a refusal and leaves no cell", faults);
+    check_line(one->name, "a changed file is refused, or its bridge gives the changed file", files);
+    check_line(one->name, "the bridge refuses a changed record or comes back from it", records);
+}
+
 static void check_case(const CheckCase *one, const char *folder)
 {
     put_file(one);
@@ -1078,6 +1194,10 @@ static void check_case(const CheckCase *one, const char *folder)
                side.leaves == one->bridged);
     if ((one->bridged == 0u) || (side.leaves != 1ULL) || (got < 0LL))
     {
+        if (got >= 0LL)
+        {
+            check_walks(one, path, &tools, &side, (unsigned long long)got);
+        }
         check_side_release(&side);
         return;
     }
@@ -1115,6 +1235,7 @@ static void check_case(const CheckCase *one, const char *folder)
         tiff_member_write(&side, 0ULL, s_out, (unsigned long long)got, s_rebuilt, EMBED_SIZEOF(s_rebuilt), &error);
     side.pixel_stored[0] ^= TIFF_STORED_DERIVED;
     check_line(one->name, "a stored word that names derived pages wrongly gives an error", misnamed < 0LL);
+    check_walks(one, path, &tools, &side, (unsigned long long)got);
     check_side_release(&side);
 }
 

@@ -25,14 +25,15 @@
 // It gives the file back a piece at a time in the grid's own order. A tile one off must not pass.
 //
 //     utils/test/includes/formats/fits/fits_read_check.sh
+#include "cellularum_laboro/cellularum_laboro.h"
 #include "codecs/hcompress/hcompress.h"
 #include "codecs/plio/plio.h"
 #include "codecs/rice/rice.h"
 #include "codecs/zip/zip.h"
+#include "fault_calls.h"
 #include "formats/fits/fits.h"
-#include "platform/platform.h"
-#include "cellularum_laboro/cellularum_laboro.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 
 #define CHECK_BLOCK 2880u
 #define CHECK_FILE_BYTES (CHECK_BLOCK * 12u)
@@ -222,14 +223,36 @@ static void put_image(const CheckImage *image, unsigned int extension)
     put_fill(0u);
 }
 
+// the places of a file or of a record that change in a walk, at most
+#define CHECK_PLACES 96u
+// 1 while a walk runs. The reads then take their bytes from `s_changed`, the file that the walk changes in place
+static int s_walks;
+static unsigned char s_changed[CHECK_FILE_BYTES];
+static unsigned long long s_changed_bytes;
+
 static long long check_read(const EngineFileRange *range)
 {
+    if (s_walks)
+    {
+        if (fault_read_comes() || (range->offset > s_changed_bytes) ||
+            (range->bytes > (s_changed_bytes - range->offset)))
+        {
+            return -1LL;
+        }
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = range->out, .src = s_changed + range->offset,
+                   .bytes = (embed_word)range->bytes);
+        return (long long)range->bytes;
+    }
     unsigned long long got = 0ULL;
     return platform_file_read_at(range->path, range->offset, range->out, range->bytes, &got) ? (long long)got : -1LL;
 }
 
 static long long check_size(const char *path)
 {
+    if (s_walks)
+    {
+        return (fault_read_comes()) ? -1LL : (long long)s_changed_bytes;
+    }
     unsigned long long bytes = 0ULL;
     return platform_file_size(path, &bytes) ? (long long)bytes : -1LL;
 }
@@ -278,6 +301,123 @@ static unsigned int check_elements(const CheckImage *image, unsigned long long f
     return same;
 }
 
+// One unit of the walks: its path and member, its elements as the file holds them, and the side whose record a walk
+// changes. `changes` is 1 where the walk changes the file, whose elements can then be others
+typedef struct
+{
+    const char *path;
+    const char *member;
+    const unsigned char *elements;
+    unsigned long long element_bytes;
+    const EngineSideBytes *side;
+    int changes;
+} CheckRun;
+
+static void check_side_release(EngineSideBytes *side)
+{
+    platform_cell_released(side->pixel_at, platform_place_g_program_owner);
+    platform_cell_released(side->pixel_stored, platform_place_g_program_owner);
+    platform_cell_released(side->byte_start, platform_place_g_program_owner);
+    platform_cell_released(side->bytes, platform_place_g_program_owner);
+    platform_cell_released(side->name_start, platform_place_g_program_owner);
+    platform_cell_released(side->names, platform_place_g_program_owner);
+    platform_cell_released(side->member_crc, platform_place_g_program_owner);
+    platform_cell_released(side->member_bytes, platform_place_g_program_owner);
+}
+
+// the `written` bytes of `bytes` against the file as the reads give it now
+static int check_same_file(const unsigned char *bytes, long long written)
+{
+    if (written < 0LL)
+    {
+        return FAULT_REFUSED;
+    }
+    return ((written == (long long)s_changed_bytes) &&
+            (EMBED_CALL(memor.cmp, MemoriaCfg, .src = bytes, .other = s_changed,
+                        .bytes = (embed_word)s_changed_bytes) == 0))
+               ? FAULT_RIGHT
+               : FAULT_WRONG;
+}
+
+static int check_bridge_run(const EngineSideBytes *side, const unsigned char *elements, unsigned long long bytes)
+{
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    return check_same_file(s_rebuilt,
+                           fits_member_write(side, 0ULL, elements, bytes, s_rebuilt, EMBED_SIZEOF(s_rebuilt), &error));
+}
+
+// the describe of a unit, its read with its side and its bridge
+static int check_run(void *context)
+{
+    const CheckRun *const one = (const CheckRun *)context;
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    EngineArrayExtent extent;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &extent, .bytes = EMBED_SIZEOF(extent), .val = 0);
+    const EngineDescribeRequest describe = {one->path, one->member, &s_tools, &extent, &error};
+    if (fits_describe(&describe) != 0L)
+    {
+        return FAULT_REFUSED;
+    }
+    EngineSideBytes side;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &side, .bytes = EMBED_SIZEOF(side), .val = 0);
+    const EngineArrayRead read = {one->path, one->member,         &s_tools, &extent, 0ULL, extent.sizes[0],
+                                  s_out,     EMBED_SIZEOF(s_out), &side,    &error};
+    const long long got = fits_read(&read);
+    int result = (got < 0LL) ? FAULT_REFUSED : FAULT_RIGHT;
+    if ((result == FAULT_RIGHT) && !one->changes)
+    {
+        result = ((got == (long long)one->element_bytes) &&
+                  (EMBED_CALL(memor.cmp, MemoriaCfg, .src = s_out, .other = one->elements,
+                              .bytes = (embed_word)one->element_bytes) == 0))
+                     ? FAULT_RIGHT
+                     : FAULT_WRONG;
+    }
+    if ((result == FAULT_RIGHT) && (side.leaves != 0ULL))
+    {
+        result = check_bridge_run(&side, s_out, (unsigned long long)got);
+    }
+    check_side_release(&side);
+    return result;
+}
+
+// the bridge alone, from the side of the unit as it is now
+static int check_record_run(void *context)
+{
+    const CheckRun *const one = (const CheckRun *)context;
+    return check_bridge_run(one->side, one->elements, one->element_bytes);
+}
+
+// The file in s_file put where the reads of a walk take it from
+static void check_walk_begun(void)
+{
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = s_changed, .src = s_file, .bytes = (embed_word)s_at);
+    s_changed_bytes = s_at;
+    s_walks = 1;
+}
+
+// The walks of one unit, whose elements are in s_out. Each cell and each read fails in turn. Then each byte of the file
+// changes in turn, and each byte of the record
+static void check_walks(const char *name, const char *path, const char *member, const EngineSideBytes *side,
+                        unsigned long long element_bytes)
+{
+    static unsigned char s_elements[EMBED_SIZEOF(s_out)];
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = s_elements, .src = s_out, .bytes = (embed_word)element_bytes);
+    CheckRun run = {path, member, s_elements, element_bytes, side, 0};
+    FaultWalk walk;
+    check_walk_begun();
+    const int faults = fault_walked(FAULT_EVERY, check_run, &run, &walk) && (walk.calls != 0ULL);
+    run.changes = 1;
+    const int files = fault_altered(s_changed, s_at, &s_changed_bytes, CHECK_PLACES, 1, check_run, &run, &walk);
+    const int records =
+        fault_altered(side->bytes, side->byte_start[1], EMBED_NULL, CHECK_PLACES, 0, check_record_run, &run, &walk);
+    s_walks = 0;
+    check_line(name, "each cell and each read that fails gives a refusal and leaves no cell", faults);
+    check_line(name, "a changed file is refused, or its bridge gives the changed file", files);
+    check_line(name, "the bridge refuses a changed record or comes back from it", records);
+}
+
 // The bridge: the read with its side bytes, then the file written again from them and the elements. It must be the
 // file that went in, byte for byte and by the CRC-32 the side bytes keep. An element one off must not pass as it
 static void check_bridge(const char *name, const char *path, const char *member, const EngineArrayExtent *extent)
@@ -313,7 +453,8 @@ static void check_bridge(const char *name, const char *path, const char *member,
     s_out[got - 1LL] ^= 0x01u;
     check_line(name, "an element one off does not pass as the file",
                (changed < 0LL) || (zip_crc32(s_rebuilt, (unsigned long long)changed) != side.member_crc[0]));
-    // a set that names a file shorter than its header. The writer once laid the header before it looked
+    check_walks(name, path, member, &side, (unsigned long long)got);
+    // a set that names a file shorter than its header
     EMBED_CALL(memor.set, MemoriaCfg, .dst = s_rebuilt, .bytes = EMBED_SIZEOF(s_rebuilt), .val = 0xCC);
     side.member_bytes[0] = 1ULL;
     const long long shorter = fits_member_write(&side, 0ULL, s_out, (unsigned long long)got, s_rebuilt, 1ULL, &error);
@@ -324,14 +465,7 @@ static void check_bridge(const char *name, const char *path, const char *member,
     }
     check_line(name, "a set of a shorter file gives an error, and no byte past the file",
                (shorter < 0LL) && (kept != 0u));
-    platform_cell_released(side.pixel_at, platform_place_g_program_owner);
-    platform_cell_released(side.pixel_stored, platform_place_g_program_owner);
-    platform_cell_released(side.byte_start, platform_place_g_program_owner);
-    platform_cell_released(side.bytes, platform_place_g_program_owner);
-    platform_cell_released(side.name_start, platform_place_g_program_owner);
-    platform_cell_released(side.names, platform_place_g_program_owner);
-    platform_cell_released(side.member_crc, platform_place_g_program_owner);
-    platform_cell_released(side.member_bytes, platform_place_g_program_owner);
+    check_side_release(&side);
 }
 
 // The describe, the whole read and the bridge of the unit at `member` (EMBED_NULL for the reader's own choice)
@@ -802,18 +936,6 @@ static int check_sink(void *context, unsigned long long at, const unsigned char 
     return 1;
 }
 
-static void check_side_release(EngineSideBytes *side)
-{
-    platform_cell_released(side->pixel_at, platform_place_g_program_owner);
-    platform_cell_released(side->pixel_stored, platform_place_g_program_owner);
-    platform_cell_released(side->byte_start, platform_place_g_program_owner);
-    platform_cell_released(side->bytes, platform_place_g_program_owner);
-    platform_cell_released(side->name_start, platform_place_g_program_owner);
-    platform_cell_released(side->names, platform_place_g_program_owner);
-    platform_cell_released(side->member_crc, platform_place_g_program_owner);
-    platform_cell_released(side->member_bytes, platform_place_g_program_owner);
-}
-
 // The writer over the shard's side bytes and its slices: whole into s_rebuilt where `out` is not 0, else a span at a
 // time to the sink. `leaves` of the three slices go in. The file's bytes, or -1
 static long long check_shard_written(const EngineSideBytes *side, unsigned int out, unsigned long long leaves)
@@ -829,6 +951,92 @@ static long long check_shard_written(const EngineSideBytes *side, unsigned int o
         ok = fits_shard_leaf(&writer, s_slices[leaf], s_slice_bytes[leaf], &error);
     }
     return (ok == 0L) ? fits_shard_ended(&writer, &error) : -1LL;
+}
+
+// The elements of the image at place `place` of the file, read alone into slice `leaf`: 1, or 0 where the reader
+// refuses
+static int check_slice_read(const char *path, unsigned long long place, unsigned int leaf)
+{
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    const char member[2] = {(char)('0' + place), '\0'};
+    EngineArrayExtent extent;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &extent, .bytes = EMBED_SIZEOF(extent), .val = 0);
+    const EngineDescribeRequest describe = {path, member, &s_tools, &extent, &error};
+    const int described = fits_describe(&describe) == 0L;
+    const EngineArrayRead slice = {path,       member,          &s_tools,       &extent,
+                                   0ULL,       extent.sizes[0], s_slices[leaf], EMBED_SIZEOF(s_slices[leaf]),
+                                   EMBED_NULL, &error};
+    const long long got = described ? fits_read(&slice) : -1LL;
+    s_slice_bytes[leaf] = (got > 0LL) ? (unsigned long long)got : 0ULL;
+    return got > 0LL;
+}
+
+// A shard of the walks: its path, the places of its leaves and their tile sides, or EMBED_NULL for no grid. A walk
+// changes the record of `side`
+typedef struct
+{
+    const char *path;
+    const unsigned long long *places;
+    unsigned long long leaves;
+    const unsigned long long *sides;
+    const EngineSideBytes *side;
+} CheckShardRun;
+
+static long long check_grid_written(const EngineSideBytes *side, const char *path, unsigned long long spoiled);
+
+// the writer over `side`, a span or a tile at a time, against the file as the reads give it now
+static int check_spans_run(const CheckShardRun *one, const EngineSideBytes *side)
+{
+    return check_same_file(s_streamed, (one->sides != EMBED_NULL) ? check_grid_written(side, one->path, ~0ULL)
+                                                                  : check_shard_written(side, 0u, one->leaves));
+}
+
+// the images of a file, its side bytes and its writer
+static int check_shard_run(void *context)
+{
+    const CheckShardRun *const one = (const CheckShardRun *)context;
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    unsigned long long found[4] = {0ULL, 0ULL, 0ULL, 0ULL};
+    unsigned long long count = 0ULL;
+    const FitsImagesRequest images = {one->path, &s_tools, found, 4ULL, &count, &error};
+    int read = fits_images(&images) == 0L;
+    // the tiles of a grid read on their own, and the leaf after them reads alone
+    for (unsigned int leaf = (one->sides != EMBED_NULL) ? 1u : 0u; read && (leaf < one->leaves); leaf += 1u)
+    {
+        read = check_slice_read(one->path, one->places[leaf], leaf);
+    }
+    EngineSideBytes side;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &side, .bytes = EMBED_SIZEOF(side), .val = 0);
+    const FitsShardRequest shard = {one->path, &s_tools, one->places, one->leaves, &side, &error, one->sides};
+    const int result = (read && (fits_shard_side(&shard) == 0L)) ? check_spans_run(one, &side) : FAULT_REFUSED;
+    check_side_release(&side);
+    return result;
+}
+
+// the writer alone, by the side of the shard as it is now
+static int check_shard_record_run(void *context)
+{
+    const CheckShardRun *const one = (const CheckShardRun *)context;
+    return check_spans_run(one, one->side);
+}
+
+// The walks of a shard. The writer checks the whole file against its CRC-32. Thus no walk gives another file
+static void check_shard_walks(const char *name, CheckShardRun *one)
+{
+    FaultWalk walk;
+    check_walk_begun();
+    const int faults = fault_walked(FAULT_EVERY, check_shard_run, one, &walk) && (walk.calls != 0ULL);
+    const int files = fault_altered(s_changed, s_at, &s_changed_bytes, CHECK_PLACES, 1, check_shard_run, one, &walk);
+    // the elements of the file as it is, which the runs over a changed file wrote over
+    const int again = check_shard_run(one) == FAULT_RIGHT;
+    const int records = fault_altered(one->side->bytes, one->side->byte_start[one->side->leaves], EMBED_NULL,
+                                      CHECK_PLACES, 1, check_shard_record_run, one, &walk);
+    s_walks = 0;
+    check_line(name, "each cell and each read that fails gives a refusal and leaves no cell", faults);
+    check_line(name, "a changed file is refused, or its writer gives the changed file", files && again);
+    check_line(name, "a changed record gives no other file", records);
 }
 
 // A file of a tiled image, a plain image, a binary table and another plain image, a lattice each in a shard
@@ -875,18 +1083,7 @@ static void check_shard(const char *folder)
     unsigned int read = 1u;
     for (unsigned int leaf = 0u; leaf < 3u; leaf += 1u)
     {
-        char member[2] = {(char)('0' + places[leaf]), '\0'};
-        EngineArrayExtent extent;
-        EMBED_CALL(memor.set, MemoriaCfg, .dst = &extent, .bytes = EMBED_SIZEOF(extent), .val = 0);
-        const EngineDescribeRequest describe = {path, member, &s_tools, &extent, &error};
-        const int described = (fits_describe(&describe) == 0L);
-        // the read asks for every plane, which the describe gives
-        const EngineArrayRead slice = {path,       member,          &s_tools,       &extent,
-                                       0ULL,       extent.sizes[0], s_slices[leaf], EMBED_SIZEOF(s_slices[leaf]),
-                                       EMBED_NULL, &error};
-        const long long got = described ? fits_read(&slice) : -1LL;
-        s_slice_bytes[leaf] = (got > 0LL) ? (unsigned long long)got : 0ULL;
-        read &= (got > 0LL) ? 1u : 0u;
+        read &= check_slice_read(path, places[leaf], leaf) ? 1u : 0u;
     }
     check_line("shard", "each image reads alone", read);
     EngineSideBytes side;
@@ -926,6 +1123,8 @@ static void check_shard(const char *folder)
     check_line("shard", "the one-leaf bridge refuses a side of three leaves",
                fits_member_write(&side, 0ULL, s_slices[0], s_slice_bytes[0], s_rebuilt, EMBED_SIZEOF(s_rebuilt),
                                  &error) < 0LL);
+    CheckShardRun run = {path, places, 3ULL, EMBED_NULL, &side};
+    check_shard_walks("shard", &run);
     check_side_release(&side);
 }
 
@@ -997,22 +1196,14 @@ static void check_grid(const char *folder)
     EngineError error;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
     // the plain image's elements, as its crystal gives them
-    EngineArrayExtent extent;
-    EMBED_CALL(memor.set, MemoriaCfg, .dst = &extent, .bytes = EMBED_SIZEOF(extent), .val = 0);
-    const EngineDescribeRequest describe = {path, "1", &s_tools, &extent, &error};
-    const int described = (fits_describe(&describe) == 0L);
-    const EngineArrayRead slice = {
-        path,       "1",   &s_tools, &extent, 0ULL, extent.sizes[0], s_slices[1], EMBED_SIZEOF(s_slices[1]),
-        EMBED_NULL, &error};
-    const long long got = described ? fits_read(&slice) : -1LL;
-    s_slice_bytes[1] = (got > 0LL) ? (unsigned long long)got : 0ULL;
-    check_line("grid", "the plain image reads alone", got > 0LL);
+    const int plain = check_slice_read(path, 1ULL, 1u);
+    check_line("grid", "the plain image reads alone", plain);
     const unsigned long long places[2] = {0ULL, 1ULL};
     const unsigned long long sides[2] = {8ULL, 0ULL};
     EngineSideBytes side;
     EMBED_CALL(memor.set, MemoriaCfg, .dst = &side, .bytes = EMBED_SIZEOF(side), .val = 0);
     const FitsShardRequest shard = {path, &s_tools, places, 2ULL, &side, &error, sides};
-    const int sided = (got > 0LL) && (fits_shard_side(&shard) == 0L) && (side.leaves == 2ULL);
+    const int sided = plain && (fits_shard_side(&shard) == 0L) && (side.leaves == 2ULL);
     check_line("grid", "the side bytes take the image as a grid and the plain one whole", sided);
     if (!sided)
     {
@@ -1037,6 +1228,8 @@ static void check_grid(const char *folder)
         spoiled += 1ULL;
     }
     check_line("grid", "a tile one off fails the writer's CRC-32", spoiled < 20ULL);
+    CheckShardRun run = {path, places, 2ULL, sides, &side};
+    check_shard_walks("grid", &run);
     check_side_release(&side);
 }
 

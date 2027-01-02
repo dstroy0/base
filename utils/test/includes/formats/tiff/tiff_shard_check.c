@@ -18,9 +18,10 @@
 //
 //     utils/test/includes/formats/tiff/tiff_shard_check.sh
 #include "codecs/inflate/inflate.h"
+#include "fault_calls.h"
 #include "formats/tiff/tiff.h"
-#include "platform/platform.h"
 #include "memoria_operor/memoria_operor.h"
+#include "platform/platform.h"
 
 #define CHECK_FILE_BYTES 65536u
 
@@ -135,14 +136,36 @@ static int check_each(unsigned long long items, EngineEachWork work, void *conte
     return ok;
 }
 
+// the places of a file or of a record that change in a walk, at most
+#define CHECK_PLACES 128u
+// 1 while a walk runs. The reads then take their bytes from `s_changed`, the file that the walk changes in place
+static int s_walks;
+static unsigned char s_changed[CHECK_FILE_BYTES];
+static unsigned long long s_changed_bytes;
+
 static long long check_read(const EngineFileRange *range)
 {
+    if (s_walks)
+    {
+        if (fault_read_comes() || (range->offset > s_changed_bytes) ||
+            (range->bytes > (s_changed_bytes - range->offset)))
+        {
+            return -1LL;
+        }
+        EMBED_CALL(memor.cpy, MemoriaCfg, .dst = range->out, .src = s_changed + range->offset,
+                   .bytes = (embed_word)range->bytes);
+        return (long long)range->bytes;
+    }
     unsigned long long got = 0ULL;
     return platform_file_read_at(range->path, range->offset, range->out, range->bytes, &got) ? (long long)got : -1LL;
 }
 
 static long long check_size(const char *path)
 {
+    if (s_walks)
+    {
+        return fault_read_comes() ? -1LL : (long long)s_changed_bytes;
+    }
     unsigned long long bytes = 0ULL;
     return platform_file_size(path, &bytes) ? (long long)bytes : -1LL;
 }
@@ -327,6 +350,77 @@ static void check_grid(const CheckCase *one, const char *path, const EngineInges
     record[0] ^= 1u;
 }
 
+// One case of the walks: its path, its tools and the side whose record a walk changes
+typedef struct
+{
+    const CheckCase *one;
+    const char *path;
+    const EngineIngestTools *tools;
+    const EngineSideBytes *side;
+} CheckRun;
+
+// the file as the reads give it now, written from its tiles by `side`, which has its grid
+static int check_tiles_run(const CheckRun *run, const EngineSideBytes *side)
+{
+    unsigned long long crystals = 0ULL;
+    const long long written = check_written(run->path, run->tools, side, 0u, 0u, &crystals);
+    if (written < 0LL)
+    {
+        return FAULT_REFUSED;
+    }
+    return ((written == (long long)s_changed_bytes) && (s_sink.end == s_changed_bytes) &&
+            (EMBED_CALL(memor.cmp, MemoriaCfg, .src = s_sink.bytes, .other = s_changed,
+                        .bytes = (embed_word)s_changed_bytes) == 0))
+               ? FAULT_RIGHT
+               : FAULT_WRONG;
+}
+
+// the construction set of the file, its grid and its tiles. A file that takes no grid is a refusal here
+static int check_run(void *context)
+{
+    const CheckRun *const run = (const CheckRun *)context;
+    EngineError error;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &error, .bytes = EMBED_SIZEOF(error), .val = 0);
+    EngineSideBytes side;
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &side, .bytes = EMBED_SIZEOF(side), .val = 0);
+    int gridded = 0;
+    const TiffShardRequest fill = {run->path, run->tools, run->one->side, &side, &gridded, &error, 1u};
+    int result = FAULT_REFUSED;
+    if ((tiff_shard_side(&fill) == 0L) && (gridded == 1) &&
+        (tiff_grid_cut(&side, run->one->side, run->one->page_room, &error) == 0L))
+    {
+        result = check_tiles_run(run, &side);
+    }
+    check_side_release(&side);
+    return result;
+}
+
+// the tiles alone, by the side of the case as it is now
+static int check_record_run(void *context)
+{
+    const CheckRun *const run = (const CheckRun *)context;
+    return check_tiles_run(run, run->side);
+}
+
+// The walks of one case. Each cell and each read fails in turn. Then each byte of the file changes in turn, and each
+// byte of the record. The writer checks the whole file against its CRC-32. Thus no walk gives another file
+static void check_walks(const CheckCase *one, const char *path, const EngineIngestTools *tools, EngineSideBytes *side)
+{
+    EMBED_CALL(memor.cpy, MemoriaCfg, .dst = s_changed, .src = s_file, .bytes = (embed_word)s_file_bytes);
+    s_changed_bytes = s_file_bytes;
+    CheckRun run = {one, path, tools, side};
+    FaultWalk walk;
+    s_walks = 1;
+    const int faults = fault_walked(FAULT_EVERY, check_run, &run, &walk) && (walk.calls != 0ULL);
+    const int files = fault_altered(s_changed, s_file_bytes, &s_changed_bytes, CHECK_PLACES, 1, check_run, &run, &walk);
+    const int records =
+        fault_altered(side->bytes, side->byte_start[1], EMBED_NULL, CHECK_PLACES, 1, check_record_run, &run, &walk);
+    s_walks = 0;
+    check_line(one->name, "each cell and each read that fails gives a refusal and leaves no cell", faults);
+    check_line(one->name, "a changed file is refused, or its tiles give the changed file", files);
+    check_line(one->name, "a changed record gives no other file", records);
+}
+
 static void check_case(const CheckCase *one, const char *files, const char *out)
 {
     char path[512];
@@ -381,6 +475,7 @@ static void check_case(const CheckCase *one, const char *files, const char *out)
     if (filled == 0L)
     {
         check_grid(one, path, &tools, &side);
+        check_walks(one, path, &tools, &side);
     }
     check_side_release(&side);
     if (one->derives == 0u)
