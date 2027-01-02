@@ -74,8 +74,8 @@ int tiff_reserve(TiffFile *file, unsigned char **buffer, unsigned long long *cap
     return (*buffer != EMBED_NULL) ? (file->reason == EMBED_NULL) : tiff_fail(file, "out of memory");
 }
 
-// The bytes from `offset` read from the kept bytes, a run between two holes at a time. The tags of a file never lie
-// in its chunks, and a fetch that reaches a hole fails
+// The bytes from `offset` read from the kept bytes, a run between two holes at a time. The tags of a file with side
+// bytes never lie in its chunks, and a fetch that reaches a hole fails
 static int tiff_fetch_kept(TiffFile *file, unsigned long long offset, unsigned long long bytes, unsigned char *out)
 {
     // the first hole that ends past `offset`
@@ -94,6 +94,7 @@ static int tiff_fetch_kept(TiffFile *file, unsigned long long offset, unsigned l
     {
         if ((hole < file->hole_count) && (file->holes[hole].offset <= at))
         {
+            file->in_hole = 1u;
             return tiff_fail(file, "a tag points into a strip or tile");
         }
         const unsigned long long run_end = (hole < file->hole_count) ? file->holes[hole].offset : file->file_bytes;

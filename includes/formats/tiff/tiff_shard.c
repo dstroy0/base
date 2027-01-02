@@ -731,7 +731,7 @@ long tiff_shard_side(const TiffShardRequest *request)
             // the pages of a tile stay 0 until tiff_grid_cut, and the stored word names the head of a paged grid
             if (tiff_side_fill(file, &read.scratch, tiff_leaf_name(request->path), record, record_bytes,
                                request->side_bytes) &&
-                paged)
+                paged && (request->side_bytes->leaves == 1ULL))
             {
                 request->side_bytes->pixel_stored[0] |= TIFF_STORED_PAGED;
             }
@@ -739,7 +739,8 @@ long tiff_shard_side(const TiffShardRequest *request)
         // chunks that share bytes leave no side bytes, and a grid without its bridge is no grid
         if ((file->reason == EMBED_NULL) && (read.scratch.record != 0u) && (request->side_bytes->leaves != 1ULL))
         {
-            tiff_fail(file, "the file's chunks share bytes, and its grid has no bridge");
+            tiff_fail(file,
+                      "the file's chunks share bytes with each other or with its tags, and its grid has no bridge");
         }
     }
     platform_cell_released(record, platform_place_g_program_owner);

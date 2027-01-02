@@ -79,6 +79,8 @@ typedef struct
     const TiffHole *holes;
     unsigned long long hole_count;
     unsigned long long held;
+    // 1 once a fetch of the kept bytes reached a hole
+    unsigned int in_hole;
     // the deviations from T.81 that the file's lossless JPEG chunks follow, from the DNGVersion of its first IFD
     LjpegRules rules;
     unsigned long long file_bytes;

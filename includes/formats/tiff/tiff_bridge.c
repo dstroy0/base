@@ -918,6 +918,54 @@ int tiff_holes_read(TiffFile *file, const unsigned char *bytes, unsigned long lo
     return file->reason == EMBED_NULL;
 }
 
+// The page at `ifd` into `page`, with the tables of its chunks read and given back. 1, or 0 where the parse fails
+static int tiff_page_parses(TiffFile *file, unsigned long long ifd, TiffPage *page)
+{
+    unsigned long long *offsets = EMBED_NULL;
+    unsigned long long *counts = EMBED_NULL;
+    if (tiff_page(file, ifd, page) && tiff_page_chunks(file, page, &offsets, &counts))
+    {
+        platform_cell_released(offsets, platform_place_g_program_owner);
+        platform_cell_released(counts, platform_place_g_program_owner);
+    }
+    return file->reason == EMBED_NULL;
+}
+
+// 1 where the file parses again from its kept bytes alone, as the writer parses it. The parse reads each page with the
+// tables of its chunks, the description, and the first `derived` overviews. 0 where a tag or a table lies in a chunk,
+// and no writer can then know where the chunks go. 0 also where the parse fails, which fails `file`
+static int tiff_kept_parses(TiffFile *file, const unsigned char *kept, const TiffHole *holes, unsigned long long count,
+                            unsigned long long held, unsigned int derived)
+{
+    TiffFile again;
+    TiffPage first;
+    TiffChain chain = {{EMBED_NULL, EMBED_NULL, 0ULL, 0ULL, 0ULL, 0u, 0}, 0ULL, 0ULL};
+    EMBED_CALL(memor.set, MemoriaCfg, .dst = &first, .bytes = EMBED_SIZEOF(first), .val = 0);
+    (void)tiff_open_kept(&again, kept, holes, count, held, file->file_bytes);
+    for (unsigned long long offset = again.first_ifd; (again.reason == EMBED_NULL) && (offset != 0ULL);)
+    {
+        TiffPage page;
+        EMBED_CALL(memor.set, MemoriaCfg, .dst = &page, .bytes = EMBED_SIZEOF(page), .val = 0);
+        (void)(tiff_chain_add(&again, &chain, offset) && tiff_page_parses(&again, offset, &page));
+        first = (chain.count == 1ULL) ? page : first;
+        offset = page.next;
+    }
+    platform_array_ended(&chain.offsets);
+    char *const text = (again.reason == EMBED_NULL) ? tiff_description(&again, &first.description) : EMBED_NULL;
+    platform_cell_released(text, platform_place_g_program_owner);
+    unsigned long long overview = again.first_ifd;
+    for (unsigned int at = 0u; (again.reason == EMBED_NULL) && (at < derived); at += 1u)
+    {
+        TiffPage page;
+        (void)(tiff_ifd_overview(&again, overview, &overview) && tiff_page_parses(&again, overview, &page));
+    }
+    if ((again.reason != EMBED_NULL) && (again.in_hole == 0u))
+    {
+        return tiff_fail(file, "the bytes of the file outside its chunks do not parse again");
+    }
+    return again.reason == EMBED_NULL;
+}
+
 int tiff_side_fill(TiffFile *file, TiffScratch *scratch, const char *name, const unsigned char *record,
                    unsigned long long record_bytes, EngineSideBytes *side)
 {
@@ -951,6 +999,7 @@ int tiff_side_fill(TiffFile *file, TiffScratch *scratch, const char *name, const
         table_bytes = tiff_hole_table(sorted, count, table);
         for (unsigned long long hole = 0ULL; hole < count; hole += 1ULL)
         {
+            sorted[hole].held_before = held;
             held += sorted[hole].bytes;
         }
     }
@@ -1026,11 +1075,20 @@ int tiff_side_fill(TiffFile *file, TiffScratch *scratch, const char *name, const
         }
         at += block;
     }
+    const int whole = (file->reason == EMBED_NULL) && (out_at == (record_bytes + table_bytes + kept));
+    const int parses = whole && tiff_kept_parses(file, side->bytes + record_bytes + table_bytes, sorted, count, held,
+                                                 any_derived ? scratch->derived->count : 0u);
     platform_cell_released(sorted, platform_place_g_program_owner);
-    if ((file->reason != EMBED_NULL) || (out_at != (record_bytes + table_bytes + kept)))
+    if (!whole || (file->reason != EMBED_NULL))
     {
         side_cells_released(side);
         return tiff_fail(file, "the file read for its side bytes gave other than its bytes outside the chunks");
+    }
+    if (!parses)
+    {
+        // a chunk over the tags of the file gives no side bytes, as chunks that share bytes do
+        side_cells_released(side);
+        return 1;
     }
     if (head_bytes > 0ULL)
     {
