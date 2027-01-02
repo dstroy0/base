@@ -7,7 +7,7 @@ name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, coverage]
     paths:
       - "includes/**"
       - "deps/**"

@@ -1155,6 +1155,29 @@ static void check_missing(void)
     check_line("driver", "a pool past the memory of the device is refused", !check_opens());
 }
 
+// The threads and the blocks of one processor of each architecture, as Tables 33 and 34 of the CUDA C++ Programming
+// Guide give them
+static void check_architectures(void)
+{
+    static const unsigned int s_table[11][3] = {{750u, 1024u, 16u},  {800u, 2048u, 32u},  {860u, 1536u, 16u},
+                                                {870u, 1536u, 16u},  {890u, 1536u, 24u},  {900u, 2048u, 32u},
+                                                {1000u, 2048u, 32u}, {1030u, 2048u, 32u}, {1100u, 1024u, 16u},
+                                                {1200u, 1536u, 24u}, {1210u, 1536u, 24u}};
+    int ok = 1;
+    for (unsigned int at = 0u; at < 11u; at += 1u)
+    {
+        check_device_reset();
+        s_device.arch = s_table[at][0];
+        PlatformDeviceFacts facts;
+        ok = platform_device_facts_read(&facts) && (facts.arch == s_table[at][0]) &&
+             (facts.threads_each_processor == s_table[at][1]) && platform_device_storage_taken() &&
+             (platform_device_job_blocks(1u) == s_table[at][2]) && (platform_device_job_blocks(0u) == s_table[at][2]) &&
+             (platform_device_job_blocks(512u) == 2u) && ok;
+        check_closed();
+    }
+    check_line("driver", "each architecture has the threads and the blocks of its table", ok);
+}
+
 static void check_bounds(void)
 {
     void *cell = EMBED_NULL;
@@ -1509,6 +1532,7 @@ int program_main(int count, char **words)
     else if (check_text_is(words[1], "refuse"))
     {
         check_missing();
+        check_architectures();
         check_bounds();
         check_counts();
         check_waits();

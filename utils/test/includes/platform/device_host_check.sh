@@ -23,6 +23,7 @@ for source in "$TOP"/includes/platform/platform_device.cu "$TOP"/includes/format
     "$HERE"/device_host_check.cpp; do
     object="$OUT/$(basename "$source").o"
     cc -x c++ -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -Wno-missing-field-initializers \
+        -Wno-missing-designated-field-initializers \
         -D__CUDACC_VER_MAJOR__=12 -D__CUDACC_VER_MINOR__=6 "${WORDS[@]}" -I "$TOP/utils/test/support" -I "$TOP" \
         -c -o "$object" "$source" || { echo "  build failed: $source did not compile"; exit 2; }
     OBJECTS+=("$object")
